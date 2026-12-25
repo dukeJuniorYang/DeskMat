@@ -1,0 +1,18 @@
+[package]
+name = "deskmat-shell"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "DeskMat 组装层：把各模块按接口拼装成可运行程序"
+
+[[bin]]
+name = "deskmat"
+path = "src/main.rs"
+
+[dependencies]
+deskmat-core.workspace = true
+deskmat-platform-win32.workspace = true
+windows.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,119 @@
+# DeskMat 架构约定
+
+> 核心原则：**一个能力一个文件，一个能力一个 trait；模块之间只通过 trait 交互。**
+
+---
+
+## 一、分层
+
+```
+┌─────────────────────────────────────────────┐
+│  deskmat-shell        组装层（唯一知道所有实现的地方） │
+│    └─ 依赖 core + platform-win32              │
+├─────────────────────────────────────────────┤
+│  deskmat-platform-win32  平台适配器            │
+│    └─ 实现 core 的 trait，全是 unsafe Win32     │
+├─────────────────────────────────────────────┤
+│  deskmat-core         领域层（只有 trait 和类型）   │
+│    └─ 零平台依赖，可单元测试                     │
+└─────────────────────────────────────────────┘
+```
+
+**依赖方向只能向下**：`shell → platform → core`。禁止反向依赖，禁止 `core` 依赖任何平台 crate。
+
+---
+
+## 二、模块与接口对照
+
+| 文件 | 定义的接口 | 职责 |
+|---|---|---|
+| `core/src/error.rs` | `Error` / `Result` | 统一错误类型，所有模块只暴露这一个 |
+| `core/src/types.rs` | `Edge` / `Rect` / `ThemeMode` | 跨模块共享的值对象，**不含任何平台类型** |
+| `core/src/appbar.rs` | `AppBarHost` | 屏幕边缘占位 |
+| `core/src/surface.rs` | `Surface` | 可绘制窗口 |
+| `core/src/theme.rs` | `ThemeSource` / `Theme` | 系统主题读取 |
+| `core/src/plugin.rs` | `Plugin` / `PluginContext` / `PluginStorage` | 插件契约 |
+| `core/src/bus.rs` | `EventPublisher` / `EventSubscriber` / `EventBus` | 模块间事件 |
+
+| 文件 | 实现的接口 |
+|---|---|
+| `platform-win32/src/appbar.rs` | `AppBarHost`（`SHAppBarMessage`） |
+| `platform-win32/src/window.rs` | `Surface`（`CreateWindowExW`） |
+| `platform-win32/src/theme.rs` | `ThemeSource`（读注册表） |
+| `platform-win32/src/error.rs` | Win32 错误 → `core::Error` |
+
+---
+
+## 三、五条硬性规则
+
+### 1. `core` 不出现任何平台类型
+
+```rust
+// ✅ 正确
+pub trait Surface { fn set_bounds(&self, bounds: Rect) -> Result<()>; }
+
+// ❌ 错误：领域层出现 HWND，从此无法脱离 Windows 测试
+pub trait Surface { fn hwnd(&self) -> HWND; }
+```
+
+### 2. 每个模块一个文件，文件名等于能力名
+
+新增能力时，先在 `core` 加 trait，再在 `platform` 加实现，最后在 `shell` 组装。三处改动，互不侵入。
+
+### 3. 模块之间不持有彼此的引用
+
+跨模块通知一律走 `EventBus`。删除任意一个模块，其他模块不需要改代码。
+
+### 4. `unsafe` 只允许出现在 `platform-win32`
+
+`workspace.lints.rust.unsafe_code = "deny"`，只有平台 crate 用 `#![allow(unsafe_code)]` 打开，且每个 `unsafe` 块必须写明安全前提。
+
+### 5. 插件只能通过 `PluginContext` 影响宿主
+
+插件拿不到窗口句柄、拿不到绘制能力。想改图标徽标就调 `set_badge`，想弹预览就调 `set_preview_actions`。
+
+---
+
+## 四、新增一个功能的完整流程
+
+以「添加托盘图标」为例：
+
+1. `core/src/tray.rs` — 定义 `TrayHost` trait
+2. `core/src/lib.rs` — 加 `pub mod tray;`
+3. `platform-win32/src/tray.rs` — 用 `Shell_NotifyIconW` 实现
+4. `platform-win32/src/lib.rs` — 导出
+5. `shell/src/app.rs` — 持有 `Box<dyn TrayHost>` 并组装
+
+**其他任何文件都不需要改。**
+
+---
+
+## 五、测试策略
+
+| 层 | 方式 |
+|---|---|
+| `core` | 纯单元测试，不依赖 Windows |
+| `platform-win32` | 手工验证 + 冒烟测试 |
+| `shell` | 端到端运行检查 |
+
+`core` 的 trait 让测试可以注入假实现：
+
+```rust
+struct FakeSurface;
+impl Surface for FakeSurface {
+    fn show(&self) -> Result<()> { Ok(()) }
+    // ...
+}
+```
+
+---
+
+## 六、当前状态
+
+- [x] `core`：7 个模块，全部 trait + 类型，零平台依赖
+- [x] `platform-win32`：appbar / window / theme 三个实现
+- [x] `shell`：组装 + 消息循环
+- [x] 冒烟测试：appbar 成功注册并显示，主题读取正确
+- [x] `cargo clippy --workspace --all-targets -- -D warnings` 零警告
+- [ ] Slint UI 层
+- [ ] 插件运行时（wasmtime）

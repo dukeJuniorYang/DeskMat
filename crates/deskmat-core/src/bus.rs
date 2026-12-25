@@ -1,0 +1,90 @@
+//! 模块间事件总线。
+//!
+//! 模块之间不允许直接持有彼此的引用，所有跨模块通知都走总线。
+//! 这样任意一个模块被替换或删除，其他模块不需要改代码。
+
+use std::sync::mpsc::{Receiver, Sender};
+
+/// 应用级事件。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AppEvent {
+    /// 系统主题发生变化。
+    ThemeChanged,
+    /// 显示器配置或 DPI 发生变化。
+    DisplayChanged,
+    /// 用户请求退出。
+    QuitRequested,
+    /// 某个插件被点击。
+    PluginActivated(String),
+    /// 某个插件请求显示预览。
+    PluginPreviewRequested(String),
+    /// 自定义事件，供插件使用。
+    Custom(String),
+}
+
+/// 事件订阅者。
+pub trait EventSubscriber: Send {
+    /// 尝试取出一个事件；无事件时立即返回 `None`（非阻塞）。
+    fn try_recv(&mut self) -> Option<AppEvent>;
+}
+
+/// 事件发布者。
+pub trait EventPublisher: Send + Sync {
+    /// 发布一个事件。
+    fn publish(&self, event: AppEvent);
+}
+
+/// 基于标准库通道的事件总线。
+///
+/// 单生产者、多消费者：每次 [`EventBus::subscribe`] 都会得到一个独立队列。
+pub struct EventBus {
+    senders: std::sync::Mutex<Vec<Sender<AppEvent>>>,
+}
+
+impl Default for EventBus {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl EventBus {
+    /// 创建总线。
+    pub fn new() -> Self {
+        Self {
+            senders: std::sync::Mutex::new(Vec::new()),
+        }
+    }
+
+    /// 创建一个新的订阅队列。
+    pub fn subscribe(&self) -> MpscSubscriber {
+        let (tx, rx) = std::sync::mpsc::channel();
+        // 锁中毒时恢复内部数据，避免单次 panic 导致总线永久不可用。
+        self.senders
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .push(tx);
+        MpscSubscriber { rx }
+    }
+}
+
+impl EventPublisher for EventBus {
+    fn publish(&self, event: AppEvent) {
+        let mut guard = self
+            .senders
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        // 订阅者已全部释放时，移除失效的 sender，避免无限增长。
+        guard.retain(|tx| tx.send(event.clone()).is_ok());
+    }
+}
+
+/// 标准库通道实现的事件订阅者。
+pub struct MpscSubscriber {
+    rx: Receiver<AppEvent>,
+}
+
+impl EventSubscriber for MpscSubscriber {
+    fn try_recv(&mut self) -> Option<AppEvent> {
+        self.rx.try_recv().ok()
+    }
+}

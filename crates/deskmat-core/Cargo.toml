@@ -1,0 +1,12 @@
+[package]
+name = "deskmat-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "DeskMat 领域层：只定义接口与类型，不依赖任何平台"
+
+[dependencies]
+thiserror.workspace = true
+
+[lints]
+workspace = true
