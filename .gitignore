@@ -1,0 +1,29 @@
+# ---- Rust / Cargo ----
+target/
+**/*.rs.bk
+
+# ---- IDE ----
+.vscode/
+.idea/
+*.swp
+
+# ---- 系统文件 ----
+Thumbs.db
+desktop.ini
+.DS_Store
+
+# ---- 本地环境（含路径、令牌等，禁止入库）----
+.env
+.env.local
+*.local.toml
+
+# ---- 构建产物 ----
+*.msi
+*.exe
+*.pdb
+dist/
+installer/out/
+
+# ---- 日志与崩溃转储 ----
+*.log
+crash/
