@@ -19,14 +19,15 @@
 
 ### 辅助工具（cargo install）
 
-| 工具 | 用途 |
-|---|---|
-| `just` | 任务入口，替代 Makefile |
-| `cargo-nextest` | 测试运行器，比 `cargo test` 快 |
-| `cargo-deny` | 许可证 / 安全漏洞门禁 |
+| 工具 | 版本 | 用途 |
+|---|---|---|
+| `just` | 1.60.0 | 任务入口，替代 Makefile |
+| `cargo-nextest` | 0.9.154 | 测试运行器，比 `cargo test` 快 |
+| `cargo-deny` | 0.22.3 | 许可证 / 安全漏洞门禁 |
 
 > 未安装：`cargo-insta`（快照测试）、`sccache`（编译缓存）。需要时执行
 > `cargo install cargo-insta` / `cargo install sccache`。
+> 注：本机从源码编译较慢，`cargo-nextest` 约 15 分钟、`just` 约 6 分钟、`cargo-deny` 约 5 分钟。
 
 ---
 
