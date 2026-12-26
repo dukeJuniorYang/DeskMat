@@ -1,8 +1,8 @@
-//! shell 侧日志落盘：目录解析、保留淘汰与按天轮转追加。
+//! shell 侧日志落盘：目录解析、保留淘汰、按天轮转追加与 JSON 结构化输出。
 //!
 //! core 层只提供 [`RetentionPolicy`] 与 [`LogFileStat`] 决策模型；
-//! 文件系统读取、写入、删除均在本模块完成。日志门面绑定与 JSON 结构化输出
-//! 由后续步骤接入。
+//! 文件系统读取、写入、删除均在本模块完成。订阅层以换行分隔 JSON（JSONL）
+//! 写出，事件字段收纳在 `fields` 节点下，可按字段名检索过滤。
 
 use std::env;
 use std::fs::{self, File, OpenOptions};
@@ -188,7 +188,7 @@ pub fn init_logging() -> Result<(), String> {
     let filter = EnvFilter::new(minimum.as_str());
 
     let subscriber = Registry::default()
-        .with(layer().with_writer(sink).with_ansi(false))
+        .with(layer().with_writer(sink).json())
         .with(filter);
 
     tracing::subscriber::set_global_default(subscriber).map_err(|e| e.to_string())?;

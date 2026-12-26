@@ -12,7 +12,7 @@ deskmat-core = { path = "crates/deskmat-core" }
 deskmat-platform-win32 = { path = "crates/deskmat-platform-win32" }
 thiserror = "2"
 tracing = "0.1"
-tracing-subscriber = { version = "0.3", features = ["env-filter", "time"] }
+tracing-subscriber = { version = "0.3", features = ["env-filter", "time", "json"] }
 windows = { version = "0.58", features = [
     "Win32_Foundation",
     "Win32_Graphics_Gdi",
