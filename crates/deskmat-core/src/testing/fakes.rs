@@ -9,6 +9,7 @@ use crate::config::{ConfigChange, ConfigChangeSubscriber, ConfigStore};
 use crate::dispatch::{AppBarId, SurfaceId, UiDispatcher, UiHost, UiJob};
 use crate::error::{Error, Result};
 use crate::plugin::{Manifest, Plugin, PluginContext, PluginStorage};
+use crate::scheduler::{ScheduledJob, Scheduler, TaskId};
 use crate::single_instance::{
     AppIntent, ForwardResult, InstanceLock, IntentForwarder, SingleInstanceGuard,
 };
@@ -20,6 +21,7 @@ use std::collections::{BTreeMap, VecDeque};
 use std::sync::mpsc::{Receiver, Sender};
 use std::sync::{Mutex, MutexGuard};
 use std::thread::ThreadId;
+use std::time::Duration;
 
 /// 假表面的内部状态。
 #[derive(Debug, Default)]
@@ -756,5 +758,77 @@ impl IntentForwarder for FakeIntentForwarder {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .push(intent.clone());
         Ok(self.result)
+    }
+}
+
+/// 内存实现的 [`Scheduler`]。
+///
+/// 只记录注册与取消，不真正触发回调；调度时机由真实调度器负责。
+pub struct FakeScheduler {
+    next: u64,
+    tasks: BTreeMap<TaskId, (Duration, ScheduledJob)>,
+    cancelled: Vec<TaskId>,
+}
+
+impl std::fmt::Debug for FakeScheduler {
+    /// 任务闭包不实现 `Debug`，只打印任务数量与已取消编号。
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FakeScheduler")
+            .field("active", &self.tasks.len())
+            .field("cancelled", &self.cancelled)
+            .finish_non_exhaustive()
+    }
+}
+
+impl FakeScheduler {
+    /// 创建空调度器。
+    pub fn new() -> Self {
+        Self {
+            next: 0,
+            tasks: BTreeMap::new(),
+            cancelled: Vec::new(),
+        }
+    }
+
+    /// 当前存活任务数量。
+    pub fn len(&self) -> usize {
+        self.tasks.len()
+    }
+
+    /// 是否没有存活任务。
+    pub fn is_empty(&self) -> bool {
+        self.tasks.is_empty()
+    }
+
+    /// 存活任务编号，按字典序。
+    pub fn active_ids(&self) -> Vec<TaskId> {
+        self.tasks.keys().copied().collect()
+    }
+
+    /// 已取消的任务编号，按取消顺序。
+    pub fn cancelled_ids(&self) -> &[TaskId] {
+        &self.cancelled
+    }
+}
+
+impl Default for FakeScheduler {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Scheduler for FakeScheduler {
+    fn register(&mut self, interval: Duration, job: ScheduledJob) -> Result<TaskId> {
+        let id = TaskId::new(self.next);
+        self.next += 1;
+        self.tasks.insert(id, (interval, job));
+        Ok(id)
+    }
+
+    fn cancel(&mut self, id: TaskId) -> Result<()> {
+        if self.tasks.remove(&id).is_some() {
+            self.cancelled.push(id);
+        }
+        Ok(())
     }
 }

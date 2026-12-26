@@ -24,10 +24,10 @@ mod fakes;
 
 pub use contract::{
     appbar_contract, config_store_contract, event_bus_contract, plugin_storage_contract,
-    surface_contract, theme_source_contract,
+    scheduler_contract, surface_contract, theme_source_contract,
 };
 pub use fakes::{
     FakeAppBar, FakeConfigStore, FakeConfigSubscriber, FakeEventPublisher, FakeEventSubscriber,
-    FakeIntentForwarder, FakePlugin, FakePluginContext, FakePluginStorage, FakeSingleInstanceGuard,
-    FakeSurface, FakeThemeSource, FakeUiDispatcher, FakeUiHost,
+    FakeIntentForwarder, FakePlugin, FakePluginContext, FakePluginStorage, FakeScheduler,
+    FakeSingleInstanceGuard, FakeSurface, FakeThemeSource, FakeUiDispatcher, FakeUiHost,
 };

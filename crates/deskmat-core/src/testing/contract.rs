@@ -9,9 +9,11 @@ use crate::appbar::AppBarHost;
 use crate::bus::{AppEvent, EventBus, EventPublisher};
 use crate::config::ConfigStore;
 use crate::plugin::PluginStorage;
+use crate::scheduler::{Scheduler, TaskId};
 use crate::surface::Surface;
 use crate::theme::ThemeSource;
 use crate::types::{Edge, Rect};
+use std::time::Duration;
 
 /// [`Surface`] 契约。
 ///
@@ -214,13 +216,39 @@ pub fn config_store_contract(store: &mut dyn ConfigStore) {
     );
 }
 
+/// [`Scheduler`] 契约。
+///
+/// 覆盖：注册返回独立标识、取消已注册任务成功、取消不存在 / 重复取消幂等成功。
+pub fn scheduler_contract(scheduler: &mut dyn Scheduler) {
+    let first = scheduler.register(Duration::from_secs(1), Box::new(|| {}));
+    let second = scheduler.register(Duration::from_secs(5), Box::new(|| {}));
+    assert!(first.is_ok(), "注册必须成功");
+    assert!(second.is_ok(), "注册必须成功");
+    let first_id = match first {
+        Ok(id) => id,
+        Err(_) => return,
+    };
+    let second_id = match second {
+        Ok(id) => id,
+        Err(_) => return,
+    };
+    assert_ne!(first_id, second_id, "每次注册必须返回独立标识");
+
+    assert!(scheduler.cancel(first_id).is_ok(), "取消已注册任务必须成功");
+    assert!(
+        scheduler.cancel(TaskId::new(999_999)).is_ok(),
+        "取消不存在的任务必须幂等成功"
+    );
+    assert!(scheduler.cancel(first_id).is_ok(), "重复取消必须幂等成功");
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::bus::EVENT_QUEUE_CAPACITY;
     use crate::testing::{
-        FakeAppBar, FakeConfigStore, FakeEventPublisher, FakePluginStorage, FakeSurface,
-        FakeThemeSource,
+        FakeAppBar, FakeConfigStore, FakeEventPublisher, FakePluginStorage, FakeScheduler,
+        FakeSurface, FakeThemeSource,
     };
     use crate::theme::Theme;
     use crate::types::ThemeMode;
@@ -337,6 +365,14 @@ mod tests {
     fn fake_config_store_satisfies_contract() {
         let mut store = FakeConfigStore::new();
         config_store_contract(&mut store);
+    }
+
+    #[test]
+    fn fake_scheduler_satisfies_contract() {
+        let mut scheduler = FakeScheduler::new();
+        scheduler_contract(&mut scheduler);
+        assert_eq!(scheduler.len(), 1, "取消后只保留第二个任务");
+        assert_eq!(scheduler.cancelled_ids(), &[TaskId::new(0)]);
     }
 
     #[test]
