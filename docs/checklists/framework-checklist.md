@@ -411,10 +411,9 @@ E1 日志 ──> E3 结构化字段 ──> E4 性能埋点
 ### H4 CI 门禁（P5）
 
 - [~] **H4.1** 必要步骤齐全
-  - 验收：CI 包含 fmt / clippy / test / deny / doc / public-api 六项（已写入 `.github/workflows/ci.yml`，待流水线实跑确认）
+  - 验收：CI 包含 fmt / clippy / test / deny / doc / public-api 六项。GitHub 侧见 `.github/workflows/ci.yml`；Gitee 侧见 `.gitee/workflows/ci.yml`（Linux 公共 runner 跑 core 范围门禁；全量构建待 Windows 自托管 agent）。待流水线实跑确认。
 - [~] **H4.2** 任一失败即阻断
-  - 验收：上述任一步骤失败，CI 状态为失败（各步骤以非零退出码返回，待流水线实跑确认）
-  - 验收：上述任一项失败，CI 状态为失败
+  - 验收：上述任一项失败，CI 状态为失败（各步骤以非零退出码返回，待流水线实跑确认）
 
 ### H5 依赖策略（P5）
 
