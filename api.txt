@@ -7,7 +7,9 @@
 #[non_exhaustive] pub enum deskmat_core::bus::AppEvent
 #[non_exhaustive] pub enum deskmat_core::Error
 #[non_exhaustive] pub enum deskmat_core::error::Error
+#[non_exhaustive] pub enum deskmat_core::Level
 #[non_exhaustive] pub enum deskmat_core::lifecycle::AppState
+#[non_exhaustive] pub enum deskmat_core::log::Level
 #[non_exhaustive] pub enum deskmat_core::plugin::PreviewKind
 #[non_exhaustive] pub struct deskmat_core::dispatch::AppBarId(pub u64)
 #[non_exhaustive] pub struct deskmat_core::dispatch::SurfaceId(pub u64)
@@ -18,12 +20,16 @@
 impl core::default::Default for deskmat_core::bus::EventBus
 impl core::default::Default for deskmat_core::lifecycle::StateMachine
 impl core::default::Default for deskmat_core::lifecycle::StateMachine
+impl core::default::Default for deskmat_core::log::LevelFilter
+impl core::default::Default for deskmat_core::log::LevelFilter
 impl core::fmt::Debug for deskmat_core::dispatch::AppBarHandle
 impl core::fmt::Debug for deskmat_core::dispatch::AppBarHandle
 impl core::fmt::Debug for deskmat_core::dispatch::SurfaceHandle
 impl core::fmt::Debug for deskmat_core::dispatch::SurfaceHandle
 impl core::fmt::Debug for deskmat_core::startup::StartupOutcome
 impl core::fmt::Debug for deskmat_core::startup::StartupOutcome
+impl core::str::traits::FromStr for deskmat_core::log::Level
+impl core::str::traits::FromStr for deskmat_core::log::Level
 impl deskmat_core::bus::EventBus
 impl deskmat_core::bus::EventPublisher for deskmat_core::bus::EventBus
 impl deskmat_core::bus::EventPublisher for deskmat_core::bus::EventBus
@@ -41,6 +47,10 @@ impl deskmat_core::lifecycle::AppState
 impl deskmat_core::lifecycle::AppState
 impl deskmat_core::lifecycle::StateMachine
 impl deskmat_core::lifecycle::StateMachine
+impl deskmat_core::log::Level
+impl deskmat_core::log::Level
+impl deskmat_core::log::LevelFilter
+impl deskmat_core::log::LevelFilter
 impl deskmat_core::plugin::Manifest
 impl deskmat_core::shutdown::ShutdownAction
 impl deskmat_core::shutdown::ShutdownAction
@@ -113,12 +123,22 @@ pub deskmat_core::HandshakeOutcome::Forwarded
 pub deskmat_core::HandshakeOutcome::PrimaryUnresponsive
 pub deskmat_core::InstanceLock::Acquired
 pub deskmat_core::InstanceLock::AlreadyRunning
+pub deskmat_core::Level::Debug
+pub deskmat_core::Level::Error
+pub deskmat_core::Level::Info
+pub deskmat_core::Level::Trace
+pub deskmat_core::Level::Warn
 pub deskmat_core::lifecycle::AppState::Crashed
 pub deskmat_core::lifecycle::AppState::Running
 pub deskmat_core::lifecycle::AppState::SafeMode
 pub deskmat_core::lifecycle::AppState::ShuttingDown
 pub deskmat_core::lifecycle::AppState::Starting
 pub deskmat_core::lifecycle::AppState::Suspended
+pub deskmat_core::log::Level::Debug
+pub deskmat_core::log::Level::Error
+pub deskmat_core::log::Level::Info
+pub deskmat_core::log::Level::Trace
+pub deskmat_core::log::Level::Warn
 pub deskmat_core::plugin::Manifest::capabilities: alloc::vec::Vec<alloc::string::String>
 pub deskmat_core::plugin::Manifest::display_name: alloc::string::String
 pub deskmat_core::plugin::Manifest::icon: alloc::string::String
@@ -287,6 +307,20 @@ pub fn deskmat_core::lifecycle::StateMachine::state(&self) -> deskmat_core::life
 pub fn deskmat_core::lifecycle::StateMachine::state(&self) -> deskmat_core::lifecycle::AppState
 pub fn deskmat_core::lifecycle::StateMachine::transition(&mut self, deskmat_core::lifecycle::AppState) -> deskmat_core::error::Result<()>
 pub fn deskmat_core::lifecycle::StateMachine::transition(&mut self, deskmat_core::lifecycle::AppState) -> deskmat_core::error::Result<()>
+pub fn deskmat_core::log::Level::as_str(self) -> &'static str
+pub fn deskmat_core::log::Level::as_str(self) -> &'static str
+pub fn deskmat_core::log::Level::from_str(&str) -> core::result::Result<Self, Self::Err>
+pub fn deskmat_core::log::Level::from_str(&str) -> core::result::Result<Self, Self::Err>
+pub fn deskmat_core::log::LevelFilter::default() -> Self
+pub fn deskmat_core::log::LevelFilter::default() -> Self
+pub fn deskmat_core::log::LevelFilter::from_env(&str) -> Self
+pub fn deskmat_core::log::LevelFilter::from_env(&str) -> Self
+pub fn deskmat_core::log::LevelFilter::is_enabled(&self, deskmat_core::log::Level) -> bool
+pub fn deskmat_core::log::LevelFilter::is_enabled(&self, deskmat_core::log::Level) -> bool
+pub fn deskmat_core::log::LevelFilter::minimum(&self) -> deskmat_core::log::Level
+pub fn deskmat_core::log::LevelFilter::minimum(&self) -> deskmat_core::log::Level
+pub fn deskmat_core::log::LevelFilter::new(deskmat_core::log::Level) -> Self
+pub fn deskmat_core::log::LevelFilter::new(deskmat_core::log::Level) -> Self
 pub fn deskmat_core::plugin::Manifest::new(impl core::convert::Into<alloc::string::String>, impl core::convert::Into<alloc::string::String>, impl core::convert::Into<alloc::string::String>, impl core::convert::Into<alloc::string::String>) -> Self
 pub fn deskmat_core::plugin::Manifest::with_capabilities(self, alloc::vec::Vec<alloc::string::String>) -> Self
 pub fn deskmat_core::plugin::Manifest::with_preview(self, deskmat_core::plugin::PreviewKind) -> Self
@@ -359,6 +393,7 @@ pub mod deskmat_core::crash
 pub mod deskmat_core::dispatch
 pub mod deskmat_core::error
 pub mod deskmat_core::lifecycle
+pub mod deskmat_core::log
 pub mod deskmat_core::plugin
 pub mod deskmat_core::shutdown
 pub mod deskmat_core::single_instance
@@ -375,7 +410,9 @@ pub struct deskmat_core::CrashRecord
 pub struct deskmat_core::CrashTracker
 pub struct deskmat_core::dispatch::AppBarHandle
 pub struct deskmat_core::dispatch::SurfaceHandle
+pub struct deskmat_core::LevelFilter
 pub struct deskmat_core::lifecycle::StateMachine
+pub struct deskmat_core::log::LevelFilter
 pub struct deskmat_core::shutdown::ShutdownAction
 pub struct deskmat_core::shutdown::ShutdownController
 pub struct deskmat_core::shutdown::ShutdownOutcome
@@ -413,4 +450,6 @@ pub trait deskmat_core::UiDispatcher: core::marker::Send + core::marker::Sync
 pub trait deskmat_core::UiHost
 pub type deskmat_core::dispatch::UiJob = alloc::boxed::Box<(dyn core::ops::function::FnOnce(&mut dyn deskmat_core::dispatch::UiHost) + core::marker::Send + 'static)>
 pub type deskmat_core::error::Result<T> = core::result::Result<T, deskmat_core::error::Error>
+pub type deskmat_core::log::Level::Err = ()
+pub type deskmat_core::log::Level::Err = ()
 pub type deskmat_core::Result<T> = core::result::Result<T, deskmat_core::error::Error>

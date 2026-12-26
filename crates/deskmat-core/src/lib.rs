@@ -25,6 +25,7 @@
 //! | [`dispatch`] | UI 线程投递与跨线程句柄 |
 //! | [`lifecycle`] | 应用生命周期状态机 |
 //! | [`crash`] | 崩溃记录与安全模式恢复 |
+//! | [`log`] | 日志级别与级别过滤 |
 //! | [`startup`] | 声明式启动计划与执行记录 |
 //! | [`shutdown`] | 逆序关闭编排与幂等控制器 |
 //! | [`single_instance`] | 单实例守卫与意图转发 |
@@ -41,6 +42,7 @@ pub mod crash;
 pub mod dispatch;
 pub mod error;
 pub mod lifecycle;
+pub mod log;
 pub mod plugin;
 pub mod shutdown;
 pub mod single_instance;
@@ -56,6 +58,7 @@ pub use crash::{startup_mode, CrashRecord, CrashTracker, SAFE_MODE_THRESHOLD};
 pub use dispatch::{AppBarHandle, SurfaceHandle, UiDispatcher, UiHost};
 pub use error::{Error, Result};
 pub use lifecycle::{AppState, StateMachine};
+pub use log::{Level, LevelFilter};
 pub use shutdown::{
     ShutdownAction, ShutdownController, ShutdownOutcome, ShutdownRecord, ShutdownStatus,
     SHUTDOWN_ACTION_TIMEOUT,
