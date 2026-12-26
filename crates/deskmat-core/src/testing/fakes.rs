@@ -5,7 +5,7 @@
 
 use crate::appbar::AppBarHost;
 use crate::bus::{AppEvent, EventPublisher, EventSubscriber};
-use crate::config::{ConfigChange, ConfigChangeSubscriber, ConfigStore};
+use crate::config::{ConfigChange, ConfigChangeSubscriber, ConfigMigration, ConfigStore};
 use crate::dispatch::{AppBarId, SurfaceId, UiDispatcher, UiHost, UiJob};
 use crate::error::{Error, Result};
 use crate::plugin::{Manifest, Plugin, PluginContext, PluginStorage};
@@ -830,5 +830,66 @@ impl Scheduler for FakeScheduler {
             self.cancelled.push(id);
         }
         Ok(())
+    }
+}
+
+/// 迁移变换闭包：就地改造键值表。
+type MigrationTransform = Box<dyn Fn(&mut BTreeMap<String, String>) -> Result<()> + Send>;
+
+/// 内存实现的 [`ConfigMigration`]。
+///
+/// 不注入变换时为恒等迁移（只衔接版本，不改键值）；也可闭包注入键值改造，
+/// 用来模拟真实迁移的重命名、补默认值等行为。
+pub struct FakeConfigMigration {
+    from: u32,
+    to: u32,
+    transform: Option<MigrationTransform>,
+}
+
+impl std::fmt::Debug for FakeConfigMigration {
+    /// 变换闭包不实现 `Debug`，只打印版本衔接与是否带变换，不展开闭包内容。
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FakeConfigMigration")
+            .field("from", &self.from)
+            .field("to", &self.to)
+            .field("has_transform", &self.transform.is_some())
+            .finish_non_exhaustive()
+    }
+}
+
+impl FakeConfigMigration {
+    /// 构造恒等迁移：衔接给定版本，不改动键值。
+    pub fn new(from: u32, to: u32) -> Self {
+        Self {
+            from,
+            to,
+            transform: None,
+        }
+    }
+
+    /// 构造带变换的迁移；闭包就地改造键值表。
+    pub fn with_transform(from: u32, to: u32, transform: MigrationTransform) -> Self {
+        Self {
+            from,
+            to,
+            transform: Some(transform),
+        }
+    }
+}
+
+impl ConfigMigration for FakeConfigMigration {
+    fn source_version(&self) -> u32 {
+        self.from
+    }
+
+    fn target_version(&self) -> u32 {
+        self.to
+    }
+
+    fn apply(&self, entries: &mut BTreeMap<String, String>) -> Result<()> {
+        match &self.transform {
+            Some(transform) => transform(entries),
+            None => Ok(()),
+        }
     }
 }

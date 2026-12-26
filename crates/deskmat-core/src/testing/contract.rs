@@ -6,13 +6,16 @@
 //! - 断言消息写清"违反了哪条约定"，失败时不需要回溯测试代码。
 
 use crate::appbar::AppBarHost;
-use crate::bus::{AppEvent, EventBus, EventPublisher};
-use crate::config::ConfigStore;
-use crate::plugin::PluginStorage;
+use crate::bus::{AppEvent, EventBus, EventPublisher, EventSubscriber};
+use crate::config::{ConfigChangeSubscriber, ConfigMigration, ConfigStore};
+use crate::dispatch::{AppBarId, SurfaceId, UiDispatcher, UiHost};
+use crate::plugin::{Plugin, PluginContext, PluginStorage};
 use crate::scheduler::{Scheduler, TaskId};
+use crate::single_instance::{AppIntent, ForwardResult, IntentForwarder, SingleInstanceGuard};
 use crate::surface::Surface;
 use crate::theme::ThemeSource;
 use crate::types::{Edge, Rect};
+use std::collections::BTreeMap;
 use std::time::Duration;
 
 /// [`Surface`] 契约。
@@ -242,13 +245,153 @@ pub fn scheduler_contract(scheduler: &mut dyn Scheduler) {
     assert!(scheduler.cancel(first_id).is_ok(), "重复取消必须幂等成功");
 }
 
+/// [`EventSubscriber`] 契约。
+///
+/// 只覆盖订阅者自身可观测的部分：空队列立即返回 `None`（非阻塞）；
+/// 投递顺序与多订阅者副本由 [`event_bus_contract`] 覆盖。
+pub fn event_subscriber_contract(subscriber: &mut dyn EventSubscriber) {
+    assert!(
+        subscriber.try_recv().is_none(),
+        "空队列的 try_recv 必须立即返回 None（非阻塞）"
+    );
+}
+
+/// [`ConfigChangeSubscriber`] 契约。
+///
+/// 只覆盖订阅者自身可观测的部分：空队列立即返回 `None`；变更载荷由
+/// [`config_store_contract`] 覆盖。
+pub fn config_subscriber_contract(subscriber: &mut dyn ConfigChangeSubscriber) {
+    assert!(
+        subscriber.try_recv().is_none(),
+        "空队列的 try_recv 必须立即返回 None（非阻塞）"
+    );
+}
+
+/// [`ConfigMigration`] 契约。
+///
+/// 覆盖：方向必须由低版本到高版本；对空键值表执行 `apply` 必须成功。
+/// 具体键值变换由迁移实现自身的单元测试覆盖。
+pub fn config_migration_contract(migration: &dyn ConfigMigration) {
+    assert!(
+        migration.source_version() < migration.target_version(),
+        "迁移必须从低版本到高版本，v{} → v{} 不合法",
+        migration.source_version(),
+        migration.target_version()
+    );
+
+    let mut entries = BTreeMap::new();
+    assert!(
+        migration.apply(&mut entries).is_ok(),
+        "在空键值表上执行迁移必须成功"
+    );
+}
+
+/// [`UiHost`] 契约。
+///
+/// 覆盖：未知编号的表面 / AppBar 都必须返回 `None`，不得越界或返回悬空对象。
+/// 已登记对象的读写由替身自身测试覆盖。
+pub fn ui_host_contract(host: &mut dyn UiHost) {
+    assert!(
+        host.surface_mut(SurfaceId::new(99_999)).is_none(),
+        "未知表面编号必须返回 None"
+    );
+    assert!(
+        host.appbar_mut(AppBarId::new(99_999)).is_none(),
+        "未知 AppBar 编号必须返回 None"
+    );
+}
+
+/// [`UiDispatcher`] 契约。
+///
+/// 覆盖：任务入队成功；`is_ui_thread` 连续调用结果稳定。
+/// 任务最终在 UI 线程执行的语义由 dispatch 模块的线程集成测试覆盖。
+pub fn ui_dispatcher_contract(dispatcher: &dyn UiDispatcher) {
+    assert!(
+        dispatcher.post(Box::new(|_| {})).is_ok(),
+        "投递任务必须成功"
+    );
+
+    let first = dispatcher.is_ui_thread();
+    let second = dispatcher.is_ui_thread();
+    assert_eq!(
+        first, second,
+        "is_ui_thread 两次调用结果必须稳定，不能前后矛盾"
+    );
+}
+
+/// [`PluginContext`] 契约。
+///
+/// 覆盖：私有存储读写可往返；未声明的能力请求返回 `false`。
+/// 徽标 / 进度 / 通知等记录性设置由替身自身测试覆盖。
+pub fn plugin_context_contract(ctx: &mut dyn PluginContext) {
+    assert!(
+        ctx.storage().get("missing").is_none(),
+        "未写入的存储键必须返回 None"
+    );
+    ctx.storage().set("key", "v1");
+    assert_eq!(
+        ctx.storage().get("key").as_deref(),
+        Some("v1"),
+        "存储写入后必须能原样读出"
+    );
+
+    assert!(
+        !ctx.request_capability("unknown.capability"),
+        "未授予的能力必须返回 false"
+    );
+}
+
+/// [`Plugin`] 契约。
+///
+/// 覆盖：清单 id 非空；激活、事件投递、停用均成功。
+/// 激活态与事件记录由替身自身测试覆盖。
+pub fn plugin_contract(plugin: &mut dyn Plugin, ctx: &mut dyn PluginContext) {
+    assert!(!plugin.manifest().id.is_empty(), "插件清单 id 不得为空");
+    assert!(plugin.activate(ctx).is_ok(), "激活必须成功");
+    assert!(
+        plugin.on_event("tick", "payload").is_ok(),
+        "事件投递必须成功"
+    );
+    assert!(plugin.deactivate().is_ok(), "停用必须成功");
+}
+
+/// [`SingleInstanceGuard`] 契约。
+///
+/// 覆盖：抢占成功；同一守卫重复抢占返回一致的锁结果。
+pub fn single_instance_guard_contract(guard: &mut dyn SingleInstanceGuard) {
+    let first = guard.acquire();
+    assert!(first.is_ok(), "抢占必须成功");
+    let second = guard.acquire();
+    assert!(second.is_ok(), "重复抢占必须成功");
+    if let (Ok(first_lock), Ok(second_lock)) = (first, second) {
+        assert_eq!(first_lock, second_lock, "同一守卫重复抢占的锁结果必须一致");
+    }
+}
+
+/// [`IntentForwarder`] 契约。
+///
+/// 覆盖：转发成功；返回结果与预期的握手结论一致。
+pub fn intent_forwarder_contract(forwarder: &dyn IntentForwarder, expected: ForwardResult) {
+    let intent = AppIntent::new(Some("pomodoro".into()));
+    let result = forwarder.forward(&intent);
+    assert!(result.is_ok(), "转发必须成功");
+    assert_eq!(
+        result.ok(),
+        Some(expected),
+        "转发结果必须与预期的握手结论一致"
+    );
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::bus::EVENT_QUEUE_CAPACITY;
+    use crate::plugin::Manifest;
+    use crate::single_instance::{ForwardResult, InstanceLock};
     use crate::testing::{
-        FakeAppBar, FakeConfigStore, FakeEventPublisher, FakePluginStorage, FakeScheduler,
-        FakeSurface, FakeThemeSource,
+        FakeAppBar, FakeConfigMigration, FakeConfigStore, FakeEventPublisher, FakeEventSubscriber,
+        FakeIntentForwarder, FakePlugin, FakePluginContext, FakePluginStorage, FakeScheduler,
+        FakeSingleInstanceGuard, FakeSurface, FakeThemeSource, FakeUiDispatcher, FakeUiHost,
     };
     use crate::theme::Theme;
     use crate::types::ThemeMode;
@@ -373,6 +516,63 @@ mod tests {
         scheduler_contract(&mut scheduler);
         assert_eq!(scheduler.len(), 1, "取消后只保留第二个任务");
         assert_eq!(scheduler.cancelled_ids(), &[TaskId::new(0)]);
+    }
+
+    #[test]
+    fn fake_event_subscriber_satisfies_contract() {
+        let mut subscriber = FakeEventSubscriber::new();
+        event_subscriber_contract(&mut subscriber);
+    }
+
+    #[test]
+    fn fake_config_subscriber_satisfies_contract() {
+        let store = FakeConfigStore::new();
+        let mut subscriber = store.subscribe();
+        config_subscriber_contract(&mut *subscriber);
+    }
+
+    #[test]
+    fn fake_config_migration_satisfies_contract() {
+        let migration = FakeConfigMigration::new(1, 2);
+        config_migration_contract(&migration);
+    }
+
+    #[test]
+    fn fake_ui_host_satisfies_contract() {
+        let mut host = FakeUiHost::new();
+        ui_host_contract(&mut host);
+    }
+
+    #[test]
+    fn fake_ui_dispatcher_satisfies_contract() {
+        let dispatcher = FakeUiDispatcher::new();
+        ui_dispatcher_contract(&dispatcher);
+    }
+
+    #[test]
+    fn fake_plugin_context_satisfies_contract() {
+        let mut ctx = FakePluginContext::new();
+        plugin_context_contract(&mut ctx);
+    }
+
+    #[test]
+    fn fake_plugin_satisfies_contract() {
+        let manifest = Manifest::new("clock", "时钟", "1.0.0", "icon.png");
+        let mut plugin = FakePlugin::new(manifest);
+        let mut ctx = FakePluginContext::new();
+        plugin_contract(&mut plugin, &mut ctx);
+    }
+
+    #[test]
+    fn fake_single_instance_guard_satisfies_contract() {
+        let mut guard = FakeSingleInstanceGuard::new(InstanceLock::Acquired);
+        single_instance_guard_contract(&mut guard);
+    }
+
+    #[test]
+    fn fake_intent_forwarder_satisfies_contract() {
+        let forwarder = FakeIntentForwarder::new(ForwardResult::Delivered);
+        intent_forwarder_contract(&forwarder, ForwardResult::Delivered);
     }
 
     #[test]
