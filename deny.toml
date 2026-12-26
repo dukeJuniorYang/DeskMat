@@ -2,11 +2,14 @@
 # 仅放行 DeskMat 允许的许可证类别；新增依赖超白名单时 `cargo deny check` 失败。
 
 [licenses]
-# 当前依赖（thiserror / windows / proc-macro2 / syn / quote / unicode-ident）
-# 均为 MIT、Apache-2.0 或 Unicode-3.0 类宽松许可证。
+# 宽松许可证：MIT / Apache-2.0 / Unicode-3.0；
+# Apache-2.0 WITH LLVM-exception 为 cranelift/wasmtime 采用的 Apache 2.0 + LLVM 例外；
+# Zlib 为 foldhash 采用的 zlib 宽松许可证。
 allow = [
     "MIT",
     "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
     "Unicode-3.0",
+    "Zlib",
 ]
 confidence-threshold = 0.9
