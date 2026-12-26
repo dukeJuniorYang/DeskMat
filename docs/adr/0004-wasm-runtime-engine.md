@@ -1,0 +1,100 @@
+# ADR-0004：L1 WASM 运行时引擎选型、crate 归属与特性面
+
+| 项目 | 内容 |
+|---|---|
+| **状态** | 已采纳（2026-12-27 决策） |
+| **日期** | 2026-12-27 |
+| **相关检查项** | A1.1、A1.4、C3.1、A6.1、H5.1、H5.2 |
+| **影响范围** | 新增 `deskmat-plugin-wasm` crate；`deskmat-core` 不引入引擎依赖；MSRV 抬升；许可证白名单扩容 |
+
+---
+
+## 1. 背景
+
+ADR-0001 采纳混合分层：L1 插件跑在宿主进程内的 WASM 沙箱，用 WIT + WASI Preview 2 绑定。本 ADR 落地 L1 的工程切口：
+
+- WASM 引擎选哪个；
+- 运行时代码放在哪个 crate；
+- 引擎版本与 MSRV 如何联动；
+- 如何在满足依赖数量与许可证门禁的前提下裁剪引擎特性面。
+
+当前现状：
+
+- 工作区为三 crate：`deskmat-core`（纯决策、仅 `thiserror`）、`deskmat-platform-win32`（unsafe 收口）、`deskmat-shell`（组装根）。
+- 尚无 WASM 引擎、无插件运行时；core 侧 `Plugin` / `Manifest` / `PluginContext` 接口与错误映射已就位。
+
+## 2. 不可协商的约束
+
+| 编号 | 约束 | 来源 |
+|---|---|---|
+| S-1 | `deskmat-core` 直接依赖只能是 `thiserror`，引擎不得进入 core | A6.1 |
+| S-2 | 每 crate 第三方直接依赖上限 6；优先控制传递依赖 | H5.1 |
+| S-3 | 依赖许可证必须落在白名单：MIT / Apache-2.0 / Apache-2.0 WITH LLVM-exception / Unicode-3.0 / Zlib | H5.2 |
+| S-4 | unsafe 收口在平台层；引擎自身的 unsafe 不渗透到 core 决策层 | 分层铁律 |
+| S-5 | 引擎版本的 Rust 下限不得高于工作区 MSRV；抬升 MSRV 需显式记录 | A2 / H1 |
+
+## 3. 候选方案
+
+### 方案 A：wasmtime（推荐）
+
+使用 ByteDance 维护的 wasmtime 作为引擎，承载 Engine / Module / Linker / Store / Instance。
+
+- 优点：
+  - 组件模型（WIT / WASI Preview 2）由官方主线维护，与 ADR-0001 的 L1 绑定方向一致；
+  - 每个插件独立 `Store`，天然支持后续做内存配额与 trap 隔离；
+  - cranelift 后端可裁剪特性面，便于控制传递依赖与许可证。
+- 代价：传递依赖体量较大；版本较新，对工具链版本有要求。
+
+### 方案 B：wasmer 或其他引擎
+
+- **当前不采纳**：组件模型成熟度与主线跟进弱于 wasmtime；不另起引擎分叉，避免在 ADR-0001 绑定方向上再引入二选一成本。
+
+## 4. 采纳决策
+
+### 4.1 引擎与 crate 归属
+
+- **引擎**：wasmtime。
+- **归属**：新增独立 crate `crates/deskmat-plugin-wasm`，承载引擎、链接器、实例封装与 core `Plugin` 适配器；core 只保留接口与错误类型，shell 后续组装时再引用本 crate。引擎依赖不进 core，也不污染组装根。
+
+### 4.2 版本与 MSRV 联动
+
+- 采用 **wasmtime 52.0.1**。该版本要求 Rust **1.98**；旧 13.x 系列虽能匹配更低工具链，但组件模型不成熟，不满足 ADR-0001 的 L1 绑定方向。
+- 据此把根 `Cargo.toml` 的 `rust-version` 从 1.77 抬升到 **1.98**，各 crate 经 `rust-version.workspace = true` 继承；README / dev-environment 文档同步。
+
+### 4.3 特性面裁剪
+
+骨架阶段关闭引擎暂不需要的特性，`default-features = false`，仅开启 `["runtime", "cranelift"]`：
+
+- 关闭缓存（剔除 `dirs-sys` / `option-ext` 的 MPL-2.0）；
+- 关闭 profiling（剔除 `ittapi` 的 GPL-2.0-only OR BSD-3-Clause 双授权）；
+- 关闭 gc / threads / backtrace 等暂不需要的能力。
+
+裁剪后剩余许可证为 `Apache-2.0 WITH LLVM-exception`（cranelift / wasmtime / pulley / regalloc2 / target-lexicon）与 `Zlib`（foldhash），已加入 `deny.toml` 白名单；未放行任何 GPL / MPL / BSD 单项许可证。
+
+## 5. 骨架范围（本次落地）
+
+- `WasmRuntime`：复用 `Engine` + 空 `Linker`，`load` 编译模块并实例化。
+- `WasmPlugin`：持有独立 `Store<()>` 与 `Instance`，缓存 `activate` / `deactivate` 两个 `TypedFunc<(), ()>`，对外实现 core `Plugin`，错误经 `Error::Plugin` 映射。
+- 测试：dev-dep `wat` 解析一段只导出空 `activate` / `deactivate` 的最小 WAT，走加载 → 激活 → 停用往返。
+
+## 6. 明确推迟（后续迭代）
+
+- WIT 组件模型绑定与类型桥接；
+- `PluginContext` 跨边界 host function 全集（权限、日志、事件、存储）；
+- fuel / epoch 中断、内存配额计量与 trap 故障隔离（对应 A1.3 验证）；
+- `on_event` 实际事件桥接，骨架先保留接口返回 `Ok`；
+- 双 rustc 版本互通验证（A1.2）。
+
+## 7. 风险与缓解
+
+| 风险 | 缓解 |
+|---|---|
+| wasmtime 传递依赖随版本膨胀 | 保持最小特性面；依赖数量与许可证由 `check-deps.ps1` / `cargo deny` 门禁拦截 |
+| 后续需要 gc / threads /  profiling 等特性，重新拉入未白名单许可证 | 开特性前先过许可证门禁，按需把新许可证提交白名单评审 |
+| 引擎版本与 MSRV 继续耦合抬升 | 升级引擎前先核对其 Rust 下限，同步更新根 `rust-version` 与文档 |
+
+## 8. 何时重新评估
+
+- 出现跨引擎迁移需求（如组件模型方向变更）；
+- wasmtime 许可协议或工具链下限发生不可接受的变化；
+- L1 性能 / 体积基线证明当前引擎后端不达标。

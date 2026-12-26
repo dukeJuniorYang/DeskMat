@@ -33,7 +33,7 @@ shell (deskmat-shell)            组装层：唯一知道所有具体实现的�
 | 组件 | 版本 / 要求 | 说明 |
 |---|---|---|
 | Rust stable | rustc 1.101.0 / cargo 1.101.0 | 本机已验证版本 |
-| MSRV | 1.77 | 根 `Cargo.toml` `rust-version`，各 crate 经 `rust-version.workspace = true` 继承 |
+| MSRV | 1.98 | 根 `Cargo.toml` `rust-version`，各 crate 经 `rust-version.workspace = true` 继承；跟随 wasmtime 52 运行时依赖下限 |
 | Rust nightly | 已安装 | 仅用于公开 API 基线比对（`cargo-public-api`） |
 | MSVC Build Tools | 17.14 | 需包含 “Desktop development with C++” |
 | Windows SDK | 10.0.26100.0 | 与目标 Windows 版本匹配 |
@@ -43,7 +43,7 @@ shell (deskmat-shell)            组装层：唯一知道所有具体实现的�
 
 可选工具（当前构建链路未使用）：`just`、`cargo-nextest`。
 
-> 已钉定 MSRV 为 **1.77**（见根 `Cargo.toml` 的 `rust-version`）。
+> 已钉定 MSRV 为 **1.98**（见根 `Cargo.toml` 的 `rust-version`；随 L1 WASM 运行时引入 wasmtime 52 而抬升）。
 
 ### 国内镜像配置
 
