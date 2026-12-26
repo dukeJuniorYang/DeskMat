@@ -10,5 +10,8 @@ deskmat-core.workspace = true
 thiserror.workspace = true
 windows.workspace = true
 
+[dev-dependencies]
+deskmat-core = { workspace = true, features = ["testing"] }
+
 [lints]
 workspace = true
