@@ -3,6 +3,7 @@
 //! 只负责调用组装层，不做任何其他事情。
 
 mod app;
+mod archive;
 mod diag;
 mod log;
 

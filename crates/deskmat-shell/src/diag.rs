@@ -1,15 +1,20 @@
-//! 诊断快照的 shell IO：最近日志收集、快照组装与脱敏汇总（对应清单 E5.1 / E5.2）。
+//! 诊断快照的 shell IO：最近日志收集、快照组装、脱敏汇总与归档导出（清单 E5.1 / E5.2）。
 //!
 //! 脱敏决策在 core；本模块只负责读取日志文件、收集运行环境中的敏感字面量、
-//! 汇总系统信息并调用 core 的脱敏流程。插件/配置汇总待对应子系统落地；
-//! JSON 序列化与 zip 打包留后续步骤。
+//! 汇总系统信息并调用 core 的脱敏流程。序列化与归档方案见 ADR-0002：
+//! shell 侧把脱敏快照映射为 JSON，由 archive 模块打包为 STORE-only ZIP。
+//! 插件/配置汇总待对应子系统落地；快照触发动作尚未接线。
 
 use std::env;
 use std::fs;
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use deskmat_core::diagnostic::{DiagnosticSnapshot, LogExcerpt, SystemInfo};
+use serde_json::Value;
+
+use crate::archive::{write_zip_file, ZipEntry};
 
 /// 快照最多附带的日志文件数。
 pub const MAX_LOG_FILES: usize = 2;
@@ -101,6 +106,105 @@ pub fn build_sanitized_snapshot() -> io::Result<DiagnosticSnapshot> {
     Ok(snapshot.sanitized(&literals))
 }
 
+/// 把脱敏快照映射为 JSON 结构（DTO 不落地为独立类型，直接构造 [`Value`]）。
+///
+/// 输入必须已是脱敏副本；本函数不再做任何脱敏处理（ADR-0002 S-4）。
+fn snapshot_to_value(snapshot: &DiagnosticSnapshot) -> Value {
+    let plugins = snapshot
+        .plugins
+        .iter()
+        .map(|plugin| {
+            serde_json::json!({
+                "id": plugin.id,
+                "name": plugin.name,
+                "version": plugin.version,
+            })
+        })
+        .collect::<Vec<_>>();
+
+    let config = snapshot
+        .config
+        .iter()
+        .map(|entry| {
+            serde_json::json!({
+                "key": entry.key,
+                "value": entry.value,
+                "sensitive": entry.sensitive,
+            })
+        })
+        .collect::<Vec<_>>();
+
+    let logs = snapshot
+        .logs
+        .iter()
+        .map(|excerpt| {
+            serde_json::json!({
+                "file_name": excerpt.file_name,
+                "text": excerpt.text,
+            })
+        })
+        .collect::<Vec<_>>();
+
+    serde_json::json!({
+        "app_version": snapshot.app_version,
+        "system": {
+            "os": snapshot.system.os,
+            "arch": snapshot.system.arch,
+        },
+        "plugins": plugins,
+        "config": config,
+        "logs": logs,
+    })
+}
+
+/// 解析诊断快照导出目录：日志目录同级的 `diag` 子目录。
+fn resolve_diag_dir() -> io::Result<PathBuf> {
+    let log_dir = crate::log::resolve_log_dir()?;
+    let base = log_dir
+        .parent()
+        .ok_or_else(|| io::Error::other("日志目录缺少上级目录"))?;
+    Ok(base.join("diag"))
+}
+
+/// 把快照打包为 ZIP 写入指定路径。
+///
+/// ZIP 内含 `snapshot.json`（结构化快照）与 `logs/<文件名>`（各段最近日志）。
+/// 调用方须保证传入的是脱敏快照。
+pub fn export_snapshot_zip(snapshot: &DiagnosticSnapshot, dest: &Path) -> io::Result<PathBuf> {
+    let json =
+        serde_json::to_string_pretty(&snapshot_to_value(snapshot)).map_err(io::Error::other)?;
+
+    let mut entries = Vec::with_capacity(snapshot.logs.len() + 1);
+    entries.push(ZipEntry {
+        name: "snapshot.json".to_string(),
+        data: json.into_bytes(),
+    });
+    for excerpt in &snapshot.logs {
+        entries.push(ZipEntry {
+            name: format!("logs/{}", excerpt.file_name),
+            data: excerpt.text.as_bytes().to_vec(),
+        });
+    }
+
+    write_zip_file(&entries, dest)?;
+    Ok(dest.to_path_buf())
+}
+
+/// 组装脱敏快照并导出到默认诊断目录，返回生成的 ZIP 路径。
+#[allow(dead_code)] // 快照触发动作接入后由诊断导出流程调用
+pub fn export_diagnostic_zip() -> io::Result<PathBuf> {
+    let snapshot = build_sanitized_snapshot()?;
+    let dir = resolve_diag_dir()?;
+    fs::create_dir_all(&dir)?;
+
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(io::Error::other)?
+        .as_millis();
+    let dest = dir.join(format!("diagnostic-{stamp}.zip"));
+    export_snapshot_zip(&snapshot, &dest)
+}
+
 /// 读取单个日志文件并截断到尾部 `max_chars` 字符。
 fn read_excerpt(path: &Path, max_chars: usize) -> io::Result<String> {
     let bytes = fs::read(path)?;
@@ -117,4 +221,76 @@ fn tail_chars(text: &str, max_chars: usize) -> String {
         .into_iter()
         .rev()
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::archive::read_zip;
+    use deskmat_core::diagnostic::{ConfigEntry, LoadedPlugin};
+
+    fn test_snapshot() -> DiagnosticSnapshot {
+        let system = SystemInfo {
+            os: "Windows".to_string(),
+            arch: "x86_64".to_string(),
+        };
+        let mut snapshot = DiagnosticSnapshot::new("0.1.0", system);
+        snapshot.plugins.push(LoadedPlugin {
+            id: "pomodoro".to_string(),
+            name: "Pomodoro".to_string(),
+            version: "1.0.0".to_string(),
+        });
+        snapshot
+            .config
+            .push(ConfigEntry::new("theme", "dark", false));
+        snapshot.logs.push(LogExcerpt {
+            file_name: "deskmat-2026-12-26.log".to_string(),
+            text: "recent log line".to_string(),
+        });
+        snapshot
+    }
+
+    #[test]
+    fn serializes_snapshot_fields_to_json() {
+        let value = snapshot_to_value(&test_snapshot());
+
+        assert_eq!(value["app_version"], "0.1.0");
+        assert_eq!(value["system"]["os"], "Windows");
+        assert_eq!(value["system"]["arch"], "x86_64");
+        assert_eq!(value["plugins"][0]["id"], "pomodoro");
+        assert_eq!(value["config"][0]["key"], "theme");
+        assert_eq!(value["logs"][0]["file_name"], "deskmat-2026-12-26.log");
+    }
+
+    #[test]
+    fn export_zip_round_trips_snapshot_and_logs() -> io::Result<()> {
+        let snapshot = test_snapshot();
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_err(io::Error::other)?
+            .as_millis();
+        let dir = std::env::temp_dir().join(format!("deskmat-diag-test-{stamp}"));
+        fs::create_dir_all(&dir)?;
+        let dest = dir.join("diagnostic-test.zip");
+
+        export_snapshot_zip(&snapshot, &dest)?;
+
+        let bytes = fs::read(&dest)?;
+        let entries = read_zip(&bytes)?;
+
+        let names: Vec<&str> = entries.iter().map(|entry| entry.name.as_str()).collect();
+        assert!(names.contains(&"snapshot.json"));
+        assert!(names.contains(&"logs/deskmat-2026-12-26.log"));
+
+        let json_entry = entries
+            .iter()
+            .find(|entry| entry.name == "snapshot.json")
+            .ok_or_else(|| io::Error::other("缺少 snapshot.json"))?;
+        let parsed: Value = serde_json::from_slice(&json_entry.data).map_err(io::Error::other)?;
+        assert_eq!(parsed["app_version"], "0.1.0");
+        assert_eq!(parsed["plugins"][0]["name"], "Pomodoro");
+
+        let _ = fs::remove_dir_all(&dir);
+        Ok(())
+    }
 }

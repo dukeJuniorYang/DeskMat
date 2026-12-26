@@ -45,6 +45,7 @@ version = "0.1.0"
 dependencies = [
  "deskmat-core",
  "deskmat-platform-win32",
+ "serde_json",
  "tracing",
  "tracing-subscriber",
  "windows",
