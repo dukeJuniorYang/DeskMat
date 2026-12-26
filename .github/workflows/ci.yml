@@ -1,0 +1,59 @@
+# DeskMat CI 门禁（对应清单 H4.1 / A2.3 / H2.2）。
+#
+# 六条门禁：fmt / clippy / test / doc / deny / public-api。
+# 运行在 Windows 上：本 crate 依赖 windows crate 与 Win32 API，非 Windows 环境无法编译运行。
+#
+# 任一步骤失败即阻断合并（H4.2）。
+
+name: CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  gates:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install stable toolchain (rustfmt, clippy)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Install nightly toolchain (public-api 需要 rustdoc JSON)
+        uses: dtolnay/rust-toolchain@nightly
+
+      - name: Cargo cache
+        uses: Swatinem/rust-cache@v2
+
+      - name: Format check
+        run: cargo fmt -- --check
+
+      - name: Clippy (deny warnings)
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Tests
+        run: cargo test --workspace
+
+      - name: Docs
+        run: cargo doc --no-deps --workspace
+
+      - name: Install cargo-public-api
+        run: cargo install cargo-public-api --locked
+
+      - name: Public API baseline check
+        shell: pwsh
+        run: pwsh scripts/check-api.ps1
+
+      - name: Install cargo-deny
+        run: cargo install cargo-deny --locked
+
+      - name: License / advisory check
+        run: cargo deny check

@@ -1,0 +1,211 @@
+# DeskMat 公开 API 基线（deskmat-core）
+# 生成命令: cargo +nightly public-api -p deskmat-core -sss
+# 说明: 仅记录生产默认特征集（不含 testing feature 的测试替身与契约函数）。
+# 比对: scripts/check-api.ps1 重新生成清单并与本文件比对；CI 中意外新增/删除公开符号即失败。
+#
+#[non_exhaustive] pub enum deskmat_core::bus::AppEvent
+#[non_exhaustive] pub enum deskmat_core::Error
+#[non_exhaustive] pub enum deskmat_core::error::Error
+#[non_exhaustive] pub enum deskmat_core::plugin::PreviewKind
+#[non_exhaustive] pub struct deskmat_core::dispatch::AppBarId(pub u64)
+#[non_exhaustive] pub struct deskmat_core::dispatch::SurfaceId(pub u64)
+#[non_exhaustive] pub struct deskmat_core::plugin::Manifest
+#[non_exhaustive] pub struct deskmat_core::Rect
+#[non_exhaustive] pub struct deskmat_core::theme::Theme
+#[non_exhaustive] pub struct deskmat_core::types::Rect
+impl core::default::Default for deskmat_core::bus::EventBus
+impl core::fmt::Debug for deskmat_core::dispatch::AppBarHandle
+impl core::fmt::Debug for deskmat_core::dispatch::AppBarHandle
+impl core::fmt::Debug for deskmat_core::dispatch::SurfaceHandle
+impl core::fmt::Debug for deskmat_core::dispatch::SurfaceHandle
+impl deskmat_core::bus::EventBus
+impl deskmat_core::bus::EventPublisher for deskmat_core::bus::EventBus
+impl deskmat_core::bus::EventPublisher for deskmat_core::bus::EventBus
+impl deskmat_core::dispatch::AppBarHandle
+impl deskmat_core::dispatch::AppBarHandle
+impl deskmat_core::dispatch::AppBarId
+impl deskmat_core::dispatch::SurfaceHandle
+impl deskmat_core::dispatch::SurfaceHandle
+impl deskmat_core::dispatch::SurfaceId
+impl deskmat_core::plugin::Manifest
+impl deskmat_core::theme::Theme
+impl deskmat_core::types::Rect
+impl deskmat_core::types::Rect
+pub const deskmat_core::dispatch::UI_CALL_TIMEOUT: core::time::Duration
+pub const deskmat_core::theme::Theme::DARK: Self
+pub deskmat_core::bus::AppEvent::Custom(alloc::string::String)
+pub deskmat_core::bus::AppEvent::DisplayChanged
+pub deskmat_core::bus::AppEvent::PluginActivated(alloc::string::String)
+pub deskmat_core::bus::AppEvent::PluginPreviewRequested(alloc::string::String)
+pub deskmat_core::bus::AppEvent::QuitRequested
+pub deskmat_core::bus::AppEvent::ThemeChanged
+pub deskmat_core::Edge::Bottom
+pub deskmat_core::Edge::Left
+pub deskmat_core::Edge::Right
+pub deskmat_core::Edge::Top
+pub deskmat_core::Error::Config(alloc::string::String)
+pub deskmat_core::error::Error::Config(alloc::string::String)
+pub deskmat_core::error::Error::InvalidArgument(alloc::string::String)
+pub deskmat_core::error::Error::InvalidState(alloc::string::String)
+pub deskmat_core::error::Error::Io(core::io::error::Error)
+pub deskmat_core::error::Error::PermissionDenied(alloc::string::String)
+pub deskmat_core::error::Error::Platform(alloc::string::String)
+pub deskmat_core::error::Error::Plugin(alloc::string::String)
+pub deskmat_core::error::Error::Protocol(alloc::string::String)
+pub deskmat_core::error::Error::Timeout(alloc::string::String)
+pub deskmat_core::error::Error::Unsupported(alloc::string::String)
+pub deskmat_core::Error::InvalidArgument(alloc::string::String)
+pub deskmat_core::Error::InvalidState(alloc::string::String)
+pub deskmat_core::Error::Io(core::io::error::Error)
+pub deskmat_core::Error::PermissionDenied(alloc::string::String)
+pub deskmat_core::Error::Platform(alloc::string::String)
+pub deskmat_core::Error::Plugin(alloc::string::String)
+pub deskmat_core::Error::Protocol(alloc::string::String)
+pub deskmat_core::Error::Timeout(alloc::string::String)
+pub deskmat_core::Error::Unsupported(alloc::string::String)
+pub deskmat_core::plugin::Manifest::capabilities: alloc::vec::Vec<alloc::string::String>
+pub deskmat_core::plugin::Manifest::display_name: alloc::string::String
+pub deskmat_core::plugin::Manifest::icon: alloc::string::String
+pub deskmat_core::plugin::Manifest::id: alloc::string::String
+pub deskmat_core::plugin::Manifest::preview: deskmat_core::plugin::PreviewKind
+pub deskmat_core::plugin::Manifest::version: alloc::string::String
+pub deskmat_core::plugin::PreviewKind::Buttons
+pub deskmat_core::plugin::PreviewKind::Live
+pub deskmat_core::plugin::PreviewKind::None
+pub deskmat_core::Rect::h: i32
+pub deskmat_core::Rect::w: i32
+pub deskmat_core::Rect::x: i32
+pub deskmat_core::Rect::y: i32
+pub deskmat_core::theme::Theme::accent: u32
+pub deskmat_core::theme::Theme::mode: deskmat_core::types::ThemeMode
+pub deskmat_core::ThemeMode::Dark
+pub deskmat_core::ThemeMode::Light
+pub deskmat_core::types::Edge::Bottom
+pub deskmat_core::types::Edge::Left
+pub deskmat_core::types::Edge::Right
+pub deskmat_core::types::Edge::Top
+pub deskmat_core::types::Rect::h: i32
+pub deskmat_core::types::Rect::w: i32
+pub deskmat_core::types::Rect::x: i32
+pub deskmat_core::types::Rect::y: i32
+pub deskmat_core::types::ThemeMode::Dark
+pub deskmat_core::types::ThemeMode::Light
+pub enum deskmat_core::Edge
+pub enum deskmat_core::ThemeMode
+pub enum deskmat_core::types::Edge
+pub enum deskmat_core::types::ThemeMode
+pub fn deskmat_core::appbar::AppBarHost::is_registered(&self) -> bool
+pub fn deskmat_core::appbar::AppBarHost::register(&mut self, deskmat_core::types::Edge, i32) -> deskmat_core::error::Result<()>
+pub fn deskmat_core::appbar::AppBarHost::set_auto_hide(&mut self, bool) -> deskmat_core::error::Result<()>
+pub fn deskmat_core::appbar::AppBarHost::set_bounds(&mut self, deskmat_core::types::Rect) -> deskmat_core::error::Result<()>
+pub fn deskmat_core::appbar::AppBarHost::unregister(&mut self) -> deskmat_core::error::Result<()>
+pub fn deskmat_core::bus::EventBus::default() -> Self
+pub fn deskmat_core::bus::EventBus::new() -> Self
+pub fn deskmat_core::bus::EventBus::publish(&self, deskmat_core::bus::AppEvent)
+pub fn deskmat_core::bus::EventBus::publish(&self, deskmat_core::bus::AppEvent)
+pub fn deskmat_core::bus::EventBus::subscribe(&self) -> alloc::boxed::Box<dyn deskmat_core::bus::EventSubscriber>
+pub fn deskmat_core::bus::EventPublisher::publish(&self, deskmat_core::bus::AppEvent)
+pub fn deskmat_core::bus::EventSubscriber::try_recv(&mut self) -> core::option::Option<deskmat_core::bus::AppEvent>
+pub fn deskmat_core::dispatch::AppBarHandle::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+pub fn deskmat_core::dispatch::AppBarHandle::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+pub fn deskmat_core::dispatch::AppBarHandle::id(&self) -> deskmat_core::dispatch::AppBarId
+pub fn deskmat_core::dispatch::AppBarHandle::id(&self) -> deskmat_core::dispatch::AppBarId
+pub fn deskmat_core::dispatch::AppBarHandle::is_registered(&self) -> deskmat_core::error::Result<bool>
+pub fn deskmat_core::dispatch::AppBarHandle::is_registered(&self) -> deskmat_core::error::Result<bool>
+pub fn deskmat_core::dispatch::AppBarHandle::new(deskmat_core::dispatch::AppBarId, alloc::rcs::arc::Arc<dyn deskmat_core::dispatch::UiDispatcher>) -> Self
+pub fn deskmat_core::dispatch::AppBarHandle::new(deskmat_core::dispatch::AppBarId, alloc::rcs::arc::Arc<dyn deskmat_core::dispatch::UiDispatcher>) -> Self
+pub fn deskmat_core::dispatch::AppBarHandle::register(&self, deskmat_core::types::Edge, i32) -> deskmat_core::error::Result<()>
+pub fn deskmat_core::dispatch::AppBarHandle::register(&self, deskmat_core::types::Edge, i32) -> deskmat_core::error::Result<()>
+pub fn deskmat_core::dispatch::AppBarHandle::set_auto_hide(&self, bool) -> deskmat_core::error::Result<()>
+pub fn deskmat_core::dispatch::AppBarHandle::set_auto_hide(&self, bool) -> deskmat_core::error::Result<()>
+pub fn deskmat_core::dispatch::AppBarHandle::set_bounds(&self, deskmat_core::types::Rect) -> deskmat_core::error::Result<()>
+pub fn deskmat_core::dispatch::AppBarHandle::set_bounds(&self, deskmat_core::types::Rect) -> deskmat_core::error::Result<()>
+pub fn deskmat_core::dispatch::AppBarHandle::unregister(&self) -> deskmat_core::error::Result<()>
+pub fn deskmat_core::dispatch::AppBarHandle::unregister(&self) -> deskmat_core::error::Result<()>
+pub fn deskmat_core::dispatch::AppBarId::new(u64) -> Self
+pub fn deskmat_core::dispatch::SurfaceHandle::bounds(&self) -> deskmat_core::error::Result<deskmat_core::types::Rect>
+pub fn deskmat_core::dispatch::SurfaceHandle::bounds(&self) -> deskmat_core::error::Result<deskmat_core::types::Rect>
+pub fn deskmat_core::dispatch::SurfaceHandle::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+pub fn deskmat_core::dispatch::SurfaceHandle::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+pub fn deskmat_core::dispatch::SurfaceHandle::hide(&self) -> deskmat_core::error::Result<()>
+pub fn deskmat_core::dispatch::SurfaceHandle::hide(&self) -> deskmat_core::error::Result<()>
+pub fn deskmat_core::dispatch::SurfaceHandle::id(&self) -> deskmat_core::dispatch::SurfaceId
+pub fn deskmat_core::dispatch::SurfaceHandle::id(&self) -> deskmat_core::dispatch::SurfaceId
+pub fn deskmat_core::dispatch::SurfaceHandle::is_topmost(&self) -> deskmat_core::error::Result<bool>
+pub fn deskmat_core::dispatch::SurfaceHandle::is_topmost(&self) -> deskmat_core::error::Result<bool>
+pub fn deskmat_core::dispatch::SurfaceHandle::is_visible(&self) -> deskmat_core::error::Result<bool>
+pub fn deskmat_core::dispatch::SurfaceHandle::is_visible(&self) -> deskmat_core::error::Result<bool>
+pub fn deskmat_core::dispatch::SurfaceHandle::new(deskmat_core::dispatch::SurfaceId, alloc::rcs::arc::Arc<dyn deskmat_core::dispatch::UiDispatcher>) -> Self
+pub fn deskmat_core::dispatch::SurfaceHandle::new(deskmat_core::dispatch::SurfaceId, alloc::rcs::arc::Arc<dyn deskmat_core::dispatch::UiDispatcher>) -> Self
+pub fn deskmat_core::dispatch::SurfaceHandle::set_bounds(&self, deskmat_core::types::Rect) -> deskmat_core::error::Result<()>
+pub fn deskmat_core::dispatch::SurfaceHandle::set_bounds(&self, deskmat_core::types::Rect) -> deskmat_core::error::Result<()>
+pub fn deskmat_core::dispatch::SurfaceHandle::show(&self) -> deskmat_core::error::Result<()>
+pub fn deskmat_core::dispatch::SurfaceHandle::show(&self) -> deskmat_core::error::Result<()>
+pub fn deskmat_core::dispatch::SurfaceId::new(u64) -> Self
+pub fn deskmat_core::dispatch::UiDispatcher::is_ui_thread(&self) -> bool
+pub fn deskmat_core::dispatch::UiDispatcher::post(&self, deskmat_core::dispatch::UiJob) -> deskmat_core::error::Result<()>
+pub fn deskmat_core::dispatch::UiHost::appbar_mut(&mut self, deskmat_core::dispatch::AppBarId) -> core::option::Option<&mut (dyn deskmat_core::appbar::AppBarHost + 'static)>
+pub fn deskmat_core::dispatch::UiHost::surface_mut(&mut self, deskmat_core::dispatch::SurfaceId) -> core::option::Option<&mut (dyn deskmat_core::surface::Surface + 'static)>
+pub fn deskmat_core::plugin::Manifest::new(impl core::convert::Into<alloc::string::String>, impl core::convert::Into<alloc::string::String>, impl core::convert::Into<alloc::string::String>, impl core::convert::Into<alloc::string::String>) -> Self
+pub fn deskmat_core::plugin::Manifest::with_capabilities(self, alloc::vec::Vec<alloc::string::String>) -> Self
+pub fn deskmat_core::plugin::Manifest::with_preview(self, deskmat_core::plugin::PreviewKind) -> Self
+pub fn deskmat_core::plugin::Plugin::activate(&mut self, &mut dyn deskmat_core::plugin::PluginContext) -> deskmat_core::error::Result<()>
+pub fn deskmat_core::plugin::Plugin::as_any(&mut self) -> &mut dyn core::any::Any
+pub fn deskmat_core::plugin::Plugin::deactivate(&mut self) -> deskmat_core::error::Result<()>
+pub fn deskmat_core::plugin::Plugin::manifest(&self) -> &deskmat_core::plugin::Manifest
+pub fn deskmat_core::plugin::Plugin::on_event(&mut self, &str, &str) -> deskmat_core::error::Result<()>
+pub fn deskmat_core::plugin::PluginContext::notify(&mut self, &str, &str)
+pub fn deskmat_core::plugin::PluginContext::request_capability(&mut self, &str) -> bool
+pub fn deskmat_core::plugin::PluginContext::set_badge(&mut self, core::option::Option<u32>)
+pub fn deskmat_core::plugin::PluginContext::set_preview_actions(&mut self, alloc::vec::Vec<alloc::string::String>)
+pub fn deskmat_core::plugin::PluginContext::set_progress(&mut self, core::option::Option<f32>)
+pub fn deskmat_core::plugin::PluginContext::storage(&mut self) -> &mut dyn deskmat_core::plugin::PluginStorage
+pub fn deskmat_core::plugin::PluginStorage::get(&self, &str) -> core::option::Option<alloc::string::String>
+pub fn deskmat_core::plugin::PluginStorage::remove(&mut self, &str)
+pub fn deskmat_core::plugin::PluginStorage::set(&mut self, &str, &str)
+pub fn deskmat_core::surface::Surface::bounds(&self) -> deskmat_core::types::Rect
+pub fn deskmat_core::surface::Surface::hide(&self) -> deskmat_core::error::Result<()>
+pub fn deskmat_core::surface::Surface::is_topmost(&self) -> bool
+pub fn deskmat_core::surface::Surface::is_visible(&self) -> bool
+pub fn deskmat_core::surface::Surface::set_bounds(&self, deskmat_core::types::Rect) -> deskmat_core::error::Result<()>
+pub fn deskmat_core::surface::Surface::show(&self) -> deskmat_core::error::Result<()>
+pub fn deskmat_core::theme::Theme::new(deskmat_core::types::ThemeMode, u32) -> Self
+pub fn deskmat_core::theme::ThemeSource::current(&self) -> deskmat_core::theme::Theme
+pub fn deskmat_core::theme::ThemeSource::has_changed(&self) -> bool
+pub fn deskmat_core::types::Rect::area(&self) -> i64
+pub fn deskmat_core::types::Rect::area(&self) -> i64
+pub fn deskmat_core::types::Rect::new(i32, i32, i32, i32) -> Self
+pub fn deskmat_core::types::Rect::new(i32, i32, i32, i32) -> Self
+pub fn deskmat_core::UiDispatcher::is_ui_thread(&self) -> bool
+pub fn deskmat_core::UiDispatcher::post(&self, deskmat_core::dispatch::UiJob) -> deskmat_core::error::Result<()>
+pub fn deskmat_core::UiHost::appbar_mut(&mut self, deskmat_core::dispatch::AppBarId) -> core::option::Option<&mut (dyn deskmat_core::appbar::AppBarHost + 'static)>
+pub fn deskmat_core::UiHost::surface_mut(&mut self, deskmat_core::dispatch::SurfaceId) -> core::option::Option<&mut (dyn deskmat_core::surface::Surface + 'static)>
+pub mod deskmat_core
+pub mod deskmat_core::appbar
+pub mod deskmat_core::bus
+pub mod deskmat_core::dispatch
+pub mod deskmat_core::error
+pub mod deskmat_core::plugin
+pub mod deskmat_core::surface
+pub mod deskmat_core::theme
+pub mod deskmat_core::types
+pub struct deskmat_core::AppBarHandle
+pub struct deskmat_core::bus::EventBus
+pub struct deskmat_core::dispatch::AppBarHandle
+pub struct deskmat_core::dispatch::SurfaceHandle
+pub struct deskmat_core::SurfaceHandle
+pub trait deskmat_core::appbar::AppBarHost
+pub trait deskmat_core::bus::EventPublisher: core::marker::Send + core::marker::Sync
+pub trait deskmat_core::bus::EventSubscriber: core::marker::Send
+pub trait deskmat_core::dispatch::UiDispatcher: core::marker::Send + core::marker::Sync
+pub trait deskmat_core::dispatch::UiHost
+pub trait deskmat_core::plugin::Plugin: core::marker::Send
+pub trait deskmat_core::plugin::PluginContext: core::marker::Send
+pub trait deskmat_core::plugin::PluginStorage: core::marker::Send
+pub trait deskmat_core::surface::Surface
+pub trait deskmat_core::theme::ThemeSource: core::marker::Send + core::marker::Sync
+pub trait deskmat_core::UiDispatcher: core::marker::Send + core::marker::Sync
+pub trait deskmat_core::UiHost
+pub type deskmat_core::dispatch::UiJob = alloc::boxed::Box<(dyn core::ops::function::FnOnce(&mut dyn deskmat_core::dispatch::UiHost) + core::marker::Send + 'static)>
+pub type deskmat_core::error::Result<T> = core::result::Result<T, deskmat_core::error::Error>
+pub type deskmat_core::Result<T> = core::result::Result<T, deskmat_core::error::Error>

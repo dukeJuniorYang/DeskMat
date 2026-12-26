@@ -1,0 +1,12 @@
+# cargo-deny 配置（对应清单 H5.2 许可证白名单）。
+# 仅放行 DeskMat 允许的许可证类别；新增依赖超白名单时 `cargo deny check` 失败。
+
+[licenses]
+# 当前依赖（thiserror / windows / proc-macro2 / syn / quote / unicode-ident）
+# 均为 MIT、Apache-2.0 或 Unicode-3.0 类宽松许可证。
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "Unicode-3.0",
+]
+confidence-threshold = 0.9
