@@ -33,7 +33,8 @@
 | `core/src/surface.rs` | `Surface` | 可绘制窗口 |
 | `core/src/theme.rs` | `ThemeSource` / `Theme` | 系统主题读取 |
 | `core/src/plugin.rs` | `Plugin` / `PluginContext` / `PluginStorage` | 插件契约 |
-| `core/src/bus.rs` | `EventPublisher` / `EventSubscriber` / `EventBus` | 模块间事件 |
+| `core/src/bus.rs` | `EventPublisher` / `EventSubscriber` / `EventBus` | 模块间事件与类型化负载 |
+| `core/src/request.rs` | `Request<Req, Resp>` / `Response<Resp>` / `RequestId` / `RequestCode` | 请求-响应信封与错误码 |
 | `core/src/dispatch.rs` | `UiHost` / `UiDispatcher` / `SurfaceHandle` / `AppBarHandle` | UI 线程投递与跨线程句柄 |
 
 | 文件 | 实现的接口 |
