@@ -32,6 +32,7 @@ use deskmat_core::theme::ThemeSource;
 use deskmat_core::types::{Edge, Rect};
 use deskmat_platform_win32::{RegistryThemeSource, Win32AppBar, Win32UiDispatcher, Win32Window};
 use std::sync::Arc;
+use std::time::Instant;
 use windows::Win32::UI::WindowsAndMessaging::{
     DispatchMessageW, GetMessageW, TranslateMessage, MSG,
 };
@@ -94,11 +95,15 @@ pub struct App {
     theme_source: RegistryThemeSource,
     /// 事件总线。
     bus: Arc<EventBus>,
+    /// 进程入口时刻，用于冷启动耗时统计（E4.1）。
+    started_at: Instant,
 }
 
 impl App {
     /// 组装所有模块。**必须在 UI 线程上调用。**
-    pub fn build() -> Result<Self> {
+    ///
+    /// `started_at` 为进程入口时刻，用于在界面可见后计算冷启动耗时（E4.1）。
+    pub fn build(started_at: Instant) -> Result<Self> {
         // 1. 先建表面（appbar 注册需要窗口句柄）
         let initial = Rect::new(0, 0, BAR_THICKNESS, 100);
         let window = Win32Window::create("DeskMat", initial)?;
@@ -140,6 +145,7 @@ impl App {
             appbar_id,
             theme_source: RegistryThemeSource::new(),
             bus: Arc::new(EventBus::new()),
+            started_at,
         })
     }
 
@@ -170,6 +176,7 @@ impl App {
 
         self.bus.publish(AppEvent::ThemeChanged);
 
+        let cold_start_ms = self.started_at.elapsed().as_millis() as u64;
         let theme = self.theme_source.current();
         tracing::info!(
             mode = match theme.mode {
@@ -177,6 +184,7 @@ impl App {
                 deskmat_core::types::ThemeMode::Dark => "dark",
             },
             accent = format!("#{:06X}", theme.accent),
+            duration_ms = cold_start_ms,
             "DeskMat 已启动"
         );
 
