@@ -57,3 +57,7 @@ jobs:
 
       - name: License / advisory check
         run: cargo deny check
+
+      - name: Dependency gate (core whitelist + third-party cap)
+        shell: pwsh
+        run: pwsh scripts/check-deps.ps1
