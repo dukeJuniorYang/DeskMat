@@ -38,6 +38,10 @@ impl deskmat_core::lifecycle::AppState
 impl deskmat_core::lifecycle::StateMachine
 impl deskmat_core::lifecycle::StateMachine
 impl deskmat_core::plugin::Manifest
+impl deskmat_core::shutdown::ShutdownAction
+impl deskmat_core::shutdown::ShutdownAction
+impl deskmat_core::shutdown::ShutdownController
+impl deskmat_core::shutdown::ShutdownController
 impl deskmat_core::startup::StartupStep
 impl deskmat_core::startup::StartupStep
 impl deskmat_core::startup::StepResult
@@ -46,6 +50,8 @@ impl deskmat_core::theme::Theme
 impl deskmat_core::types::Rect
 impl deskmat_core::types::Rect
 pub const deskmat_core::dispatch::UI_CALL_TIMEOUT: core::time::Duration
+pub const deskmat_core::SHUTDOWN_ACTION_TIMEOUT: core::time::Duration
+pub const deskmat_core::shutdown::SHUTDOWN_ACTION_TIMEOUT: core::time::Duration
 pub const deskmat_core::theme::Theme::DARK: Self
 pub deskmat_core::AppState::Crashed
 pub deskmat_core::AppState::Running
@@ -102,6 +108,24 @@ pub deskmat_core::Rect::h: i32
 pub deskmat_core::Rect::w: i32
 pub deskmat_core::Rect::x: i32
 pub deskmat_core::Rect::y: i32
+pub deskmat_core::shutdown::ShutdownOutcome::already_closed: bool
+pub deskmat_core::shutdown::ShutdownOutcome::records: alloc::vec::Vec<deskmat_core::shutdown::ShutdownRecord>
+pub deskmat_core::shutdown::ShutdownOutcome::succeeded: bool
+pub deskmat_core::shutdown::ShutdownOutcome::timed_out: alloc::vec::Vec<alloc::string::String>
+pub deskmat_core::shutdown::ShutdownRecord::elapsed: core::time::Duration
+pub deskmat_core::shutdown::ShutdownRecord::name: alloc::string::String
+pub deskmat_core::shutdown::ShutdownRecord::status: deskmat_core::shutdown::ShutdownStatus
+pub deskmat_core::shutdown::ShutdownStatus::Succeeded
+pub deskmat_core::shutdown::ShutdownStatus::TimedOut
+pub deskmat_core::ShutdownOutcome::already_closed: bool
+pub deskmat_core::ShutdownOutcome::records: alloc::vec::Vec<deskmat_core::shutdown::ShutdownRecord>
+pub deskmat_core::ShutdownOutcome::succeeded: bool
+pub deskmat_core::ShutdownOutcome::timed_out: alloc::vec::Vec<alloc::string::String>
+pub deskmat_core::ShutdownRecord::elapsed: core::time::Duration
+pub deskmat_core::ShutdownRecord::name: alloc::string::String
+pub deskmat_core::ShutdownRecord::status: deskmat_core::shutdown::ShutdownStatus
+pub deskmat_core::ShutdownStatus::Succeeded
+pub deskmat_core::ShutdownStatus::TimedOut
 pub deskmat_core::startup::StartupOutcome::cleanups: alloc::vec::Vec<alloc::boxed::Box<(dyn core::ops::function::FnOnce() + core::marker::Send)>>
 pub deskmat_core::startup::StartupOutcome::completed: alloc::vec::Vec<alloc::string::String>
 pub deskmat_core::startup::StartupOutcome::failed_step: core::option::Option<alloc::string::String>
@@ -141,6 +165,8 @@ pub deskmat_core::types::Rect::y: i32
 pub deskmat_core::types::ThemeMode::Dark
 pub deskmat_core::types::ThemeMode::Light
 pub enum deskmat_core::Edge
+pub enum deskmat_core::shutdown::ShutdownStatus
+pub enum deskmat_core::ShutdownStatus
 pub enum deskmat_core::startup::StepStatus
 pub enum deskmat_core::StepStatus
 pub enum deskmat_core::ThemeMode
@@ -226,6 +252,16 @@ pub fn deskmat_core::plugin::PluginStorage::get(&self, &str) -> core::option::Op
 pub fn deskmat_core::plugin::PluginStorage::remove(&mut self, &str)
 pub fn deskmat_core::plugin::PluginStorage::set(&mut self, &str, &str)
 pub fn deskmat_core::run_plan(alloc::vec::Vec<deskmat_core::startup::StartupStep>) -> deskmat_core::startup::StartupOutcome
+pub fn deskmat_core::shutdown::ShutdownAction::name(&self) -> &str
+pub fn deskmat_core::shutdown::ShutdownAction::name(&self) -> &str
+pub fn deskmat_core::shutdown::ShutdownAction::new(impl core::convert::Into<alloc::string::String>, alloc::boxed::Box<(dyn core::ops::function::FnOnce() + core::marker::Send)>) -> Self
+pub fn deskmat_core::shutdown::ShutdownAction::new(impl core::convert::Into<alloc::string::String>, alloc::boxed::Box<(dyn core::ops::function::FnOnce() + core::marker::Send)>) -> Self
+pub fn deskmat_core::shutdown::ShutdownController::is_closed(&self) -> bool
+pub fn deskmat_core::shutdown::ShutdownController::is_closed(&self) -> bool
+pub fn deskmat_core::shutdown::ShutdownController::new(alloc::vec::Vec<deskmat_core::shutdown::ShutdownAction>) -> Self
+pub fn deskmat_core::shutdown::ShutdownController::new(alloc::vec::Vec<deskmat_core::shutdown::ShutdownAction>) -> Self
+pub fn deskmat_core::shutdown::ShutdownController::shutdown(&mut self) -> deskmat_core::shutdown::ShutdownOutcome
+pub fn deskmat_core::shutdown::ShutdownController::shutdown(&mut self) -> deskmat_core::shutdown::ShutdownOutcome
 pub fn deskmat_core::startup::run_plan(alloc::vec::Vec<deskmat_core::startup::StartupStep>) -> deskmat_core::startup::StartupOutcome
 pub fn deskmat_core::startup::StartupOutcome::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 pub fn deskmat_core::startup::StartupOutcome::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
@@ -261,6 +297,7 @@ pub mod deskmat_core::dispatch
 pub mod deskmat_core::error
 pub mod deskmat_core::lifecycle
 pub mod deskmat_core::plugin
+pub mod deskmat_core::shutdown
 pub mod deskmat_core::startup
 pub mod deskmat_core::surface
 pub mod deskmat_core::theme
@@ -270,6 +307,14 @@ pub struct deskmat_core::bus::EventBus
 pub struct deskmat_core::dispatch::AppBarHandle
 pub struct deskmat_core::dispatch::SurfaceHandle
 pub struct deskmat_core::lifecycle::StateMachine
+pub struct deskmat_core::shutdown::ShutdownAction
+pub struct deskmat_core::shutdown::ShutdownController
+pub struct deskmat_core::shutdown::ShutdownOutcome
+pub struct deskmat_core::shutdown::ShutdownRecord
+pub struct deskmat_core::ShutdownAction
+pub struct deskmat_core::ShutdownController
+pub struct deskmat_core::ShutdownOutcome
+pub struct deskmat_core::ShutdownRecord
 pub struct deskmat_core::startup::StartupOutcome
 pub struct deskmat_core::startup::StartupStep
 pub struct deskmat_core::startup::StepRecord
