@@ -297,6 +297,164 @@ impl<S: ConfigStore> ConfigStore for ValidatingConfigStore<S> {
     }
 }
 
+/// 版本化配置快照：版本号 + 键值表（纯数据，不涉及序列化）。
+///
+/// 落盘时序列化为带 `configVersion` 字段的文件；字段命名与序列化格式由 shell 层负责（D3.1）。
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct VersionedConfig {
+    /// 配置版本号；`0` 视为无版本的旧配置（legacy）。
+    pub version: u32,
+    /// 键值表。
+    pub entries: BTreeMap<String, String>,
+}
+
+impl VersionedConfig {
+    /// 构造一份版本化配置快照。
+    pub fn new(version: u32, entries: BTreeMap<String, String>) -> Self {
+        Self { version, entries }
+    }
+}
+
+/// 单步配置迁移：把某一版本的键值表变换到下一版本。
+///
+/// 实现只需关心键值变换；版本衔接、顺序与失败回退由 [`MigrationChain`] 负责。
+pub trait ConfigMigration: Send {
+    /// 迁移来源版本号。
+    fn source_version(&self) -> u32;
+
+    /// 迁移目标版本号。
+    fn target_version(&self) -> u32;
+
+    /// 在键值表上执行变换；失败时返回 [`Error::Config`]。
+    fn apply(&self, entries: &mut BTreeMap<String, String>) -> Result<()>;
+}
+
+/// 有序配置迁移链：把旧版本配置一步步迁移到当前版本（D3.2）。
+///
+/// 迁移在输入的**工作副本**上进行；任一步失败即返回 `Err`，原始配置不被改动。
+/// 文件层在迁移前备份原文件、失败后回滚落盘，属于 shell 职责（D3.3）。
+pub struct MigrationChain {
+    current_version: u32,
+    migrations: Vec<Box<dyn ConfigMigration>>,
+}
+
+impl std::fmt::Debug for MigrationChain {
+    /// 迁移闭包不实现 `Debug`，只打印当前版本与迁移步数，不展开链内容。
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MigrationChain")
+            .field("current_version", &self.current_version)
+            .field("steps", &self.migrations.len())
+            .finish_non_exhaustive()
+    }
+}
+
+impl MigrationChain {
+    /// 以当前版本号创建空迁移链；空链表示当前基线为 v1。
+    pub fn new(current_version: u32) -> Self {
+        Self {
+            current_version,
+            migrations: Vec::new(),
+        }
+    }
+
+    /// 注册一条迁移，并入链。
+    ///
+    /// 要求迁移方向递增、首尾衔接无缺口；首条必须从 v1 开始。
+    pub fn register(&mut self, migration: Box<dyn ConfigMigration>) -> Result<()> {
+        if migration.source_version() >= migration.target_version() {
+            return Err(Error::Config(format!(
+                "迁移必须从低版本到高版本，v{} → v{} 不合法",
+                migration.source_version(),
+                migration.target_version()
+            )));
+        }
+        let expected_from = match self.migrations.last() {
+            Some(last) => last.target_version(),
+            None => 1,
+        };
+        if migration.source_version() != expected_from {
+            return Err(Error::Config(format!(
+                "迁移链存在版本缺口：期望从 v{expected_from} 开始，注册项从 v{} 开始",
+                migration.source_version()
+            )));
+        }
+        self.migrations.push(migration);
+        Ok(())
+    }
+
+    /// 当前配置版本号。
+    pub fn current_version(&self) -> u32 {
+        self.current_version
+    }
+
+    /// 把一份配置迁移到当前版本。
+    ///
+    /// - 版本不低于当前版本：直接返回副本，不做降级；
+    /// - 版本更低：在工作副本上按链顺序执行迁移；
+    /// - 任一步失败：返回 `Err`，原始配置保持不变。
+    pub fn migrate(&self, config: &VersionedConfig) -> Result<VersionedConfig> {
+        self.check_chain()?;
+        if config.version >= self.current_version {
+            return Ok(config.clone());
+        }
+
+        let mut entries = config.entries.clone();
+        let mut version = config.version;
+        for migration in &self.migrations {
+            if migration.source_version() < version {
+                continue;
+            }
+            migration.apply(&mut entries)?;
+            version = migration.target_version();
+        }
+
+        if version != self.current_version {
+            return Err(Error::Config(format!(
+                "迁移未能到达当前版本 v{}，停留在 v{version}",
+                self.current_version
+            )));
+        }
+        Ok(VersionedConfig { version, entries })
+    }
+
+    /// 校验迁移链首尾衔接、终点等于当前版本。
+    fn check_chain(&self) -> Result<()> {
+        let mut expected_from = 1;
+        for migration in &self.migrations {
+            if migration.source_version() != expected_from {
+                return Err(Error::Config(format!(
+                    "迁移链存在缺口：期望 v{expected_from}，实际 v{}",
+                    migration.source_version()
+                )));
+            }
+            if migration.target_version() <= migration.source_version() {
+                return Err(Error::Config("迁移目标版本必须高于来源版本".to_string()));
+            }
+            expected_from = migration.target_version();
+        }
+        match self.migrations.last() {
+            Some(last) => {
+                if last.target_version() != self.current_version {
+                    return Err(Error::Config(format!(
+                        "迁移链终点 v{} 与当前版本 v{} 不一致",
+                        last.target_version(),
+                        self.current_version
+                    )));
+                }
+            }
+            None => {
+                if self.current_version != 1 {
+                    return Err(Error::Config(format!(
+                        "空迁移链只能对应 v1，当前版本 v{} 不一致",
+                        self.current_version
+                    )));
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -447,5 +605,173 @@ mod tests {
             "合法写入后订阅者必须收到变更"
         );
         assert!(subscriber.try_recv().is_none(), "不得重复推送");
+    }
+
+    /// 迁移变换闭包：就地改造键值表。
+    type MigrationTransform = Box<dyn Fn(&mut BTreeMap<String, String>) -> Result<()> + Send>;
+
+    /// 测试用单步迁移：闭包执行键值变换。
+    struct TestMigration {
+        from: u32,
+        to: u32,
+        transform: MigrationTransform,
+    }
+
+    impl ConfigMigration for TestMigration {
+        fn source_version(&self) -> u32 {
+            self.from
+        }
+
+        fn target_version(&self) -> u32 {
+            self.to
+        }
+
+        fn apply(&self, entries: &mut BTreeMap<String, String>) -> Result<()> {
+            (self.transform)(entries)
+        }
+    }
+
+    fn entry(map: &[(&str, &str)]) -> BTreeMap<String, String> {
+        map.iter()
+            .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
+            .collect()
+    }
+
+    #[test]
+    fn migration_chain_steps_through_versions() {
+        let mut chain = MigrationChain::new(3);
+        let first = chain.register(Box::new(TestMigration {
+            from: 1,
+            to: 2,
+            transform: Box::new(|entries| {
+                if let Some(old) = entries.remove("old_theme") {
+                    entries.insert("theme".into(), old);
+                }
+                Ok(())
+            }),
+        }));
+        assert!(first.is_ok(), "v1→v2 必须注册成功");
+        let second = chain.register(Box::new(TestMigration {
+            from: 2,
+            to: 3,
+            transform: Box::new(|entries| {
+                entries
+                    .entry("opacity".into())
+                    .or_insert_with(|| "0.8".into());
+                Ok(())
+            }),
+        }));
+        assert!(second.is_ok(), "v2→v3 必须注册成功");
+
+        let old = VersionedConfig::new(1, entry(&[("old_theme", "dark")]));
+        let migrated_result = chain.migrate(&old);
+        assert!(migrated_result.is_ok(), "v1 必须迁移到 v3");
+        if let Ok(migrated) = migrated_result {
+            assert_eq!(migrated.version, 3, "迁移后版本必须为 v3");
+            assert_eq!(
+                migrated.entries.get("theme").map(|v| v.as_str()),
+                Some("dark")
+            );
+            assert_eq!(
+                migrated.entries.get("opacity").map(|v| v.as_str()),
+                Some("0.8")
+            );
+            assert!(
+                !migrated.entries.contains_key("old_theme"),
+                "旧键必须被移除"
+            );
+        }
+    }
+
+    #[test]
+    fn legacy_v0_migrates_through_chain() {
+        let mut chain = MigrationChain::new(2);
+        let registered = chain.register(Box::new(TestMigration {
+            from: 1,
+            to: 2,
+            transform: Box::new(|entries| {
+                entries.insert("upgraded".into(), "true".into());
+                Ok(())
+            }),
+        }));
+        assert!(registered.is_ok(), "迁移必须注册成功");
+
+        let legacy = VersionedConfig::new(0, entry(&[("theme", "light")]));
+        let migrated_result = chain.migrate(&legacy);
+        assert!(migrated_result.is_ok(), "旧配置必须可迁移");
+        if let Ok(migrated) = migrated_result {
+            assert_eq!(migrated.version, 2);
+            assert_eq!(
+                migrated.entries.get("theme").map(|v| v.as_str()),
+                Some("light")
+            );
+            assert_eq!(
+                migrated.entries.get("upgraded").map(|v| v.as_str()),
+                Some("true")
+            );
+        }
+    }
+
+    #[test]
+    fn newer_config_is_untouched() {
+        let chain = MigrationChain::new(1);
+        let newer = VersionedConfig::new(4, entry(&[("theme", "dark")]));
+        let migrated_result = chain.migrate(&newer);
+        assert!(migrated_result.is_ok(), "高版本必须原样返回");
+        if let Ok(migrated) = migrated_result {
+            assert_eq!(migrated, newer, "高版本配置不得被降级或改动");
+        }
+    }
+
+    #[test]
+    fn failing_migration_leaves_input_unchanged() {
+        let mut chain = MigrationChain::new(2);
+        let registered = chain.register(Box::new(TestMigration {
+            from: 1,
+            to: 2,
+            transform: Box::new(|_| Err(Error::Config("boom".into()))),
+        }));
+        assert!(registered.is_ok(), "迁移必须注册成功");
+
+        let original = VersionedConfig::new(1, entry(&[("theme", "dark")]));
+        let result = chain.migrate(&original);
+        assert!(result.is_err(), "迁移失败必须返回 Err");
+        assert_eq!(
+            original.entries.get("theme").map(|v| v.as_str()),
+            Some("dark"),
+            "原始配置不得被改动"
+        );
+    }
+
+    #[test]
+    fn gap_in_chain_is_rejected() {
+        let mut chain = MigrationChain::new(3);
+        let first = chain.register(Box::new(TestMigration {
+            from: 1,
+            to: 2,
+            transform: Box::new(|_| Ok(())),
+        }));
+        assert!(first.is_ok(), "首条迁移必须注册成功");
+
+        let gap = chain.register(Box::new(TestMigration {
+            from: 3,
+            to: 4,
+            transform: Box::new(|_| Ok(())),
+        }));
+        assert!(gap.is_err(), "存在版本缺口的迁移必须拒绝注册");
+    }
+
+    #[test]
+    fn inconsistent_current_version_is_rejected() {
+        let mut chain = MigrationChain::new(3);
+        let registered = chain.register(Box::new(TestMigration {
+            from: 1,
+            to: 2,
+            transform: Box::new(|_| Ok(())),
+        }));
+        assert!(registered.is_ok(), "迁移必须注册成功");
+
+        let result = chain.migrate(&VersionedConfig::new(1, BTreeMap::new()));
+        assert!(result.is_err(), "链终点与当前版本不一致时必须报错");
     }
 }

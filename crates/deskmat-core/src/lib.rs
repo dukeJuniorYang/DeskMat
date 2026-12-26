@@ -58,8 +58,8 @@ pub mod types;
 pub mod testing;
 
 pub use config::{
-    ConfigChange, ConfigChangeSubscriber, ConfigSchema, ConfigSchemaEntry, ConfigStore, ConfigType,
-    ValidatingConfigStore, ValueRange,
+    ConfigChange, ConfigChangeSubscriber, ConfigMigration, ConfigSchema, ConfigSchemaEntry,
+    ConfigStore, ConfigType, MigrationChain, ValidatingConfigStore, ValueRange, VersionedConfig,
 };
 pub use crash::{startup_mode, CrashRecord, CrashTracker, SAFE_MODE_THRESHOLD};
 pub use diagnostic::{

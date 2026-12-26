@@ -28,6 +28,8 @@ impl core::default::Default for deskmat_core::log::LevelFilter
 impl core::default::Default for deskmat_core::log::LevelFilter
 impl core::default::Default for deskmat_core::log::RetentionPolicy
 impl core::default::Default for deskmat_core::log::RetentionPolicy
+impl core::fmt::Debug for deskmat_core::config::MigrationChain
+impl core::fmt::Debug for deskmat_core::config::MigrationChain
 impl core::fmt::Debug for deskmat_core::dispatch::AppBarHandle
 impl core::fmt::Debug for deskmat_core::dispatch::AppBarHandle
 impl core::fmt::Debug for deskmat_core::dispatch::SurfaceHandle
@@ -45,6 +47,10 @@ impl deskmat_core::config::ConfigSchema
 impl deskmat_core::config::ConfigSchema
 impl deskmat_core::config::ConfigSchemaEntry
 impl deskmat_core::config::ConfigSchemaEntry
+impl deskmat_core::config::MigrationChain
+impl deskmat_core::config::MigrationChain
+impl deskmat_core::config::VersionedConfig
+impl deskmat_core::config::VersionedConfig
 impl deskmat_core::crash::CrashRecord
 impl deskmat_core::crash::CrashRecord
 impl deskmat_core::crash::CrashTracker
@@ -134,6 +140,8 @@ pub deskmat_core::config::ValueRange::MinMax
 pub deskmat_core::config::ValueRange::MinMax::max: f64
 pub deskmat_core::config::ValueRange::MinMax::min: f64
 pub deskmat_core::config::ValueRange::Variants(alloc::vec::Vec<alloc::string::String>)
+pub deskmat_core::config::VersionedConfig::entries: alloc::collections::btree::map::BTreeMap<alloc::string::String, alloc::string::String>
+pub deskmat_core::config::VersionedConfig::version: u32
 pub deskmat_core::ConfigChange::key: alloc::string::String
 pub deskmat_core::ConfigChange::new_value: core::option::Option<alloc::string::String>
 pub deskmat_core::ConfigChange::old_value: core::option::Option<alloc::string::String>
@@ -332,6 +340,8 @@ pub deskmat_core::ValueRange::MinMax
 pub deskmat_core::ValueRange::MinMax::max: f64
 pub deskmat_core::ValueRange::MinMax::min: f64
 pub deskmat_core::ValueRange::Variants(alloc::vec::Vec<alloc::string::String>)
+pub deskmat_core::VersionedConfig::entries: alloc::collections::btree::map::BTreeMap<alloc::string::String, alloc::string::String>
+pub deskmat_core::VersionedConfig::version: u32
 pub enum deskmat_core::config::ConfigType
 pub enum deskmat_core::config::ValueRange
 pub enum deskmat_core::ConfigType
@@ -365,6 +375,9 @@ pub fn deskmat_core::bus::EventSubscriber::try_recv(&mut self) -> core::option::
 pub fn deskmat_core::config::ConfigChange::new(impl core::convert::Into<alloc::string::String>, core::option::Option<alloc::string::String>, core::option::Option<alloc::string::String>) -> Self
 pub fn deskmat_core::config::ConfigChange::new(impl core::convert::Into<alloc::string::String>, core::option::Option<alloc::string::String>, core::option::Option<alloc::string::String>) -> Self
 pub fn deskmat_core::config::ConfigChangeSubscriber::try_recv(&mut self) -> core::option::Option<deskmat_core::config::ConfigChange>
+pub fn deskmat_core::config::ConfigMigration::apply(&self, &mut alloc::collections::btree::map::BTreeMap<alloc::string::String, alloc::string::String>) -> deskmat_core::error::Result<()>
+pub fn deskmat_core::config::ConfigMigration::source_version(&self) -> u32
+pub fn deskmat_core::config::ConfigMigration::target_version(&self) -> u32
 pub fn deskmat_core::config::ConfigSchema::entries(&self) -> alloc::vec::Vec<&deskmat_core::config::ConfigSchemaEntry>
 pub fn deskmat_core::config::ConfigSchema::entries(&self) -> alloc::vec::Vec<&deskmat_core::config::ConfigSchemaEntry>
 pub fn deskmat_core::config::ConfigSchema::entry(&self, &str) -> core::option::Option<&deskmat_core::config::ConfigSchemaEntry>
@@ -382,6 +395,16 @@ pub fn deskmat_core::config::ConfigSchemaEntry::validate(&self, &str) -> deskmat
 pub fn deskmat_core::config::ConfigStore::get(&self, &str) -> core::option::Option<alloc::string::String>
 pub fn deskmat_core::config::ConfigStore::set(&mut self, &str, alloc::string::String) -> deskmat_core::error::Result<()>
 pub fn deskmat_core::config::ConfigStore::subscribe(&self) -> alloc::boxed::Box<dyn deskmat_core::config::ConfigChangeSubscriber>
+pub fn deskmat_core::config::MigrationChain::current_version(&self) -> u32
+pub fn deskmat_core::config::MigrationChain::current_version(&self) -> u32
+pub fn deskmat_core::config::MigrationChain::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+pub fn deskmat_core::config::MigrationChain::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+pub fn deskmat_core::config::MigrationChain::migrate(&self, &deskmat_core::config::VersionedConfig) -> deskmat_core::error::Result<deskmat_core::config::VersionedConfig>
+pub fn deskmat_core::config::MigrationChain::migrate(&self, &deskmat_core::config::VersionedConfig) -> deskmat_core::error::Result<deskmat_core::config::VersionedConfig>
+pub fn deskmat_core::config::MigrationChain::new(u32) -> Self
+pub fn deskmat_core::config::MigrationChain::new(u32) -> Self
+pub fn deskmat_core::config::MigrationChain::register(&mut self, alloc::boxed::Box<dyn deskmat_core::config::ConfigMigration>) -> deskmat_core::error::Result<()>
+pub fn deskmat_core::config::MigrationChain::register(&mut self, alloc::boxed::Box<dyn deskmat_core::config::ConfigMigration>) -> deskmat_core::error::Result<()>
 pub fn deskmat_core::config::ValidatingConfigStore<S>::get(&self, &str) -> core::option::Option<alloc::string::String>
 pub fn deskmat_core::config::ValidatingConfigStore<S>::get(&self, &str) -> core::option::Option<alloc::string::String>
 pub fn deskmat_core::config::ValidatingConfigStore<S>::get(&self, &str) -> core::option::Option<alloc::string::String>
@@ -400,7 +423,12 @@ pub fn deskmat_core::config::ValidatingConfigStore<S>::subscribe(&self) -> alloc
 pub fn deskmat_core::config::ValidatingConfigStore<S>::subscribe(&self) -> alloc::boxed::Box<dyn deskmat_core::config::ConfigChangeSubscriber>
 pub fn deskmat_core::config::ValidatingConfigStore<S>::subscribe(&self) -> alloc::boxed::Box<dyn deskmat_core::config::ConfigChangeSubscriber>
 pub fn deskmat_core::config::ValidatingConfigStore<S>::subscribe(&self) -> alloc::boxed::Box<dyn deskmat_core::config::ConfigChangeSubscriber>
+pub fn deskmat_core::config::VersionedConfig::new(u32, alloc::collections::btree::map::BTreeMap<alloc::string::String, alloc::string::String>) -> Self
+pub fn deskmat_core::config::VersionedConfig::new(u32, alloc::collections::btree::map::BTreeMap<alloc::string::String, alloc::string::String>) -> Self
 pub fn deskmat_core::ConfigChangeSubscriber::try_recv(&mut self) -> core::option::Option<deskmat_core::config::ConfigChange>
+pub fn deskmat_core::ConfigMigration::apply(&self, &mut alloc::collections::btree::map::BTreeMap<alloc::string::String, alloc::string::String>) -> deskmat_core::error::Result<()>
+pub fn deskmat_core::ConfigMigration::source_version(&self) -> u32
+pub fn deskmat_core::ConfigMigration::target_version(&self) -> u32
 pub fn deskmat_core::ConfigStore::get(&self, &str) -> core::option::Option<alloc::string::String>
 pub fn deskmat_core::ConfigStore::set(&mut self, &str, alloc::string::String) -> deskmat_core::error::Result<()>
 pub fn deskmat_core::ConfigStore::subscribe(&self) -> alloc::boxed::Box<dyn deskmat_core::config::ConfigChangeSubscriber>
@@ -596,7 +624,9 @@ pub struct deskmat_core::AppIntent
 pub struct deskmat_core::bus::EventBus
 pub struct deskmat_core::config::ConfigSchema
 pub struct deskmat_core::config::ConfigSchemaEntry
+pub struct deskmat_core::config::MigrationChain
 pub struct deskmat_core::config::ValidatingConfigStore<S>
+pub struct deskmat_core::config::VersionedConfig
 pub struct deskmat_core::ConfigEntry
 pub struct deskmat_core::ConfigSchema
 pub struct deskmat_core::ConfigSchemaEntry
@@ -622,6 +652,7 @@ pub struct deskmat_core::log::RetentionPolicy
 pub struct deskmat_core::LogExcerpt
 pub struct deskmat_core::LogField
 pub struct deskmat_core::LogFileStat
+pub struct deskmat_core::MigrationChain
 pub struct deskmat_core::RetentionPolicy
 pub struct deskmat_core::shutdown::ShutdownAction
 pub struct deskmat_core::shutdown::ShutdownController
@@ -644,12 +675,15 @@ pub struct deskmat_core::StepResult
 pub struct deskmat_core::SurfaceHandle
 pub struct deskmat_core::SystemInfo
 pub struct deskmat_core::ValidatingConfigStore<S>
+pub struct deskmat_core::VersionedConfig
 pub trait deskmat_core::appbar::AppBarHost
 pub trait deskmat_core::bus::EventPublisher: core::marker::Send + core::marker::Sync
 pub trait deskmat_core::bus::EventSubscriber: core::marker::Send
 pub trait deskmat_core::config::ConfigChangeSubscriber: core::marker::Send
+pub trait deskmat_core::config::ConfigMigration: core::marker::Send
 pub trait deskmat_core::config::ConfigStore: core::marker::Send
 pub trait deskmat_core::ConfigChangeSubscriber: core::marker::Send
+pub trait deskmat_core::ConfigMigration: core::marker::Send
 pub trait deskmat_core::ConfigStore: core::marker::Send
 pub trait deskmat_core::dispatch::UiDispatcher: core::marker::Send + core::marker::Sync
 pub trait deskmat_core::dispatch::UiHost
