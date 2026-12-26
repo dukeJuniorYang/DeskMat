@@ -645,7 +645,7 @@ impl FakeUiDispatcher {
     }
 
     /// 在调用线程上执行全部排队任务，返回执行数量。
-    pub fn drain(&self, host: &mut dyn UiHost) -> usize {
+    pub fn drain(&self, host: &mut dyn UiHost) -> Result<usize> {
         let mut done = 0;
         loop {
             let job = self
@@ -661,7 +661,7 @@ impl FakeUiDispatcher {
                 None => break,
             }
         }
-        done
+        Ok(done)
     }
 
     /// 尚在排队的任务数。
@@ -688,6 +688,14 @@ impl UiDispatcher for FakeUiDispatcher {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         claimed == Some(std::thread::current().id())
+    }
+
+    fn detach(&self) {
+        // 内存替身无窗口句柄需要释放； detach 仅为满足端口语义。
+    }
+
+    fn drain(&self, host: &mut dyn UiHost) -> Result<usize> {
+        Self::drain(self, host)
     }
 }
 

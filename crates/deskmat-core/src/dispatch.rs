@@ -83,6 +83,16 @@ pub trait UiDispatcher: Send + Sync {
 
     /// 当前线程是否就是 UI 线程。
     fn is_ui_thread(&self) -> bool;
+
+    /// 停止接收新任务（窗口即将销毁时调用）。后续 [`post`](Self::post) 应报
+    /// 无效状态；实现可以不再唤醒消息循环。
+    fn detach(&self);
+
+    /// 在 UI 线程上排空队列中的待执行任务，返回本次执行数量。
+    ///
+    /// 只在 UI 线程调用；在其他线程调用返回 [`Error::InvalidState`]，而不是
+    /// 悄悄串线执行。内存替身可在调用线程直接排空。
+    fn drain(&self, host: &mut dyn UiHost) -> Result<usize>;
 }
 
 /// 同步投递一次调用并等待结果。
@@ -444,6 +454,29 @@ mod tests {
 
         fn is_ui_thread(&self) -> bool {
             self.ui_thread.get() == Some(&std::thread::current().id())
+        }
+
+        fn detach(&self) {
+            // 队列替身无窗口句柄需要释放。
+        }
+
+        fn drain(&self, host: &mut dyn UiHost) -> Result<usize> {
+            let mut done = 0;
+            loop {
+                let job = self
+                    .queue
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .pop_front();
+                match job {
+                    Some(job) => {
+                        job(host);
+                        done += 1;
+                    }
+                    None => break,
+                }
+            }
+            Ok(done)
         }
     }
 

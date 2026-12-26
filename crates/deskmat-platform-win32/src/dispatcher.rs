@@ -53,31 +53,6 @@ impl Win32UiDispatcher {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    /// 停止接收新任务（窗口即将销毁时调用）。
-    pub fn detach(&self) {
-        self.hwnd.store(std::ptr::null_mut(), Ordering::Release);
-    }
-
-    /// 在 UI 线程上执行队列中的任务，返回本次执行的数量。
-    ///
-    /// 只在 UI 线程调用；在其他线程调用会返回错误而不是悄悄串线执行。
-    pub fn drain(&self, host: &mut dyn UiHost) -> Result<usize> {
-        if !self.is_ui_thread() {
-            return Err(Error::InvalidState("drain 只能在 UI 线程调用".into()));
-        }
-
-        let mut done = 0;
-        while done < MAX_JOBS_PER_DRAIN {
-            // 锁只在取任务时持有，任务本身在锁外执行，避免任务内再投递时死锁。
-            let Some(job) = self.queue().pop_front() else {
-                break;
-            };
-            job(host);
-            done += 1;
-        }
-        Ok(done)
-    }
-
     /// 队列中待执行的任务数，供诊断与测试使用。
     pub fn pending(&self) -> usize {
         self.queue().len()
@@ -107,5 +82,26 @@ impl UiDispatcher for Win32UiDispatcher {
 
     fn is_ui_thread(&self) -> bool {
         std::thread::current().id() == self.ui_thread
+    }
+
+    fn detach(&self) {
+        self.hwnd.store(std::ptr::null_mut(), Ordering::Release);
+    }
+
+    fn drain(&self, host: &mut dyn UiHost) -> Result<usize> {
+        if !self.is_ui_thread() {
+            return Err(Error::InvalidState("drain 只能在 UI 线程调用".into()));
+        }
+
+        let mut done = 0;
+        while done < MAX_JOBS_PER_DRAIN {
+            // 锁只在取任务时持有，任务本身在锁外执行，避免任务内再投递时死锁。
+            let Some(job) = self.queue().pop_front() else {
+                break;
+            };
+            job(host);
+            done += 1;
+        }
+        Ok(done)
     }
 }

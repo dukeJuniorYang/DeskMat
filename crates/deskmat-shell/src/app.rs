@@ -86,14 +86,14 @@ impl UiHost for Host {
 pub struct App {
     /// UI 线程对象登记表。
     host: Host,
-    /// 跨线程投递入口。
-    dispatcher: Arc<Win32UiDispatcher>,
+    /// 跨线程投递入口（端口类型，可替换为替身实现）。
+    dispatcher: Arc<dyn UiDispatcher>,
     /// 表面编号。
     surface_id: SurfaceId,
     /// AppBar 编号。
     appbar_id: AppBarId,
-    /// 主题来源（纯数据，可跨线程）。
-    theme_source: RegistryThemeSource,
+    /// 主题来源（端口类型，可替换为替身实现）。
+    theme_source: Box<dyn ThemeSource>,
     /// 配置存储（生产为文件实现；schema 校验包装层与消费方待接入）。
     config: Box<dyn ConfigStore>,
     /// 事件总线。
@@ -114,7 +114,7 @@ impl App {
         let hwnd = window.hwnd();
 
         // 2. 投递器绑定到该窗口，之后所有跨线程调用都走它
-        let dispatcher = Arc::new(Win32UiDispatcher::new(hwnd));
+        let dispatcher: Arc<dyn UiDispatcher> = Arc::new(Win32UiDispatcher::new(hwnd));
 
         // 3. 对象进登记表：句柄可跨线程，对象不跨线程
         let mut host = Host::new();
@@ -147,7 +147,7 @@ impl App {
             dispatcher,
             surface_id,
             appbar_id,
-            theme_source: RegistryThemeSource::new(),
+            theme_source: Box::new(RegistryThemeSource::new()),
             config,
             bus: Arc::new(EventBus::new()),
             started_at,
@@ -195,7 +195,7 @@ impl App {
 
         // 克隆一份投递器，避免在循环里同时借用 self.host 与 self.dispatcher
         let dispatcher = Arc::clone(&self.dispatcher);
-        pump_messages(&dispatcher, &mut self.host)
+        pump_messages(dispatcher.as_ref(), &mut self.host)
     }
 
     /// 当前主题快照，供 UI 层使用。
@@ -227,7 +227,7 @@ impl Drop for App {
 /// 每轮先清空投递队列，再阻塞等消息：`PostMessageW` 会立刻唤醒 `GetMessageW`，
 /// 所以跨线程任务的最坏延迟就是一次消息往返。退出前再清一次，避免句柄调用等超时。
 #[allow(unsafe_code)]
-fn pump_messages(dispatcher: &Win32UiDispatcher, host: &mut Host) -> Result<()> {
+fn pump_messages(dispatcher: &dyn UiDispatcher, host: &mut Host) -> Result<()> {
     let mut msg = MSG::default();
 
     // SAFETY: 参数合法，msg 指向有效本地变量；消息循环在本线程（UI 线程）上运行。

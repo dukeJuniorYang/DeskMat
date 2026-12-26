@@ -557,6 +557,8 @@ pub fn deskmat_core::dispatch::SurfaceHandle::set_bounds(&self, deskmat_core::ty
 pub fn deskmat_core::dispatch::SurfaceHandle::show(&self) -> deskmat_core::error::Result<()>
 pub fn deskmat_core::dispatch::SurfaceHandle::show(&self) -> deskmat_core::error::Result<()>
 pub fn deskmat_core::dispatch::SurfaceId::new(u64) -> Self
+pub fn deskmat_core::dispatch::UiDispatcher::detach(&self)
+pub fn deskmat_core::dispatch::UiDispatcher::drain(&self, &mut dyn deskmat_core::dispatch::UiHost) -> deskmat_core::error::Result<usize>
 pub fn deskmat_core::dispatch::UiDispatcher::is_ui_thread(&self) -> bool
 pub fn deskmat_core::dispatch::UiDispatcher::post(&self, deskmat_core::dispatch::UiJob) -> deskmat_core::error::Result<()>
 pub fn deskmat_core::dispatch::UiHost::appbar_mut(&mut self, deskmat_core::dispatch::AppBarId) -> core::option::Option<&mut (dyn deskmat_core::appbar::AppBarHost + 'static)>
@@ -687,6 +689,8 @@ pub fn deskmat_core::types::Rect::area(&self) -> i64
 pub fn deskmat_core::types::Rect::area(&self) -> i64
 pub fn deskmat_core::types::Rect::new(i32, i32, i32, i32) -> Self
 pub fn deskmat_core::types::Rect::new(i32, i32, i32, i32) -> Self
+pub fn deskmat_core::UiDispatcher::detach(&self)
+pub fn deskmat_core::UiDispatcher::drain(&self, &mut dyn deskmat_core::dispatch::UiHost) -> deskmat_core::error::Result<usize>
 pub fn deskmat_core::UiDispatcher::is_ui_thread(&self) -> bool
 pub fn deskmat_core::UiDispatcher::post(&self, deskmat_core::dispatch::UiJob) -> deskmat_core::error::Result<()>
 pub fn deskmat_core::UiHost::appbar_mut(&mut self, deskmat_core::dispatch::AppBarId) -> core::option::Option<&mut (dyn deskmat_core::appbar::AppBarHost + 'static)>
