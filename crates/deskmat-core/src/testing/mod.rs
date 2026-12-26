@@ -27,6 +27,7 @@ pub use contract::{
     theme_source_contract,
 };
 pub use fakes::{
-    FakeAppBar, FakeEventPublisher, FakeEventSubscriber, FakePlugin, FakePluginContext,
-    FakePluginStorage, FakeSurface, FakeThemeSource, FakeUiDispatcher, FakeUiHost,
+    FakeAppBar, FakeEventPublisher, FakeEventSubscriber, FakeIntentForwarder, FakePlugin,
+    FakePluginContext, FakePluginStorage, FakeSingleInstanceGuard, FakeSurface, FakeThemeSource,
+    FakeUiDispatcher, FakeUiHost,
 };

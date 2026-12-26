@@ -8,6 +8,9 @@ use crate::bus::{AppEvent, EventPublisher, EventSubscriber};
 use crate::dispatch::{AppBarId, SurfaceId, UiDispatcher, UiHost, UiJob};
 use crate::error::{Error, Result};
 use crate::plugin::{Manifest, Plugin, PluginContext, PluginStorage};
+use crate::single_instance::{
+    AppIntent, ForwardResult, InstanceLock, IntentForwarder, SingleInstanceGuard,
+};
 use crate::surface::Surface;
 use crate::theme::{Theme, ThemeSource};
 use crate::types::{Edge, Rect};
@@ -611,5 +614,75 @@ impl UiDispatcher for FakeUiDispatcher {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         claimed == Some(std::thread::current().id())
+    }
+}
+
+/// 内存实现的 [`SingleInstanceGuard`]。
+#[derive(Debug)]
+pub struct FakeSingleInstanceGuard {
+    lock: InstanceLock,
+    acquired: Mutex<usize>,
+}
+
+impl FakeSingleInstanceGuard {
+    /// 指定抢占结果；可用于模拟主实例或第二实例。
+    pub fn new(lock: InstanceLock) -> Self {
+        Self {
+            lock,
+            acquired: Mutex::new(0),
+        }
+    }
+
+    /// `acquire` 被调用的次数。
+    pub fn acquire_count(&self) -> usize {
+        *self
+            .acquired
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+}
+
+impl SingleInstanceGuard for FakeSingleInstanceGuard {
+    fn acquire(&mut self) -> Result<InstanceLock> {
+        *self
+            .acquired
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) += 1;
+        Ok(self.lock)
+    }
+}
+
+/// 内存实现的 [`IntentForwarder`]。
+#[derive(Debug)]
+pub struct FakeIntentForwarder {
+    result: ForwardResult,
+    received: Mutex<Vec<AppIntent>>,
+}
+
+impl FakeIntentForwarder {
+    /// 指定转发返回结果，并记录收到的意图。
+    pub fn new(result: ForwardResult) -> Self {
+        Self {
+            result,
+            received: Mutex::new(Vec::new()),
+        }
+    }
+
+    /// 收到的转发意图（按顺序）。
+    pub fn received(&self) -> Vec<AppIntent> {
+        self.received
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+}
+
+impl IntentForwarder for FakeIntentForwarder {
+    fn forward(&self, intent: &AppIntent) -> Result<ForwardResult> {
+        self.received
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .push(intent.clone());
+        Ok(self.result)
     }
 }

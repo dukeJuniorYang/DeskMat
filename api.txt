@@ -42,6 +42,8 @@ impl deskmat_core::shutdown::ShutdownAction
 impl deskmat_core::shutdown::ShutdownAction
 impl deskmat_core::shutdown::ShutdownController
 impl deskmat_core::shutdown::ShutdownController
+impl deskmat_core::single_instance::AppIntent
+impl deskmat_core::single_instance::AppIntent
 impl deskmat_core::startup::StartupStep
 impl deskmat_core::startup::StartupStep
 impl deskmat_core::startup::StepResult
@@ -50,9 +52,12 @@ impl deskmat_core::theme::Theme
 impl deskmat_core::types::Rect
 impl deskmat_core::types::Rect
 pub const deskmat_core::dispatch::UI_CALL_TIMEOUT: core::time::Duration
+pub const deskmat_core::FORWARD_TIMEOUT: core::time::Duration
 pub const deskmat_core::SHUTDOWN_ACTION_TIMEOUT: core::time::Duration
 pub const deskmat_core::shutdown::SHUTDOWN_ACTION_TIMEOUT: core::time::Duration
+pub const deskmat_core::single_instance::FORWARD_TIMEOUT: core::time::Duration
 pub const deskmat_core::theme::Theme::DARK: Self
+pub deskmat_core::AppIntent::target: core::option::Option<alloc::string::String>
 pub deskmat_core::AppState::Crashed
 pub deskmat_core::AppState::Running
 pub deskmat_core::AppState::SafeMode
@@ -89,6 +94,13 @@ pub deskmat_core::Error::Plugin(alloc::string::String)
 pub deskmat_core::Error::Protocol(alloc::string::String)
 pub deskmat_core::Error::Timeout(alloc::string::String)
 pub deskmat_core::Error::Unsupported(alloc::string::String)
+pub deskmat_core::ForwardResult::Delivered
+pub deskmat_core::ForwardResult::TimedOut
+pub deskmat_core::HandshakeOutcome::BecomePrimary
+pub deskmat_core::HandshakeOutcome::Forwarded
+pub deskmat_core::HandshakeOutcome::PrimaryUnresponsive
+pub deskmat_core::InstanceLock::Acquired
+pub deskmat_core::InstanceLock::AlreadyRunning
 pub deskmat_core::lifecycle::AppState::Crashed
 pub deskmat_core::lifecycle::AppState::Running
 pub deskmat_core::lifecycle::AppState::SafeMode
@@ -126,6 +138,14 @@ pub deskmat_core::ShutdownRecord::name: alloc::string::String
 pub deskmat_core::ShutdownRecord::status: deskmat_core::shutdown::ShutdownStatus
 pub deskmat_core::ShutdownStatus::Succeeded
 pub deskmat_core::ShutdownStatus::TimedOut
+pub deskmat_core::single_instance::AppIntent::target: core::option::Option<alloc::string::String>
+pub deskmat_core::single_instance::ForwardResult::Delivered
+pub deskmat_core::single_instance::ForwardResult::TimedOut
+pub deskmat_core::single_instance::HandshakeOutcome::BecomePrimary
+pub deskmat_core::single_instance::HandshakeOutcome::Forwarded
+pub deskmat_core::single_instance::HandshakeOutcome::PrimaryUnresponsive
+pub deskmat_core::single_instance::InstanceLock::Acquired
+pub deskmat_core::single_instance::InstanceLock::AlreadyRunning
 pub deskmat_core::startup::StartupOutcome::cleanups: alloc::vec::Vec<alloc::boxed::Box<(dyn core::ops::function::FnOnce() + core::marker::Send)>>
 pub deskmat_core::startup::StartupOutcome::completed: alloc::vec::Vec<alloc::string::String>
 pub deskmat_core::startup::StartupOutcome::failed_step: core::option::Option<alloc::string::String>
@@ -165,8 +185,14 @@ pub deskmat_core::types::Rect::y: i32
 pub deskmat_core::types::ThemeMode::Dark
 pub deskmat_core::types::ThemeMode::Light
 pub enum deskmat_core::Edge
+pub enum deskmat_core::ForwardResult
+pub enum deskmat_core::HandshakeOutcome
+pub enum deskmat_core::InstanceLock
 pub enum deskmat_core::shutdown::ShutdownStatus
 pub enum deskmat_core::ShutdownStatus
+pub enum deskmat_core::single_instance::ForwardResult
+pub enum deskmat_core::single_instance::HandshakeOutcome
+pub enum deskmat_core::single_instance::InstanceLock
 pub enum deskmat_core::startup::StepStatus
 pub enum deskmat_core::StepStatus
 pub enum deskmat_core::ThemeMode
@@ -184,6 +210,7 @@ pub fn deskmat_core::bus::EventBus::publish(&self, deskmat_core::bus::AppEvent)
 pub fn deskmat_core::bus::EventBus::subscribe(&self) -> alloc::boxed::Box<dyn deskmat_core::bus::EventSubscriber>
 pub fn deskmat_core::bus::EventPublisher::publish(&self, deskmat_core::bus::AppEvent)
 pub fn deskmat_core::bus::EventSubscriber::try_recv(&mut self) -> core::option::Option<deskmat_core::bus::AppEvent>
+pub fn deskmat_core::decide(deskmat_core::single_instance::InstanceLock, core::option::Option<deskmat_core::single_instance::ForwardResult>) -> deskmat_core::single_instance::HandshakeOutcome
 pub fn deskmat_core::dispatch::AppBarHandle::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 pub fn deskmat_core::dispatch::AppBarHandle::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 pub fn deskmat_core::dispatch::AppBarHandle::id(&self) -> deskmat_core::dispatch::AppBarId
@@ -224,6 +251,7 @@ pub fn deskmat_core::dispatch::UiDispatcher::is_ui_thread(&self) -> bool
 pub fn deskmat_core::dispatch::UiDispatcher::post(&self, deskmat_core::dispatch::UiJob) -> deskmat_core::error::Result<()>
 pub fn deskmat_core::dispatch::UiHost::appbar_mut(&mut self, deskmat_core::dispatch::AppBarId) -> core::option::Option<&mut (dyn deskmat_core::appbar::AppBarHost + 'static)>
 pub fn deskmat_core::dispatch::UiHost::surface_mut(&mut self, deskmat_core::dispatch::SurfaceId) -> core::option::Option<&mut (dyn deskmat_core::surface::Surface + 'static)>
+pub fn deskmat_core::IntentForwarder::forward(&self, &deskmat_core::single_instance::AppIntent) -> deskmat_core::error::Result<deskmat_core::single_instance::ForwardResult>
 pub fn deskmat_core::lifecycle::AppState::can_transition(self, deskmat_core::lifecycle::AppState) -> bool
 pub fn deskmat_core::lifecycle::AppState::can_transition(self, deskmat_core::lifecycle::AppState) -> bool
 pub fn deskmat_core::lifecycle::StateMachine::default() -> Self
@@ -262,6 +290,14 @@ pub fn deskmat_core::shutdown::ShutdownController::new(alloc::vec::Vec<deskmat_c
 pub fn deskmat_core::shutdown::ShutdownController::new(alloc::vec::Vec<deskmat_core::shutdown::ShutdownAction>) -> Self
 pub fn deskmat_core::shutdown::ShutdownController::shutdown(&mut self) -> deskmat_core::shutdown::ShutdownOutcome
 pub fn deskmat_core::shutdown::ShutdownController::shutdown(&mut self) -> deskmat_core::shutdown::ShutdownOutcome
+pub fn deskmat_core::single_instance::AppIntent::from_args(&[alloc::string::String]) -> Self
+pub fn deskmat_core::single_instance::AppIntent::from_args(&[alloc::string::String]) -> Self
+pub fn deskmat_core::single_instance::AppIntent::new(core::option::Option<alloc::string::String>) -> Self
+pub fn deskmat_core::single_instance::AppIntent::new(core::option::Option<alloc::string::String>) -> Self
+pub fn deskmat_core::single_instance::decide(deskmat_core::single_instance::InstanceLock, core::option::Option<deskmat_core::single_instance::ForwardResult>) -> deskmat_core::single_instance::HandshakeOutcome
+pub fn deskmat_core::single_instance::IntentForwarder::forward(&self, &deskmat_core::single_instance::AppIntent) -> deskmat_core::error::Result<deskmat_core::single_instance::ForwardResult>
+pub fn deskmat_core::single_instance::SingleInstanceGuard::acquire(&mut self) -> deskmat_core::error::Result<deskmat_core::single_instance::InstanceLock>
+pub fn deskmat_core::SingleInstanceGuard::acquire(&mut self) -> deskmat_core::error::Result<deskmat_core::single_instance::InstanceLock>
 pub fn deskmat_core::startup::run_plan(alloc::vec::Vec<deskmat_core::startup::StartupStep>) -> deskmat_core::startup::StartupOutcome
 pub fn deskmat_core::startup::StartupOutcome::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 pub fn deskmat_core::startup::StartupOutcome::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
@@ -298,11 +334,13 @@ pub mod deskmat_core::error
 pub mod deskmat_core::lifecycle
 pub mod deskmat_core::plugin
 pub mod deskmat_core::shutdown
+pub mod deskmat_core::single_instance
 pub mod deskmat_core::startup
 pub mod deskmat_core::surface
 pub mod deskmat_core::theme
 pub mod deskmat_core::types
 pub struct deskmat_core::AppBarHandle
+pub struct deskmat_core::AppIntent
 pub struct deskmat_core::bus::EventBus
 pub struct deskmat_core::dispatch::AppBarHandle
 pub struct deskmat_core::dispatch::SurfaceHandle
@@ -315,6 +353,7 @@ pub struct deskmat_core::ShutdownAction
 pub struct deskmat_core::ShutdownController
 pub struct deskmat_core::ShutdownOutcome
 pub struct deskmat_core::ShutdownRecord
+pub struct deskmat_core::single_instance::AppIntent
 pub struct deskmat_core::startup::StartupOutcome
 pub struct deskmat_core::startup::StartupStep
 pub struct deskmat_core::startup::StepRecord
@@ -330,9 +369,13 @@ pub trait deskmat_core::bus::EventPublisher: core::marker::Send + core::marker::
 pub trait deskmat_core::bus::EventSubscriber: core::marker::Send
 pub trait deskmat_core::dispatch::UiDispatcher: core::marker::Send + core::marker::Sync
 pub trait deskmat_core::dispatch::UiHost
+pub trait deskmat_core::IntentForwarder
 pub trait deskmat_core::plugin::Plugin: core::marker::Send
 pub trait deskmat_core::plugin::PluginContext: core::marker::Send
 pub trait deskmat_core::plugin::PluginStorage: core::marker::Send
+pub trait deskmat_core::single_instance::IntentForwarder
+pub trait deskmat_core::single_instance::SingleInstanceGuard
+pub trait deskmat_core::SingleInstanceGuard
 pub trait deskmat_core::surface::Surface
 pub trait deskmat_core::theme::ThemeSource: core::marker::Send + core::marker::Sync
 pub trait deskmat_core::UiDispatcher: core::marker::Send + core::marker::Sync

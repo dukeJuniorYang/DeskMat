@@ -26,6 +26,7 @@
 //! | [`lifecycle`] | 应用生命周期状态机 |
 //! | [`startup`] | 声明式启动计划与执行记录 |
 //! | [`shutdown`] | 逆序关闭编排与幂等控制器 |
+//! | [`single_instance`] | 单实例守卫与意图转发 |
 //!
 //! ## 线程模型
 //!
@@ -40,6 +41,7 @@ pub mod error;
 pub mod lifecycle;
 pub mod plugin;
 pub mod shutdown;
+pub mod single_instance;
 pub mod startup;
 pub mod surface;
 pub mod theme;
@@ -54,6 +56,10 @@ pub use lifecycle::{AppState, StateMachine};
 pub use shutdown::{
     ShutdownAction, ShutdownController, ShutdownOutcome, ShutdownRecord, ShutdownStatus,
     SHUTDOWN_ACTION_TIMEOUT,
+};
+pub use single_instance::{
+    decide, AppIntent, ForwardResult, HandshakeOutcome, InstanceLock, IntentForwarder,
+    SingleInstanceGuard, FORWARD_TIMEOUT,
 };
 pub use startup::{run_plan, StartupOutcome, StartupStep, StepRecord, StepResult, StepStatus};
 pub use types::{Edge, Rect, ThemeMode};
