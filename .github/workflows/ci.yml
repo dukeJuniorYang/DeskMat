@@ -61,3 +61,7 @@ jobs:
       - name: Dependency gate (core whitelist + third-party cap)
         shell: pwsh
         run: pwsh scripts/check-deps.ps1
+
+      - name: Feature matrix build (A5)
+        shell: pwsh
+        run: pwsh scripts/check-features.ps1

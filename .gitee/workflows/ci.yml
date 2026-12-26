@@ -96,3 +96,4 @@ stages:
   #           set -euo pipefail
   #           cargo build --workspace
   #           cargo test --workspace
+  #           pwsh scripts/check-features.ps1

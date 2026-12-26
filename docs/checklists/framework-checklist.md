@@ -91,10 +91,10 @@ E1 日志 ──> E3 结构化字段 ──> E4 性能埋点
 
 ### A5 特性开关（P6）
 
-- [ ] **A5.1** 可选模块有 feature
-  - 验收：托盘 / 自动更新 / 遥测各自有 cargo feature，`--no-default-features` 可编译通过
-- [ ] **A5.2** feature 组合有 CI 覆盖
-  - 验收：CI 中至少跑一遍最小 feature 组合
+- [x] **A5.1** 可选模块有 feature
+  - 验收：托盘 / 自动更新 / 遥测各自有 cargo feature，`--no-default-features` 可编译通过（shell crate 定义 `tray`（默认开启）/ `auto-update` / `telemetry`；`src/optional/` 下对应 feature 门控模块，预留装配点；no-default、all-features、auto-update+telemetry 最小组合本地均编译通过）
+- [x] **A5.2** feature 组合有 CI 覆盖
+  - 验收：CI 中至少跑一遍最小 feature 组合（`scripts/check-features.ps1` 跑 no-default 与 all-features 构建；GitHub Windows 流水线已接入；Gitee 自托管 Windows 阶段启用后同脚本执行，见 #28）
 
 ---
 
