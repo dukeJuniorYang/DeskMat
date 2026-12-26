@@ -25,6 +25,7 @@
 //! | [`dispatch`] | UI 线程投递与跨线程句柄 |
 //! | [`lifecycle`] | 应用生命周期状态机 |
 //! | [`crash`] | 崩溃记录与安全模式恢复 |
+//! | [`diagnostic`] | 诊断快照模型与脱敏决策 |
 //! | [`log`] | 日志级别与级别过滤 |
 //! | [`startup`] | 声明式启动计划与执行记录 |
 //! | [`shutdown`] | 逆序关闭编排与幂等控制器 |
@@ -39,6 +40,7 @@
 pub mod appbar;
 pub mod bus;
 pub mod crash;
+pub mod diagnostic;
 pub mod dispatch;
 pub mod error;
 pub mod lifecycle;
@@ -55,6 +57,10 @@ pub mod types;
 pub mod testing;
 
 pub use crash::{startup_mode, CrashRecord, CrashTracker, SAFE_MODE_THRESHOLD};
+pub use diagnostic::{
+    is_sensitive_key, ConfigEntry, DiagnosticSnapshot, LoadedPlugin, LogExcerpt, SystemInfo,
+    REDACTED,
+};
 pub use dispatch::{AppBarHandle, SurfaceHandle, UiDispatcher, UiHost};
 pub use error::{Error, Result};
 pub use lifecycle::{AppState, StateMachine};

@@ -41,6 +41,10 @@ impl deskmat_core::crash::CrashRecord
 impl deskmat_core::crash::CrashRecord
 impl deskmat_core::crash::CrashTracker
 impl deskmat_core::crash::CrashTracker
+impl deskmat_core::diagnostic::ConfigEntry
+impl deskmat_core::diagnostic::ConfigEntry
+impl deskmat_core::diagnostic::DiagnosticSnapshot
+impl deskmat_core::diagnostic::DiagnosticSnapshot
 impl deskmat_core::dispatch::AppBarHandle
 impl deskmat_core::dispatch::AppBarHandle
 impl deskmat_core::dispatch::AppBarId
@@ -76,8 +80,10 @@ impl deskmat_core::theme::Theme
 impl deskmat_core::types::Rect
 impl deskmat_core::types::Rect
 pub const deskmat_core::crash::SAFE_MODE_THRESHOLD: u32
+pub const deskmat_core::diagnostic::REDACTED: &str
 pub const deskmat_core::dispatch::UI_CALL_TIMEOUT: core::time::Duration
 pub const deskmat_core::FORWARD_TIMEOUT: core::time::Duration
+pub const deskmat_core::REDACTED: &str
 pub const deskmat_core::SAFE_MODE_THRESHOLD: u32
 pub const deskmat_core::SHUTDOWN_ACTION_TIMEOUT: core::time::Duration
 pub const deskmat_core::shutdown::SHUTDOWN_ACTION_TIMEOUT: core::time::Duration
@@ -96,12 +102,35 @@ pub deskmat_core::bus::AppEvent::PluginActivated(alloc::string::String)
 pub deskmat_core::bus::AppEvent::PluginPreviewRequested(alloc::string::String)
 pub deskmat_core::bus::AppEvent::QuitRequested
 pub deskmat_core::bus::AppEvent::ThemeChanged
+pub deskmat_core::ConfigEntry::key: alloc::string::String
+pub deskmat_core::ConfigEntry::sensitive: bool
+pub deskmat_core::ConfigEntry::value: alloc::string::String
 pub deskmat_core::crash::CrashRecord::detail: alloc::string::String
 pub deskmat_core::crash::CrashRecord::state: core::option::Option<deskmat_core::lifecycle::AppState>
 pub deskmat_core::crash::CrashRecord::timestamp: std::time::SystemTime
 pub deskmat_core::CrashRecord::detail: alloc::string::String
 pub deskmat_core::CrashRecord::state: core::option::Option<deskmat_core::lifecycle::AppState>
 pub deskmat_core::CrashRecord::timestamp: std::time::SystemTime
+pub deskmat_core::diagnostic::ConfigEntry::key: alloc::string::String
+pub deskmat_core::diagnostic::ConfigEntry::sensitive: bool
+pub deskmat_core::diagnostic::ConfigEntry::value: alloc::string::String
+pub deskmat_core::diagnostic::DiagnosticSnapshot::app_version: alloc::string::String
+pub deskmat_core::diagnostic::DiagnosticSnapshot::config: alloc::vec::Vec<deskmat_core::diagnostic::ConfigEntry>
+pub deskmat_core::diagnostic::DiagnosticSnapshot::logs: alloc::vec::Vec<deskmat_core::diagnostic::LogExcerpt>
+pub deskmat_core::diagnostic::DiagnosticSnapshot::plugins: alloc::vec::Vec<deskmat_core::diagnostic::LoadedPlugin>
+pub deskmat_core::diagnostic::DiagnosticSnapshot::system: deskmat_core::diagnostic::SystemInfo
+pub deskmat_core::diagnostic::LoadedPlugin::id: alloc::string::String
+pub deskmat_core::diagnostic::LoadedPlugin::name: alloc::string::String
+pub deskmat_core::diagnostic::LoadedPlugin::version: alloc::string::String
+pub deskmat_core::diagnostic::LogExcerpt::file_name: alloc::string::String
+pub deskmat_core::diagnostic::LogExcerpt::text: alloc::string::String
+pub deskmat_core::diagnostic::SystemInfo::arch: alloc::string::String
+pub deskmat_core::diagnostic::SystemInfo::os: alloc::string::String
+pub deskmat_core::DiagnosticSnapshot::app_version: alloc::string::String
+pub deskmat_core::DiagnosticSnapshot::config: alloc::vec::Vec<deskmat_core::diagnostic::ConfigEntry>
+pub deskmat_core::DiagnosticSnapshot::logs: alloc::vec::Vec<deskmat_core::diagnostic::LogExcerpt>
+pub deskmat_core::DiagnosticSnapshot::plugins: alloc::vec::Vec<deskmat_core::diagnostic::LoadedPlugin>
+pub deskmat_core::DiagnosticSnapshot::system: deskmat_core::diagnostic::SystemInfo
 pub deskmat_core::Edge::Bottom
 pub deskmat_core::Edge::Left
 pub deskmat_core::Edge::Right
@@ -147,6 +176,9 @@ pub deskmat_core::lifecycle::AppState::SafeMode
 pub deskmat_core::lifecycle::AppState::ShuttingDown
 pub deskmat_core::lifecycle::AppState::Starting
 pub deskmat_core::lifecycle::AppState::Suspended
+pub deskmat_core::LoadedPlugin::id: alloc::string::String
+pub deskmat_core::LoadedPlugin::name: alloc::string::String
+pub deskmat_core::LoadedPlugin::version: alloc::string::String
 pub deskmat_core::log::FieldValue::Boolean(bool)
 pub deskmat_core::log::FieldValue::Number(i64)
 pub deskmat_core::log::FieldValue::Text(alloc::string::String)
@@ -162,6 +194,8 @@ pub deskmat_core::log::LogFileStat::name: alloc::string::String
 pub deskmat_core::log::LogFileStat::size: u64
 pub deskmat_core::log::RetentionPolicy::max_total_bytes: u64
 pub deskmat_core::log::RetentionPolicy::retain_days: u64
+pub deskmat_core::LogExcerpt::file_name: alloc::string::String
+pub deskmat_core::LogExcerpt::text: alloc::string::String
 pub deskmat_core::LogField::key: alloc::string::String
 pub deskmat_core::LogField::value: deskmat_core::log::FieldValue
 pub deskmat_core::LogFileStat::last_modified: std::time::SystemTime
@@ -232,6 +266,8 @@ pub deskmat_core::StepRecord::status: deskmat_core::startup::StepStatus
 pub deskmat_core::StepStatus::Failed
 pub deskmat_core::StepStatus::Pending
 pub deskmat_core::StepStatus::Succeeded
+pub deskmat_core::SystemInfo::arch: alloc::string::String
+pub deskmat_core::SystemInfo::os: alloc::string::String
 pub deskmat_core::theme::Theme::accent: u32
 pub deskmat_core::theme::Theme::mode: deskmat_core::types::ThemeMode
 pub deskmat_core::ThemeMode::Dark
@@ -286,6 +322,15 @@ pub fn deskmat_core::crash::CrashTracker::should_enter_safe_mode(&self) -> bool
 pub fn deskmat_core::crash::CrashTracker::should_enter_safe_mode(&self) -> bool
 pub fn deskmat_core::crash::startup_mode(u32) -> deskmat_core::lifecycle::AppState
 pub fn deskmat_core::decide(deskmat_core::single_instance::InstanceLock, core::option::Option<deskmat_core::single_instance::ForwardResult>) -> deskmat_core::single_instance::HandshakeOutcome
+pub fn deskmat_core::diagnostic::ConfigEntry::new(impl core::convert::Into<alloc::string::String>, impl core::convert::Into<alloc::string::String>, bool) -> Self
+pub fn deskmat_core::diagnostic::ConfigEntry::new(impl core::convert::Into<alloc::string::String>, impl core::convert::Into<alloc::string::String>, bool) -> Self
+pub fn deskmat_core::diagnostic::ConfigEntry::sanitized(&self, &[alloc::string::String]) -> Self
+pub fn deskmat_core::diagnostic::ConfigEntry::sanitized(&self, &[alloc::string::String]) -> Self
+pub fn deskmat_core::diagnostic::DiagnosticSnapshot::new(impl core::convert::Into<alloc::string::String>, deskmat_core::diagnostic::SystemInfo) -> Self
+pub fn deskmat_core::diagnostic::DiagnosticSnapshot::new(impl core::convert::Into<alloc::string::String>, deskmat_core::diagnostic::SystemInfo) -> Self
+pub fn deskmat_core::diagnostic::DiagnosticSnapshot::sanitized(&self, &[alloc::string::String]) -> Self
+pub fn deskmat_core::diagnostic::DiagnosticSnapshot::sanitized(&self, &[alloc::string::String]) -> Self
+pub fn deskmat_core::diagnostic::is_sensitive_key(&str) -> bool
 pub fn deskmat_core::dispatch::AppBarHandle::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 pub fn deskmat_core::dispatch::AppBarHandle::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 pub fn deskmat_core::dispatch::AppBarHandle::id(&self) -> deskmat_core::dispatch::AppBarId
@@ -327,6 +372,7 @@ pub fn deskmat_core::dispatch::UiDispatcher::post(&self, deskmat_core::dispatch:
 pub fn deskmat_core::dispatch::UiHost::appbar_mut(&mut self, deskmat_core::dispatch::AppBarId) -> core::option::Option<&mut (dyn deskmat_core::appbar::AppBarHost + 'static)>
 pub fn deskmat_core::dispatch::UiHost::surface_mut(&mut self, deskmat_core::dispatch::SurfaceId) -> core::option::Option<&mut (dyn deskmat_core::surface::Surface + 'static)>
 pub fn deskmat_core::IntentForwarder::forward(&self, &deskmat_core::single_instance::AppIntent) -> deskmat_core::error::Result<deskmat_core::single_instance::ForwardResult>
+pub fn deskmat_core::is_sensitive_key(&str) -> bool
 pub fn deskmat_core::lifecycle::AppState::can_transition(self, deskmat_core::lifecycle::AppState) -> bool
 pub fn deskmat_core::lifecycle::AppState::can_transition(self, deskmat_core::lifecycle::AppState) -> bool
 pub fn deskmat_core::lifecycle::StateMachine::default() -> Self
@@ -436,6 +482,7 @@ pub mod deskmat_core
 pub mod deskmat_core::appbar
 pub mod deskmat_core::bus
 pub mod deskmat_core::crash
+pub mod deskmat_core::diagnostic
 pub mod deskmat_core::dispatch
 pub mod deskmat_core::error
 pub mod deskmat_core::lifecycle
@@ -450,18 +497,27 @@ pub mod deskmat_core::types
 pub struct deskmat_core::AppBarHandle
 pub struct deskmat_core::AppIntent
 pub struct deskmat_core::bus::EventBus
+pub struct deskmat_core::ConfigEntry
 pub struct deskmat_core::crash::CrashRecord
 pub struct deskmat_core::crash::CrashTracker
 pub struct deskmat_core::CrashRecord
 pub struct deskmat_core::CrashTracker
+pub struct deskmat_core::diagnostic::ConfigEntry
+pub struct deskmat_core::diagnostic::DiagnosticSnapshot
+pub struct deskmat_core::diagnostic::LoadedPlugin
+pub struct deskmat_core::diagnostic::LogExcerpt
+pub struct deskmat_core::diagnostic::SystemInfo
+pub struct deskmat_core::DiagnosticSnapshot
 pub struct deskmat_core::dispatch::AppBarHandle
 pub struct deskmat_core::dispatch::SurfaceHandle
 pub struct deskmat_core::LevelFilter
 pub struct deskmat_core::lifecycle::StateMachine
+pub struct deskmat_core::LoadedPlugin
 pub struct deskmat_core::log::LevelFilter
 pub struct deskmat_core::log::LogField
 pub struct deskmat_core::log::LogFileStat
 pub struct deskmat_core::log::RetentionPolicy
+pub struct deskmat_core::LogExcerpt
 pub struct deskmat_core::LogField
 pub struct deskmat_core::LogFileStat
 pub struct deskmat_core::RetentionPolicy
@@ -484,6 +540,7 @@ pub struct deskmat_core::StateMachine
 pub struct deskmat_core::StepRecord
 pub struct deskmat_core::StepResult
 pub struct deskmat_core::SurfaceHandle
+pub struct deskmat_core::SystemInfo
 pub trait deskmat_core::appbar::AppBarHost
 pub trait deskmat_core::bus::EventPublisher: core::marker::Send + core::marker::Sync
 pub trait deskmat_core::bus::EventSubscriber: core::marker::Send
