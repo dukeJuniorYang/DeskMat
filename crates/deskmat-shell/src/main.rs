@@ -10,6 +10,7 @@ mod config_store;
 mod crash;
 mod diag;
 mod log;
+mod optional;
 
 use deskmat_core::config::{ConfigStore, ValidatingConfigStore};
 use deskmat_core::crash::CrashTracker;

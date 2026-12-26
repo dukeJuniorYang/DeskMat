@@ -20,3 +20,13 @@ serde_json.workspace = true
 
 [lints]
 workspace = true
+
+[features]
+# 默认开启托盘；自动更新与遥测默认关闭，待各自策略落地。
+default = ["tray"]
+# 系统托盘图标（可选模块；未启用时二进制不注册托盘图标与菜单）。
+tray = []
+# 自动更新检查（可选模块；未启用时不做版本检查与下载）。
+auto-update = []
+# 匿名遥测上报（可选模块；未启用时不采集、不上报任何使用数据）。
+telemetry = []
