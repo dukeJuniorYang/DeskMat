@@ -6,6 +6,9 @@ members = ["crates/*"]
 version = "0.1.0"
 edition = "2021"
 license = "MIT OR Apache-2.0"
+# 最低 Rust 版本：直接依赖中 thiserror 2 的 rust-version 上限最高（1.77），
+# 其余直接依赖要求 1.70 / 1.71。
+rust-version = "1.77"
 
 [workspace.dependencies]
 deskmat-core = { path = "crates/deskmat-core" }

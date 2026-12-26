@@ -150,4 +150,4 @@ Get-ChildItem $bin -Filter *.exe | Where-Object { $_.Name -ne 'rustup.exe' } |
 - 换行符：**LF**（`.gitattributes` 强制）
 - 编辑器建议：VS Code + `rust-analyzer` + `Even Better TOML` + `Error Lens`
 - 提交信息：`feat:` / `fix:` / `chore:` / `docs:` 前缀
-- 仓库当前**未钉定 MSRV**（根 `Cargo.toml` 无 `rust-version`）；如需声明最低支持版本，需同步 CI 与 README。
+- 仓库已钉定 MSRV：根 `Cargo.toml` `rust-version = "1.77"`，三个 crate 经 `rust-version.workspace = true` 继承。

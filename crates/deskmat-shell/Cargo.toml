@@ -2,6 +2,7 @@
 name = "deskmat-shell"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 description = "DeskMat 组装层：把各模块按接口拼装成可运行程序"
 
