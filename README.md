@@ -1,0 +1,107 @@
+# DeskMat
+
+面向桌面效率场景的 Rust 应用骨架。当前处于 **P2 可观测性**阶段，分层骨架、生命周期、
+日志落盘与诊断快照模型已落地；插件运行时、配置系统、UI 层仍在后续阶段。
+
+## 仓库布局
+
+三 crate 单向依赖，依赖方向只能向下：
+
+```
+shell (deskmat-shell)            组装层：唯一知道所有具体实现的地方
+  └─ platform-win32              平台适配器：实现 core 的 trait，unsafe Win32 收口
+       └─ core (deskmat-core)    领域层：trait 与纯数据/纯决策，零平台依赖，可单元测试
+```
+
+| 路径 | 职责 |
+|---|---|
+| `crates/deskmat-core` | 领域端口、值对象、纯决策模型；不依赖 Windows / UI / 序列化库 |
+| `crates/deskmat-platform-win32` | Win32 适配器；所有 `unsafe` 集中在本 crate |
+| `crates/deskmat-shell` | 组装根；绑定订阅、消息循环与跨层接线 |
+| `docs/` | 架构、线程模型、ADR、框架清单 |
+| `scripts/` | API 基线比对、本地 / CI 门禁脚本 |
+
+## 前置环境
+
+### 操作系统与目标
+
+- 目标平台：**Windows x86_64**，链接方式 **MSVC**（非 GNU）。
+- core crate 不依赖平台，可在 Linux 上编译与单测。
+
+### 本机开发工具链
+
+| 组件 | 版本 / 要求 | 说明 |
+|---|---|---|
+| Rust stable | 1.101.0 已验证 | 含 `rustfmt`、`clippy` 组件 |
+| Rust nightly | 已安装 | 仅用于公开 API 基线比对（`cargo-public-api`） |
+| MSVC Build Tools | 17.14 | 需包含 “Desktop development with C++” |
+| Windows SDK | 10.0.26100.0 | 与目标 Windows 版本匹配 |
+| Git | 2.56.1.windows.2 | 版本控制 |
+| `cargo-deny` | 0.22.3 | 许可证 / 漏洞门禁 |
+| `cargo-public-api` | 0.53.0 | 公开 API 基线比对 |
+
+可选工具（当前构建链路未使用）：`just`、`cargo-nextest`。
+
+> 仓库未钉定最低 Rust 版本（MSRV）；如需要可在根 `Cargo.toml` 补 `rust-version`。
+
+### 国内镜像配置
+
+本机直连 GitHub 与官方源较慢，必须使用镜像：
+
+- crates 源：`rsproxy.cn` sparse 源，配置在 `%USERPROFILE%\.cargo\config.toml`。
+- rustup 源：`RUSTUP_DIST_SERVER` / `RUSTUP_UPDATE_ROOT` 指向 rsproxy。
+- git 依赖拉取：`net.git-fetch-with-cli = true`。
+
+`cargo deny check advisories` 需要访问 RustSec 公告库；若网络不可达，该步骤会失败，
+需与代码本身产生的许可证 / 漏洞告警区分。
+
+## 构建与测试
+
+```powershell
+# 在仓库根目录执行
+cargo build --workspace
+cargo test --workspace
+```
+
+## 门禁
+
+本地提交前在仓库根目录依次执行：
+
+```powers
+cargo fmt --check
+cargo clippy --all-targets --workspace -- -D warnings
+cargo test --workspace
+cargo doc --no-deps --workspace
+cargo deny check
+pwsh scripts/check-api.ps1
+```
+
+- API 基线在仓库根目录 `api.txt`（559 个符号，仅覆盖 `deskmat-core`）。
+- 有意调整公开 API 后，用 `pwsh scripts/check-api.ps1 -Update` 刷新基线。
+- Linux 下等价脚本：`bash scripts/check-api.sh`、`bash scripts/ci-gate.sh`。
+
+### CI 分工
+
+- **Gitee Go 公共 runner（Linux）**：只能编译并门禁 **core 范围**（格式、core clippy、
+  core 单测、core 文档、deny、API 基线）。流水线定义见 `.gitee/workflows/ci.yml`。
+- **全量工作区构建 + Win32 集成测试**：依赖 MSVC + Windows SDK，Linux runner 跑不了。
+  需要在一台 Windows 主机上注册 Gitee Go 自托管 agent，并启用当前注释掉的
+  `windows-full-build` 阶段。
+- GitHub Actions 版本见 `.github/workflows/ci.yml`，仅供 GitHub 使用。
+
+## 项目约定
+
+- 换行符 **LF**（`.gitattributes` 强制）；`*.ps1 / *.cmd / *.bat` 除外。
+- `unsafe` 全部收口在 `deskmat-platform-win32`；shell 不开 crate 级豁免。
+- core 不出现任何平台类型；跨层只通过 trait 交互。
+- 提交信息前缀：`feat:` / `fix:` / `chore:` / `docs:`。
+- 工作区 lint：`unsafe_code = deny`、`missing_docs = deny`；clippy 对
+  `unwrap` / `expect` / `panic` 告警。
+
+## 文档索引
+
+- 架构分层与硬性规则：`docs/architecture.md`
+- 线程模型：`docs/threading.md`
+- 插件 ADR（待决策）：`docs/adr/0001-plugin-abi.md`
+- 框架清单与验收：`docs/checklists/framework-checklist.md`
+- 本地环境记录：`docs/dev-environment.md`
