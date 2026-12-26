@@ -48,6 +48,11 @@ impl CrashTracker {
         Self::default()
     }
 
+    /// 以已持久化的连续崩溃次数构造计数器（从崩溃记录恢复启动时用）。
+    pub fn from_consecutive(consecutive: u32) -> Self {
+        Self { consecutive }
+    }
+
     /// 记录一次崩溃，连续计数加一。
     pub fn record_crash(&mut self) {
         self.consecutive += 1;
@@ -103,6 +108,13 @@ mod tests {
             "2 次连续崩溃应进入安全模式"
         );
         assert_eq!(tracker.consecutive(), 2);
+    }
+
+    #[test]
+    fn seeded_tracker_matches_threshold() {
+        let tracker = CrashTracker::from_consecutive(2);
+        assert_eq!(tracker.consecutive(), 2);
+        assert!(tracker.should_enter_safe_mode());
     }
 
     #[test]

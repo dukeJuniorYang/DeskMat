@@ -2,7 +2,7 @@
 //!
 //! core 提供 [`ConfigStore`] 端口；本模块给出生产用文件实现：内存持有键值表，
 //! 每次写入先持久化到 JSON 文件，再向各订阅者推送变更记录。类型 / 取值范围校验由
-//! [`ValidatingConfigStore`] 包装层在组装时接入（D2.2）；损坏文件的读取与备份恢复
+//! [`deskmat_core::ValidatingConfigStore`] 包装层在组装时接入（D2.2）；损坏文件的读取与备份恢复
 //! 见 [`crate::config_file`]。
 //!
 //! 落盘格式为带版本号的信封：

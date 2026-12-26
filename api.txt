@@ -443,6 +443,8 @@ pub fn deskmat_core::crash::CrashRecord::new(std::time::SystemTime, core::option
 pub fn deskmat_core::crash::CrashRecord::new(std::time::SystemTime, core::option::Option<deskmat_core::lifecycle::AppState>, alloc::string::String) -> Self
 pub fn deskmat_core::crash::CrashTracker::consecutive(&self) -> u32
 pub fn deskmat_core::crash::CrashTracker::consecutive(&self) -> u32
+pub fn deskmat_core::crash::CrashTracker::from_consecutive(u32) -> Self
+pub fn deskmat_core::crash::CrashTracker::from_consecutive(u32) -> Self
 pub fn deskmat_core::crash::CrashTracker::mark_normal_run(&mut self)
 pub fn deskmat_core::crash::CrashTracker::mark_normal_run(&mut self)
 pub fn deskmat_core::crash::CrashTracker::new() -> Self

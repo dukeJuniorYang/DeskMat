@@ -12,6 +12,7 @@ mod diag;
 mod log;
 
 use deskmat_core::config::{ConfigStore, ValidatingConfigStore};
+use deskmat_core::crash::CrashTracker;
 use std::time::Instant;
 
 fn main() {
@@ -69,6 +70,28 @@ fn run() -> deskmat_core::error::Result<()> {
     crash::install_panic_dumper()
         .map_err(|e| deskmat_core::error::Error::InvalidState(format!("安装崩溃钩子失败: {e}")))?;
 
+    // B5.2：读取持久化的连续崩溃次数，达到阈值时给出安全模式提示。
+    // 实际禁用可疑插件的动作属 B5.3，待插件 ABI 落地。
+    let consecutive = crash::read_consecutive().unwrap_or(0);
+    let mut tracker = CrashTracker::from_consecutive(consecutive);
+    if tracker.should_enter_safe_mode() {
+        let prompt = format!("检测到连续崩溃 {consecutive} 次，已进入安全模式。");
+        if let Err(err) = deskmat_platform_win32::message_box(
+            "DeskMat 安全模式",
+            &prompt,
+            deskmat_platform_win32::DialogIcon::Warning,
+        ) {
+            tracing::warn!("安全模式提示框显示失败: {err}");
+        }
+    }
+
     let mut app = app::App::build(started, config)?;
-    app.run()
+    app.run()?;
+
+    // 正常完成一个会话后清零连续崩溃计数（B5.2 恢复判定）。
+    tracker.mark_normal_run();
+    if let Err(err) = crash::write_consecutive(0) {
+        tracing::warn!("清零崩溃计数失败: {err}");
+    }
+    Ok(())
 }
