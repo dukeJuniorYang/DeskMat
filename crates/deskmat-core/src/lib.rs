@@ -39,6 +39,9 @@ pub mod surface;
 pub mod theme;
 pub mod types;
 
+#[cfg(any(test, feature = "testing"))]
+pub mod testing;
+
 pub use dispatch::{AppBarHandle, SurfaceHandle, UiDispatcher, UiHost};
 pub use error::{Error, Result};
 pub use types::{Edge, Rect, ThemeMode};

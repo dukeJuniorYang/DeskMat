@@ -1,0 +1,615 @@
+//! 各 trait 的内存实现。
+//!
+//! 命名统一为 `Fake*`，与真实实现（`Win32*`）对应。
+//! 替身只实现契约要求的行为，**不做额外校验**——额外校验会让契约测试失去意义。
+
+use crate::appbar::AppBarHost;
+use crate::bus::{AppEvent, EventPublisher, EventSubscriber};
+use crate::dispatch::{AppBarId, SurfaceId, UiDispatcher, UiHost, UiJob};
+use crate::error::{Error, Result};
+use crate::plugin::{Manifest, Plugin, PluginContext, PluginStorage};
+use crate::surface::Surface;
+use crate::theme::{Theme, ThemeSource};
+use crate::types::{Edge, Rect};
+use std::any::Any;
+use std::collections::{BTreeMap, VecDeque};
+use std::sync::{Mutex, MutexGuard};
+use std::thread::ThreadId;
+
+/// 假表面的内部状态。
+#[derive(Debug, Default)]
+struct SurfaceState {
+    visible: bool,
+    bounds: Rect,
+    topmost: bool,
+}
+
+/// 内存实现的 [`Surface`]。
+#[derive(Debug, Default)]
+pub struct FakeSurface {
+    state: Mutex<SurfaceState>,
+}
+
+impl FakeSurface {
+    /// 创建不可见、位于原点的假表面。
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// 指定初始几何信息。
+    pub fn with_bounds(self, bounds: Rect) -> Self {
+        self.lock().bounds = bounds;
+        self
+    }
+
+    /// 指定是否为顶层窗口。
+    pub fn with_topmost(self, topmost: bool) -> Self {
+        self.lock().topmost = topmost;
+        self
+    }
+
+    /// 加锁；锁中毒时恢复内部数据，避免一个测试的 panic 污染后续断言。
+    fn lock(&self) -> MutexGuard<'_, SurfaceState> {
+        self.state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+}
+
+impl Surface for FakeSurface {
+    fn show(&self) -> Result<()> {
+        self.lock().visible = true;
+        Ok(())
+    }
+
+    fn hide(&self) -> Result<()> {
+        self.lock().visible = false;
+        Ok(())
+    }
+
+    fn set_bounds(&self, bounds: Rect) -> Result<()> {
+        self.lock().bounds = bounds;
+        Ok(())
+    }
+
+    fn bounds(&self) -> Rect {
+        self.lock().bounds
+    }
+
+    fn is_visible(&self) -> bool {
+        self.lock().visible
+    }
+
+    fn is_topmost(&self) -> bool {
+        self.lock().topmost
+    }
+}
+
+/// 内存实现的 [`AppBarHost`]。
+#[derive(Debug, Default)]
+pub struct FakeAppBar {
+    registered: bool,
+    edge: Option<Edge>,
+    thickness: i32,
+    auto_hide: bool,
+    bounds: Option<Rect>,
+}
+
+impl FakeAppBar {
+    /// 创建未注册的假 AppBar。
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// 当前占用的边缘。
+    pub fn edge(&self) -> Option<Edge> {
+        self.edge
+    }
+
+    /// 当前占位厚度。
+    pub fn thickness(&self) -> i32 {
+        self.thickness
+    }
+
+    /// 当前是否启用自动隐藏。
+    pub fn auto_hide(&self) -> bool {
+        self.auto_hide
+    }
+
+    /// 最后一次设置的占位区域。
+    pub fn last_bounds(&self) -> Option<Rect> {
+        self.bounds
+    }
+}
+
+impl AppBarHost for FakeAppBar {
+    fn register(&mut self, edge: Edge, thickness: i32) -> Result<()> {
+        if thickness <= 0 {
+            return Err(Error::InvalidArgument(format!(
+                "thickness must be positive, got {thickness}"
+            )));
+        }
+        if self.registered {
+            // 与真实实现一致：已注册时幂等返回，不覆盖已有占位。
+            return Ok(());
+        }
+        self.registered = true;
+        self.edge = Some(edge);
+        self.thickness = thickness;
+        Ok(())
+    }
+
+    fn unregister(&mut self) -> Result<()> {
+        // 注销只释放占位；保留最后注册的边缘与厚度，供契约测试读取校验。
+        self.registered = false;
+        Ok(())
+    }
+
+    fn set_bounds(&mut self, bounds: Rect) -> Result<()> {
+        if !self.registered {
+            return Err(Error::InvalidState("appbar 尚未注册，无法设置位置".into()));
+        }
+        self.bounds = Some(bounds);
+        Ok(())
+    }
+
+    fn set_auto_hide(&mut self, enabled: bool) -> Result<()> {
+        if !self.registered {
+            return Err(Error::InvalidState("appbar 尚未注册".into()));
+        }
+        self.auto_hide = enabled;
+        Ok(())
+    }
+
+    fn is_registered(&self) -> bool {
+        self.registered
+    }
+}
+
+/// 假主题来源的内部状态。
+#[derive(Debug, Clone, Copy)]
+struct ThemeState {
+    theme: Theme,
+    seen: Theme,
+}
+
+/// 内存实现的 [`ThemeSource`]。
+///
+/// 与真实实现不同，这里的主题可以随时 [`FakeThemeSource::set`] 改写，
+/// 用来验证变更检测逻辑，而不必真的去改系统设置。
+#[derive(Debug)]
+pub struct FakeThemeSource {
+    state: Mutex<ThemeState>,
+}
+
+impl FakeThemeSource {
+    /// 用初始主题创建。
+    pub fn new(theme: Theme) -> Self {
+        Self {
+            state: Mutex::new(ThemeState { theme, seen: theme }),
+        }
+    }
+
+    /// 改写当前主题，下一次 [`ThemeSource::has_changed`] 会返回 `true`。
+    pub fn set(&self, theme: Theme) {
+        self.lock().theme = theme;
+    }
+
+    fn lock(&self) -> MutexGuard<'_, ThemeState> {
+        self.state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+}
+
+impl ThemeSource for FakeThemeSource {
+    fn current(&self) -> Theme {
+        self.lock().theme
+    }
+
+    fn has_changed(&self) -> bool {
+        let mut state = self.lock();
+        let changed = state.theme != state.seen;
+        state.seen = state.theme;
+        changed
+    }
+}
+
+/// 内存实现的 [`EventPublisher`]，把发布的事件记在列表里。
+#[derive(Debug, Default)]
+pub struct FakeEventPublisher {
+    events: Mutex<Vec<AppEvent>>,
+}
+
+impl FakeEventPublisher {
+    /// 创建空记录器。
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// 已发布事件的快照。
+    pub fn events(&self) -> Vec<AppEvent> {
+        self.lock().clone()
+    }
+
+    /// 取出并清空记录，便于分阶段断言。
+    pub fn take(&self) -> Vec<AppEvent> {
+        let mut guard = self.lock();
+        std::mem::take(&mut *guard)
+    }
+
+    /// 已发布事件数量。
+    pub fn len(&self) -> usize {
+        self.lock().len()
+    }
+
+    /// 是否还没有发布过事件。
+    pub fn is_empty(&self) -> bool {
+        self.lock().is_empty()
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Vec<AppEvent>> {
+        self.events
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+}
+
+impl EventPublisher for FakeEventPublisher {
+    fn publish(&self, event: AppEvent) {
+        self.lock().push(event);
+    }
+}
+
+/// 内存实现的 [`EventSubscriber`]，队列可手动塞入事件。
+#[derive(Debug, Default)]
+pub struct FakeEventSubscriber {
+    queue: VecDeque<AppEvent>,
+}
+
+impl FakeEventSubscriber {
+    /// 创建空队列。
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// 手动压入一个事件（模拟上游发布）。
+    pub fn push(&mut self, event: AppEvent) {
+        self.queue.push_back(event);
+    }
+
+    /// 尚未消费的事件数量。
+    pub fn len(&self) -> usize {
+        self.queue.len()
+    }
+
+    /// 队列是否已空。
+    pub fn is_empty(&self) -> bool {
+        self.queue.is_empty()
+    }
+}
+
+impl EventSubscriber for FakeEventSubscriber {
+    fn try_recv(&mut self) -> Option<AppEvent> {
+        self.queue.pop_front()
+    }
+}
+
+/// 内存实现的 [`PluginStorage`]。
+#[derive(Debug, Default)]
+pub struct FakePluginStorage {
+    entries: BTreeMap<String, String>,
+}
+
+impl FakePluginStorage {
+    /// 创建空存储。
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// 当前条目数量。
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    /// 是否没有任何条目。
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    /// 全部键，按字典序。
+    pub fn keys(&self) -> Vec<String> {
+        self.entries.keys().cloned().collect()
+    }
+}
+
+impl PluginStorage for FakePluginStorage {
+    fn get(&self, key: &str) -> Option<String> {
+        self.entries.get(key).cloned()
+    }
+
+    fn set(&mut self, key: &str, value: &str) {
+        self.entries.insert(key.to_owned(), value.to_owned());
+    }
+
+    fn remove(&mut self, key: &str) {
+        self.entries.remove(key);
+    }
+}
+
+/// 内存实现的 [`PluginContext`]。
+///
+/// 记录插件对宿主的所有请求，供测试断言"插件确实调用了某个能力"。
+#[derive(Debug, Default)]
+pub struct FakePluginContext {
+    badge: Option<u32>,
+    progress: Option<f32>,
+    actions: Vec<String>,
+    notifications: Vec<(String, String)>,
+    granted: Vec<String>,
+    storage: FakePluginStorage,
+}
+
+impl FakePluginContext {
+    /// 创建空白上下文，默认不授予任何能力。
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// 预先授予能力，构造后 `request_capability` 对这些名字返回 `true`。
+    pub fn with_granted(mut self, capabilities: &[&str]) -> Self {
+        self.granted = capabilities.iter().map(|item| (*item).to_owned()).collect();
+        self
+    }
+
+    /// 当前徽标数字。
+    pub fn badge(&self) -> Option<u32> {
+        self.badge
+    }
+
+    /// 当前进度值。
+    pub fn progress(&self) -> Option<f32> {
+        self.progress
+    }
+
+    /// 当前预览按钮组。
+    pub fn actions(&self) -> &[String] {
+        &self.actions
+    }
+
+    /// 已发送的通知列表。
+    pub fn notifications(&self) -> &[(String, String)] {
+        &self.notifications
+    }
+
+    /// 插件私有存储的只读视图。
+    pub fn storage(&self) -> &FakePluginStorage {
+        &self.storage
+    }
+}
+
+impl PluginContext for FakePluginContext {
+    fn set_badge(&mut self, count: Option<u32>) {
+        self.badge = count;
+    }
+
+    fn set_progress(&mut self, progress: Option<f32>) {
+        self.progress = progress;
+    }
+
+    fn set_preview_actions(&mut self, actions: Vec<String>) {
+        self.actions = actions;
+    }
+
+    fn notify(&mut self, title: &str, body: &str) {
+        self.notifications.push((title.to_owned(), body.to_owned()));
+    }
+
+    fn request_capability(&mut self, name: &str) -> bool {
+        self.granted.iter().any(|item| item == name)
+    }
+
+    fn storage(&mut self) -> &mut dyn PluginStorage {
+        &mut self.storage
+    }
+}
+
+/// 内存实现的 [`Plugin`]，记录生命周期调用。
+#[derive(Debug)]
+pub struct FakePlugin {
+    manifest: Manifest,
+    activated: bool,
+    events: Vec<String>,
+    deactivations: usize,
+}
+
+impl FakePlugin {
+    /// 用给定清单创建未激活的假插件。
+    pub fn new(manifest: Manifest) -> Self {
+        Self {
+            manifest,
+            activated: false,
+            events: Vec::new(),
+            deactivations: 0,
+        }
+    }
+
+    /// 当前是否处于激活状态。
+    pub fn is_activated(&self) -> bool {
+        self.activated
+    }
+
+    /// 收到过的事件，格式为 `事件名:负载`。
+    pub fn events(&self) -> &[String] {
+        &self.events
+    }
+
+    /// 被停用的次数。
+    pub fn deactivations(&self) -> usize {
+        self.deactivations
+    }
+}
+
+impl Plugin for FakePlugin {
+    fn manifest(&self) -> &Manifest {
+        &self.manifest
+    }
+
+    fn activate(&mut self, _ctx: &mut dyn PluginContext) -> Result<()> {
+        self.activated = true;
+        Ok(())
+    }
+
+    fn deactivate(&mut self) -> Result<()> {
+        self.activated = false;
+        self.deactivations += 1;
+        Ok(())
+    }
+
+    fn on_event(&mut self, event: &str, payload: &str) -> Result<()> {
+        self.events.push(format!("{event}:{payload}"));
+        Ok(())
+    }
+
+    fn as_any(&mut self) -> &mut dyn Any {
+        self
+    }
+}
+
+/// 内存实现的 [`UiHost`]，按编号保存界面对象。
+#[derive(Default)]
+pub struct FakeUiHost {
+    surfaces: Vec<Option<Box<dyn Surface>>>,
+    appbars: Vec<Option<Box<dyn AppBarHost>>>,
+}
+
+impl FakeUiHost {
+    /// 创建空登记表。
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// 登记一个表面，返回其编号。
+    pub fn add_surface(&mut self, surface: Box<dyn Surface>) -> SurfaceId {
+        self.surfaces.push(Some(surface));
+        SurfaceId::new(self.surfaces.len() as u64 - 1)
+    }
+
+    /// 登记一个 AppBar，返回其编号。
+    pub fn add_appbar(&mut self, appbar: Box<dyn AppBarHost>) -> AppBarId {
+        self.appbars.push(Some(appbar));
+        AppBarId::new(self.appbars.len() as u64 - 1)
+    }
+
+    /// 注销一个表面（编号保留，槽位置空）。
+    pub fn remove_surface(&mut self, id: SurfaceId) {
+        if let Some(slot) = self.surfaces.get_mut(id.0 as usize) {
+            *slot = None;
+        }
+    }
+
+    /// 注销一个 AppBar（编号保留，槽位置空）。
+    pub fn remove_appbar(&mut self, id: AppBarId) {
+        if let Some(slot) = self.appbars.get_mut(id.0 as usize) {
+            *slot = None;
+        }
+    }
+}
+
+impl UiHost for FakeUiHost {
+    fn surface_mut(&mut self, id: SurfaceId) -> Option<&mut (dyn Surface + 'static)> {
+        self.surfaces
+            .get_mut(id.0 as usize)
+            .and_then(|slot| slot.as_deref_mut())
+    }
+
+    fn appbar_mut(&mut self, id: AppBarId) -> Option<&mut (dyn AppBarHost + 'static)> {
+        self.appbars
+            .get_mut(id.0 as usize)
+            .and_then(|slot| slot.as_deref_mut())
+    }
+}
+
+/// 内存实现的 [`UiDispatcher`]：只入队，由调用方手动 [`FakeUiDispatcher::drain`]。
+///
+/// 适合验证"任务入队后能被执行"，**不能**用于同步句柄调用：
+/// 那种场景需要真的有一个线程在跑消息循环，见 `dispatch` 模块的单元测试。
+#[derive(Default)]
+pub struct FakeUiDispatcher {
+    queue: Mutex<VecDeque<UiJob>>,
+    ui_thread: Mutex<Option<ThreadId>>,
+}
+
+impl std::fmt::Debug for FakeUiDispatcher {
+    /// 任务闭包不实现 `Debug`，因此只打印排队任务数与线程标记，不展开队列内容。
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FakeUiDispatcher")
+            .field("pending", &self.pending())
+            .field(
+                "claimed_ui_thread",
+                &self.ui_thread.lock().unwrap_or_else(|p| p.into_inner()),
+            )
+            .finish_non_exhaustive()
+    }
+}
+
+impl FakeUiDispatcher {
+    /// 创建空队列。
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// 把当前线程标记为 UI 线程，用于验证"UI 线程不得调句柄"。
+    pub fn claim_ui_thread(&self) {
+        *self
+            .ui_thread
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(std::thread::current().id());
+    }
+
+    /// 在调用线程上执行全部排队任务，返回执行数量。
+    pub fn drain(&self, host: &mut dyn UiHost) -> usize {
+        let mut done = 0;
+        loop {
+            let job = self
+                .queue
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .pop_front();
+            match job {
+                Some(job) => {
+                    job(host);
+                    done += 1;
+                }
+                None => break,
+            }
+        }
+        done
+    }
+
+    /// 尚在排队的任务数。
+    pub fn pending(&self) -> usize {
+        self.queue
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .len()
+    }
+}
+
+impl UiDispatcher for FakeUiDispatcher {
+    fn post(&self, job: UiJob) -> Result<()> {
+        self.queue
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .push_back(job);
+        Ok(())
+    }
+
+    fn is_ui_thread(&self) -> bool {
+        let claimed = *self
+            .ui_thread
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        claimed == Some(std::thread::current().id())
+    }
+}

@@ -1,0 +1,221 @@
+//! 契约测试：同一套断言同时适用于假实现与真实平台实现。
+//!
+//! 约定：
+//! - 函数接受 `&dyn Trait` / `&mut dyn Trait`，不关心具体类型；
+//! - 只断言**契约层面**的行为（幂等性、错误时机、顺序），不断言实现细节；
+//! - 断言消息写清"违反了哪条约定"，失败时不需要回溯测试代码。
+
+use crate::appbar::AppBarHost;
+use crate::bus::{AppEvent, EventBus, EventPublisher};
+use crate::plugin::PluginStorage;
+use crate::surface::Surface;
+use crate::theme::ThemeSource;
+use crate::types::{Edge, Rect};
+
+/// [`Surface`] 契约。
+///
+/// 覆盖：初始不可见、show/hide 幂等、几何写入可读回、`is_topmost` 稳定。
+pub fn surface_contract(surface: &dyn Surface) {
+    assert!(!surface.is_visible(), "新表面默认必须不可见");
+
+    assert!(surface.show().is_ok(), "show 必须成功");
+    assert!(surface.is_visible(), "show 之后必须可见");
+    assert!(surface.show().is_ok(), "重复 show 必须幂等成功");
+    assert!(surface.is_visible(), "幂等 show 之后仍须可见");
+
+    let bounds = Rect::new(10, 20, 48, 600);
+    assert!(surface.set_bounds(bounds).is_ok(), "set_bounds 必须成功");
+    let actual = surface.bounds();
+    assert_eq!(actual.w, bounds.w, "set_bounds 后宽度必须生效");
+    assert_eq!(actual.h, bounds.h, "set_bounds 后高度必须生效");
+
+    let topmost = surface.is_topmost();
+    assert_eq!(
+        surface.is_topmost(),
+        topmost,
+        "is_topmost 必须稳定，不能两次调用给出不同答案"
+    );
+
+    assert!(surface.hide().is_ok(), "hide 必须成功");
+    assert!(!surface.is_visible(), "hide 之后必须不可见");
+    assert!(surface.hide().is_ok(), "重复 hide 必须幂等成功");
+}
+
+/// [`AppBarHost`] 契约。
+///
+/// 覆盖：初始未注册、未注册时写操作报错、注册/注销幂等、注册后可设置几何。
+pub fn appbar_contract(appbar: &mut dyn AppBarHost) {
+    assert!(!appbar.is_registered(), "新 AppBar 默认必须未注册");
+
+    assert!(
+        appbar.set_bounds(Rect::new(0, 0, 48, 600)).is_err(),
+        "未注册时 set_bounds 必须报错，不能静默忽略"
+    );
+    assert!(
+        appbar.set_auto_hide(true).is_err(),
+        "未注册时 set_auto_hide 必须报错，不能静默忽略"
+    );
+
+    assert!(appbar.register(Edge::Right, 48).is_ok(), "注册必须成功");
+    assert!(appbar.is_registered(), "注册之后必须处于已注册状态");
+    assert!(
+        appbar.register(Edge::Right, 48).is_ok(),
+        "重复注册必须幂等成功"
+    );
+
+    assert!(
+        appbar.set_bounds(Rect::new(0, 0, 48, 600)).is_ok(),
+        "已注册时 set_bounds 必须成功"
+    );
+    assert!(
+        appbar.set_auto_hide(true).is_ok(),
+        "已注册时 set_auto_hide 必须成功"
+    );
+
+    assert!(appbar.unregister().is_ok(), "注销必须成功");
+    assert!(!appbar.is_registered(), "注销之后必须处于未注册状态");
+    assert!(appbar.unregister().is_ok(), "重复注销必须幂等成功");
+    assert!(!appbar.is_registered(), "幂等注销之后仍须未注册");
+}
+
+/// [`ThemeSource`] 契约。
+///
+/// 只覆盖**可观测且不依赖改系统设置**的部分：连续读取稳定、无变化时 `has_changed` 为假。
+/// "变化后返回一次 true" 无法在真实实现上安全验证（需要改系统主题），由假实现单独覆盖。
+pub fn theme_source_contract(source: &dyn ThemeSource) {
+    let first = source.current();
+    let second = source.current();
+    assert_eq!(first.mode, second.mode, "连续读取的主题模式必须稳定");
+    assert_eq!(first.accent, second.accent, "连续读取的强调色必须稳定");
+
+    assert!(!source.has_changed(), "没有变化时 has_changed 必须为假");
+    assert!(!source.has_changed(), "连续探测 has_changed 必须幂等返回假");
+}
+
+/// [`EventBus`] 契约。
+///
+/// 覆盖：空队列立即返回、多订阅者各收一份、单订阅者内按发布顺序到达。
+pub fn event_bus_contract(bus: &EventBus) {
+    let mut first = bus.subscribe();
+    let mut second = bus.subscribe();
+
+    assert!(
+        first.try_recv().is_none(),
+        "空队列的 try_recv 必须立即返回 None（非阻塞）"
+    );
+
+    bus.publish(AppEvent::QuitRequested);
+    bus.publish(AppEvent::Custom("ping".into()));
+
+    assert_eq!(
+        first.try_recv(),
+        Some(AppEvent::QuitRequested),
+        "第一个事件必须原样送达"
+    );
+    assert_eq!(
+        first.try_recv(),
+        Some(AppEvent::Custom("ping".into())),
+        "事件必须按发布顺序送达"
+    );
+    assert!(
+        first.try_recv().is_none(),
+        "队列取空后 try_recv 必须返回 None"
+    );
+    assert_eq!(
+        second.try_recv(),
+        Some(AppEvent::QuitRequested),
+        "每个订阅者都必须收到独立副本"
+    );
+}
+
+/// [`PluginStorage`] 契约。
+///
+/// 覆盖：缺省返回 `None`、写入可读、覆盖生效、删除幂等。
+pub fn plugin_storage_contract(storage: &mut dyn PluginStorage) {
+    assert!(storage.get("missing").is_none(), "未写入的键必须返回 None");
+
+    storage.set("key", "v1");
+    assert_eq!(
+        storage.get("key").as_deref(),
+        Some("v1"),
+        "写入后必须能原样读出"
+    );
+
+    storage.set("key", "v2");
+    assert_eq!(storage.get("key").as_deref(), Some("v2"), "覆盖写必须生效");
+
+    storage.remove("key");
+    assert!(storage.get("key").is_none(), "删除后必须返回 None");
+    storage.remove("key");
+    assert!(
+        storage.get("key").is_none(),
+        "重复删除必须幂等，不得报错或复活旧值"
+    );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testing::{
+        FakeAppBar, FakeEventPublisher, FakePluginStorage, FakeSurface, FakeThemeSource,
+    };
+    use crate::theme::Theme;
+    use crate::types::ThemeMode;
+
+    #[test]
+    fn fake_surface_satisfies_contract() {
+        surface_contract(&FakeSurface::new());
+    }
+
+    #[test]
+    fn fake_appbar_satisfies_contract() {
+        let mut appbar = FakeAppBar::new();
+        appbar_contract(&mut appbar);
+        assert_eq!(appbar.edge(), Some(Edge::Right), "注册边缘必须被记住");
+        assert_eq!(appbar.thickness(), 48, "占位厚度必须被记住");
+    }
+
+    #[test]
+    fn fake_theme_source_satisfies_contract() {
+        let source = FakeThemeSource::new(Theme::new(ThemeMode::Dark, 0x00_78_D4));
+        theme_source_contract(&source);
+    }
+
+    #[test]
+    fn real_event_bus_satisfies_contract() {
+        event_bus_contract(&EventBus::new());
+    }
+
+    #[test]
+    fn fake_plugin_storage_satisfies_contract() {
+        let mut storage = FakePluginStorage::new();
+        plugin_storage_contract(&mut storage);
+    }
+
+    #[test]
+    fn fake_theme_source_reports_change_exactly_once() {
+        let source = FakeThemeSource::new(Theme::new(ThemeMode::Dark, 0x00_78_D4));
+        assert!(!source.has_changed(), "初始状态不应报告变化");
+
+        source.set(Theme::new(ThemeMode::Light, 0x00_78_D4));
+        assert!(source.has_changed(), "主题改变后必须报告一次变化");
+        assert!(!source.has_changed(), "同一次变化不得重复上报");
+    }
+
+    #[test]
+    fn fake_event_publisher_records_events() {
+        let publisher = FakeEventPublisher::new();
+        assert!(publisher.is_empty());
+
+        publisher.publish(AppEvent::ThemeChanged);
+        assert_eq!(publisher.len(), 1);
+
+        let taken = publisher.take();
+        assert_eq!(
+            taken,
+            vec![AppEvent::ThemeChanged],
+            "取出的顺序必须与发布一致"
+        );
+        assert!(publisher.is_empty(), "取空之后记录必须清空");
+    }
+}

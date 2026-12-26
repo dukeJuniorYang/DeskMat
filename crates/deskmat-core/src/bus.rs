@@ -59,14 +59,17 @@ impl EventBus {
     }
 
     /// 创建一个新的订阅队列。
-    pub fn subscribe(&self) -> MpscSubscriber {
+    ///
+    /// 返回的订阅者是 [`EventSubscriber`] 的具体实现，外部按 trait 使用，
+    /// 不需要引用具体类型。
+    pub fn subscribe(&self) -> Box<dyn EventSubscriber> {
         let (tx, rx) = std::sync::mpsc::channel();
         // 锁中毒时恢复内部数据，避免单次 panic 导致总线永久不可用。
         self.senders
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .push(tx);
-        MpscSubscriber { rx }
+        Box::new(MpscSubscriber { rx })
     }
 }
 
@@ -82,7 +85,9 @@ impl EventPublisher for EventBus {
 }
 
 /// 标准库通道实现的事件订阅者。
-pub struct MpscSubscriber {
+///
+/// 仅作为 [`EventBus::subscribe`] 的返回类型存在，不对外公开名称。
+struct MpscSubscriber {
     rx: Receiver<AppEvent>,
 }
 

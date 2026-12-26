@@ -8,5 +8,12 @@ description = "DeskMat 领域层：只定义接口与类型，不依赖任何平
 [dependencies]
 thiserror.workspace = true
 
+[features]
+# 测试替身与契约测试。
+#
+# 默认关闭：生产构建不编译这部分代码，避免把测试代码带进二进制。
+# 平台层与 shell 在自己的 dev-dependencies 里打开，用来复用契约测试。
+testing = []
+
 [lints]
 workspace = true
