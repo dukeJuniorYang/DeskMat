@@ -1,0 +1,98 @@
+# DeskMat Gitee Go 流水线（对应清单 H4.1 / A2.3 / H2.2）。
+#
+# 说明：
+# - 本文件是版本受控的流水线定义，导入 Gitee Go 控制台后生效；Gitee Go 不读取
+#   GitHub Actions 格式，.github/workflows/ci.yml 仅供 GitHub 使用。
+# - Gitee 公共 runner 为 Linux 环境，且本项目平台层/shell 层无 Win32 目标隔离，
+#   只能编译 core 范围的门禁；全量工作区构建与 Win32 集成测试需要 Windows 自托管 agent，
+#   见末尾“Windows 全量构建”阶段（当前未启用）。
+# - 触发：push / PR 到 main、master、deskmat-rust 分支。
+
+version: '1.0'
+name: deskmat-ci
+displayName: DeskMat CI 门禁
+
+triggers:
+  push:
+    branches:
+      include:
+        - '^(main|master|deskmat-rust)$'
+  pr:
+    branches:
+      include:
+        - '^(main|master)$'
+
+stages:
+  - stage:
+      name: core-gate
+      displayName: Core 门禁（Linux 公共 runner）
+      # 快速失败：任一门禁不过即终止，不再继续后续步骤。
+      strategy: fast
+      trigger: auto
+      steps:
+        - step: shell@agent
+          name: setup-rust
+          displayName: 配置国内镜像并安装 Rust 工具链
+          hostGroupID: gitee-go
+          script: |
+            set -euo pipefail
+
+            # 国内 crates.io 镜像（rsproxy sparse）。
+            mkdir -p "$HOME/.cargo"
+            cat > "$HOME/.cargo/config.toml" <<'TOML'
+            [source.crates-io]
+            replace-with = 'rsproxy-sparse'
+
+            [source.rsproxy]
+            registry = "https://rsproxy.cn/crates.io-index"
+
+            [source.rsproxy-sparse]
+            registry = "sparse+https://rsproxy.cn/index/"
+
+            [net]
+            git-fetch-with-cli = true
+            TOML
+
+            # 安装 rustup（若 runner 已自带则跳过）。
+            if ! command -v cargo >/dev/null 2>&1; then
+              curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
+                | sh -s -- -y --default-toolchain stable --profile minimal
+              . "$HOME/.cargo/env"
+            fi
+
+            rustup component add rustfmt clippy
+            rustup toolchain install nightly --profile minimal
+
+            # 门禁所需的 cargo 子命令。
+            cargo install cargo-public-api --locked
+            cargo install cargo-deny --locked
+
+        - step: shell@agent
+          name: core-gate-run
+          displayName: 执行 core 范围门禁
+          hostGroupID: gitee-go
+          script: |
+            set -euo pipefail
+            . "$HOME/.cargo/env"
+            bash scripts/ci-gate.sh
+
+  # 全量工作区构建与 Win32 集成测试依赖 MSVC + Windows SDK，无法在 Linux 公共 runner 上运行。
+  # 需要先在一台 Windows 主机上注册 Gitee Go 自托管 agent，并把 hostGroupID 改为对应的主机组，
+  # 再启用本阶段。命令等价于 GitHub 侧的：
+  #   cargo build --workspace
+  #   cargo test --workspace
+  #
+  # - stage:
+  #     name: windows-full-build
+  #     displayName: Windows 全量构建（自托管 agent）
+  #     strategy: fast
+  #     trigger: auto
+  #     steps:
+  #       - step: shell@agent
+  #         name: windows-build-test
+  #         displayName: 全量构建与集成测试
+  #         hostGroupID: windows-self-hosted
+  #         script: |
+  #           set -euo pipefail
+  #           cargo build --workspace
+  #           cargo test --workspace
