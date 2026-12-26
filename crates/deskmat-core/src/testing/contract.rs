@@ -7,6 +7,7 @@
 
 use crate::appbar::AppBarHost;
 use crate::bus::{AppEvent, EventBus, EventPublisher};
+use crate::config::ConfigStore;
 use crate::plugin::PluginStorage;
 use crate::surface::Surface;
 use crate::theme::ThemeSource;
@@ -153,11 +154,72 @@ pub fn plugin_storage_contract(storage: &mut dyn PluginStorage) {
     );
 }
 
+/// [`ConfigStore`] 契约。
+///
+/// 覆盖：缺省返回 `None`、写入可读、覆盖生效、各订阅者独立收到含键/旧值/新值的变更。
+pub fn config_store_contract(store: &mut dyn ConfigStore) {
+    assert!(store.get("theme").is_none(), "未写入的键必须返回 None");
+
+    assert!(
+        store.set("theme", "dark".to_string()).is_ok(),
+        "写入必须成功"
+    );
+    assert_eq!(
+        store.get("theme").as_deref(),
+        Some("dark"),
+        "写入后必须能原样读出"
+    );
+
+    assert!(
+        store.set("theme", "light".to_string()).is_ok(),
+        "覆盖写必须成功"
+    );
+    assert_eq!(
+        store.get("theme").as_deref(),
+        Some("light"),
+        "覆盖写必须生效"
+    );
+
+    let mut first = store.subscribe();
+    let mut second = store.subscribe();
+    assert!(
+        first.try_recv().is_none(),
+        "空队列的 try_recv 必须立即返回 None（非阻塞）"
+    );
+
+    assert!(
+        store.set("accent", "0078D4".to_string()).is_ok(),
+        "第二次写入必须成功"
+    );
+
+    let first_change = first.try_recv();
+    assert!(
+        matches!(&first_change, Some(c) if c.key == "accent" && c.new_value.as_deref() == Some("0078D4")),
+        "第一个订阅者必须收到 accent 变更"
+    );
+    let second_change = second.try_recv();
+    assert!(
+        matches!(&second_change, Some(c) if c.key == "accent"),
+        "每个订阅者都必须收到独立副本"
+    );
+
+    assert!(
+        store.set("accent", "FFFFFF".to_string()).is_ok(),
+        "再次覆盖必须成功"
+    );
+    let update = first.try_recv();
+    assert!(
+        matches!(&update, Some(c) if c.old_value.as_deref() == Some("0078D4") && c.new_value.as_deref() == Some("FFFFFF")),
+        "变更记录必须携带旧值与新值"
+    );
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::testing::{
-        FakeAppBar, FakeEventPublisher, FakePluginStorage, FakeSurface, FakeThemeSource,
+        FakeAppBar, FakeConfigStore, FakeEventPublisher, FakePluginStorage, FakeSurface,
+        FakeThemeSource,
     };
     use crate::theme::Theme;
     use crate::types::ThemeMode;
@@ -190,6 +252,12 @@ mod tests {
     fn fake_plugin_storage_satisfies_contract() {
         let mut storage = FakePluginStorage::new();
         plugin_storage_contract(&mut storage);
+    }
+
+    #[test]
+    fn fake_config_store_satisfies_contract() {
+        let mut store = FakeConfigStore::new();
+        config_store_contract(&mut store);
     }
 
     #[test]

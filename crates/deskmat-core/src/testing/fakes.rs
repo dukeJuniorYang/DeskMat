@@ -5,6 +5,7 @@
 
 use crate::appbar::AppBarHost;
 use crate::bus::{AppEvent, EventPublisher, EventSubscriber};
+use crate::config::{ConfigChange, ConfigChangeSubscriber, ConfigStore};
 use crate::dispatch::{AppBarId, SurfaceId, UiDispatcher, UiHost, UiJob};
 use crate::error::{Error, Result};
 use crate::plugin::{Manifest, Plugin, PluginContext, PluginStorage};
@@ -16,6 +17,7 @@ use crate::theme::{Theme, ThemeSource};
 use crate::types::{Edge, Rect};
 use std::any::Any;
 use std::collections::{BTreeMap, VecDeque};
+use std::sync::mpsc::{Receiver, Sender};
 use std::sync::{Mutex, MutexGuard};
 use std::thread::ThreadId;
 
@@ -337,6 +339,76 @@ impl PluginStorage for FakePluginStorage {
 
     fn remove(&mut self, key: &str) {
         self.entries.remove(key);
+    }
+}
+
+/// 内存实现的 [`ConfigStore`]。
+#[derive(Debug, Default)]
+pub struct FakeConfigStore {
+    entries: BTreeMap<String, String>,
+    subscribers: Mutex<Vec<Sender<ConfigChange>>>,
+}
+
+impl FakeConfigStore {
+    /// 创建空存储。
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// 当前条目数量。
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    /// 是否没有任何条目。
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    /// 全部键，按字典序。
+    pub fn keys(&self) -> Vec<String> {
+        self.entries.keys().cloned().collect()
+    }
+}
+
+impl ConfigStore for FakeConfigStore {
+    fn get(&self, key: &str) -> Option<String> {
+        self.entries.get(key).cloned()
+    }
+
+    fn set(&mut self, key: &str, value: String) -> Result<()> {
+        let old_value = self.entries.get(key).cloned();
+        self.entries.insert(key.to_owned(), value.clone());
+
+        let change = ConfigChange::new(key, old_value, Some(value));
+        let mut subscribers = self
+            .subscribers
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        // 订阅者已全部释放时，移除失效 sender，避免队列无限增长。
+        subscribers.retain(|tx| tx.send(change.clone()).is_ok());
+        Ok(())
+    }
+
+    fn subscribe(&self) -> Box<dyn ConfigChangeSubscriber> {
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.subscribers
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .push(tx);
+        Box::new(FakeConfigSubscriber { rx })
+    }
+}
+
+/// 内存配置存储的变更订阅者。
+#[derive(Debug)]
+pub struct FakeConfigSubscriber {
+    rx: Receiver<ConfigChange>,
+}
+
+impl ConfigChangeSubscriber for FakeConfigSubscriber {
+    fn try_recv(&mut self) -> Option<ConfigChange> {
+        self.rx.try_recv().ok()
     }
 }
 

@@ -23,11 +23,11 @@ mod contract;
 mod fakes;
 
 pub use contract::{
-    appbar_contract, event_bus_contract, plugin_storage_contract, surface_contract,
-    theme_source_contract,
+    appbar_contract, config_store_contract, event_bus_contract, plugin_storage_contract,
+    surface_contract, theme_source_contract,
 };
 pub use fakes::{
-    FakeAppBar, FakeEventPublisher, FakeEventSubscriber, FakeIntentForwarder, FakePlugin,
-    FakePluginContext, FakePluginStorage, FakeSingleInstanceGuard, FakeSurface, FakeThemeSource,
-    FakeUiDispatcher, FakeUiHost,
+    FakeAppBar, FakeConfigStore, FakeConfigSubscriber, FakeEventPublisher, FakeEventSubscriber,
+    FakeIntentForwarder, FakePlugin, FakePluginContext, FakePluginStorage, FakeSingleInstanceGuard,
+    FakeSurface, FakeThemeSource, FakeUiDispatcher, FakeUiHost,
 };

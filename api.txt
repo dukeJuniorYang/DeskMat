@@ -13,6 +13,8 @@
 #[non_exhaustive] pub enum deskmat_core::log::FieldValue
 #[non_exhaustive] pub enum deskmat_core::log::Level
 #[non_exhaustive] pub enum deskmat_core::plugin::PreviewKind
+#[non_exhaustive] pub struct deskmat_core::config::ConfigChange
+#[non_exhaustive] pub struct deskmat_core::ConfigChange
 #[non_exhaustive] pub struct deskmat_core::dispatch::AppBarId(pub u64)
 #[non_exhaustive] pub struct deskmat_core::dispatch::SurfaceId(pub u64)
 #[non_exhaustive] pub struct deskmat_core::plugin::Manifest
@@ -37,6 +39,8 @@ impl core::str::traits::FromStr for deskmat_core::log::Level
 impl deskmat_core::bus::EventBus
 impl deskmat_core::bus::EventPublisher for deskmat_core::bus::EventBus
 impl deskmat_core::bus::EventPublisher for deskmat_core::bus::EventBus
+impl deskmat_core::config::ConfigChange
+impl deskmat_core::config::ConfigChange
 impl deskmat_core::crash::CrashRecord
 impl deskmat_core::crash::CrashRecord
 impl deskmat_core::crash::CrashTracker
@@ -102,6 +106,12 @@ pub deskmat_core::bus::AppEvent::PluginActivated(alloc::string::String)
 pub deskmat_core::bus::AppEvent::PluginPreviewRequested(alloc::string::String)
 pub deskmat_core::bus::AppEvent::QuitRequested
 pub deskmat_core::bus::AppEvent::ThemeChanged
+pub deskmat_core::config::ConfigChange::key: alloc::string::String
+pub deskmat_core::config::ConfigChange::new_value: core::option::Option<alloc::string::String>
+pub deskmat_core::config::ConfigChange::old_value: core::option::Option<alloc::string::String>
+pub deskmat_core::ConfigChange::key: alloc::string::String
+pub deskmat_core::ConfigChange::new_value: core::option::Option<alloc::string::String>
+pub deskmat_core::ConfigChange::old_value: core::option::Option<alloc::string::String>
 pub deskmat_core::ConfigEntry::key: alloc::string::String
 pub deskmat_core::ConfigEntry::sensitive: bool
 pub deskmat_core::ConfigEntry::value: alloc::string::String
@@ -308,6 +318,16 @@ pub fn deskmat_core::bus::EventBus::publish(&self, deskmat_core::bus::AppEvent)
 pub fn deskmat_core::bus::EventBus::subscribe(&self) -> alloc::boxed::Box<dyn deskmat_core::bus::EventSubscriber>
 pub fn deskmat_core::bus::EventPublisher::publish(&self, deskmat_core::bus::AppEvent)
 pub fn deskmat_core::bus::EventSubscriber::try_recv(&mut self) -> core::option::Option<deskmat_core::bus::AppEvent>
+pub fn deskmat_core::config::ConfigChange::new(impl core::convert::Into<alloc::string::String>, core::option::Option<alloc::string::String>, core::option::Option<alloc::string::String>) -> Self
+pub fn deskmat_core::config::ConfigChange::new(impl core::convert::Into<alloc::string::String>, core::option::Option<alloc::string::String>, core::option::Option<alloc::string::String>) -> Self
+pub fn deskmat_core::config::ConfigChangeSubscriber::try_recv(&mut self) -> core::option::Option<deskmat_core::config::ConfigChange>
+pub fn deskmat_core::config::ConfigStore::get(&self, &str) -> core::option::Option<alloc::string::String>
+pub fn deskmat_core::config::ConfigStore::set(&mut self, &str, alloc::string::String) -> deskmat_core::error::Result<()>
+pub fn deskmat_core::config::ConfigStore::subscribe(&self) -> alloc::boxed::Box<dyn deskmat_core::config::ConfigChangeSubscriber>
+pub fn deskmat_core::ConfigChangeSubscriber::try_recv(&mut self) -> core::option::Option<deskmat_core::config::ConfigChange>
+pub fn deskmat_core::ConfigStore::get(&self, &str) -> core::option::Option<alloc::string::String>
+pub fn deskmat_core::ConfigStore::set(&mut self, &str, alloc::string::String) -> deskmat_core::error::Result<()>
+pub fn deskmat_core::ConfigStore::subscribe(&self) -> alloc::boxed::Box<dyn deskmat_core::config::ConfigChangeSubscriber>
 pub fn deskmat_core::crash::CrashRecord::new(std::time::SystemTime, core::option::Option<deskmat_core::lifecycle::AppState>, alloc::string::String) -> Self
 pub fn deskmat_core::crash::CrashRecord::new(std::time::SystemTime, core::option::Option<deskmat_core::lifecycle::AppState>, alloc::string::String) -> Self
 pub fn deskmat_core::crash::CrashTracker::consecutive(&self) -> u32
@@ -481,6 +501,7 @@ pub fn deskmat_core::UiHost::surface_mut(&mut self, deskmat_core::dispatch::Surf
 pub mod deskmat_core
 pub mod deskmat_core::appbar
 pub mod deskmat_core::bus
+pub mod deskmat_core::config
 pub mod deskmat_core::crash
 pub mod deskmat_core::diagnostic
 pub mod deskmat_core::dispatch
@@ -544,6 +565,10 @@ pub struct deskmat_core::SystemInfo
 pub trait deskmat_core::appbar::AppBarHost
 pub trait deskmat_core::bus::EventPublisher: core::marker::Send + core::marker::Sync
 pub trait deskmat_core::bus::EventSubscriber: core::marker::Send
+pub trait deskmat_core::config::ConfigChangeSubscriber: core::marker::Send
+pub trait deskmat_core::config::ConfigStore: core::marker::Send
+pub trait deskmat_core::ConfigChangeSubscriber: core::marker::Send
+pub trait deskmat_core::ConfigStore: core::marker::Send
 pub trait deskmat_core::dispatch::UiDispatcher: core::marker::Send + core::marker::Sync
 pub trait deskmat_core::dispatch::UiHost
 pub trait deskmat_core::IntentForwarder
