@@ -12,18 +12,20 @@
 | MSVC Build Tools | 17.14.38010.16 | `C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools` |
 | MSVC 编译器 | 14.44.35207 | `...\VC\Tools\MSVC\14.44.35207` |
 | Windows SDK | 10.0.26100.0 | `C:\Program Files (x86)\Windows Kits\10` |
-| Rust (stable) | rustc 1.101.0 / cargo 1.101.0 | `%USERPROFILE%\.rustup` |
+| Rust stable | rustc 1.101.0 / cargo 1.101.0 | `%USERPROFILE%\.rustup` |
+| Rust nightly | nightly-x86_64-pc-windows-msvc | 仅用于公开 API 基线比对（`cargo-public-api`） |
 | rustup | 1.29.4 | `%USERPROFILE%\.cargo\bin` |
 | Git | 2.56.1.windows.2 | `C:\Program Files\Git` |
-| WebView2 Runtime | 159.0.4402.78 | 系统预装 |
+| WebView2 Runtime | 159.0.4402.78 | 系统预装；当前 UI 层尚未消费，属未来依赖 |
 
 ### 辅助工具（cargo install）
 
 | 工具 | 版本 | 用途 |
 |---|---|---|
-| `just` | 1.60.0 | 任务入口，替代 Makefile |
-| `cargo-nextest` | 0.9.154 | 测试运行器，比 `cargo test` 快 |
 | `cargo-deny` | 0.22.3 | 许可证 / 安全漏洞门禁 |
+| `cargo-public-api` | 0.53.0 | 公开 API 基线比对（配合 nightly） |
+| `just` | 1.60.0 | 可选，任务入口；当前仓库无 justfile，链路未使用 |
+| `cargo-nextest` | 0.9.154 | 可选，测试运行器；当前链路使用 `cargo test` |
 
 > 未安装：`cargo-insta`（快照测试）、`sccache`（编译缓存）。需要时执行
 > `cargo install cargo-insta` / `cargo install sccache`。
@@ -60,6 +62,12 @@ git-fetch-with-cli = true
 ```
 
 > 换回官方源：删除 `%USERPROFILE%\.cargo\config.toml`，并清空两个环境变量。
+
+### 2.3 漏洞公告库的网络依赖
+
+`cargo deny check advisories` 需要拉取 RustSec 公告数据库（GitHub）。本网络环境下
+若 GitHub 不可达，该步骤会拉取失败；这属于环境网络问题，不是代码告警。
+`bans` / `licenses` / `sources` 检查不依赖远程公告库，可离线通过。
 
 ---
 
@@ -142,3 +150,4 @@ Get-ChildItem $bin -Filter *.exe | Where-Object { $_.Name -ne 'rustup.exe' } |
 - 换行符：**LF**（`.gitattributes` 强制）
 - 编辑器建议：VS Code + `rust-analyzer` + `Even Better TOML` + `Error Lens`
 - 提交信息：`feat:` / `fix:` / `chore:` / `docs:` 前缀
+- 仓库当前**未钉定 MSRV**（根 `Cargo.toml` 无 `rust-version`）；如需声明最低支持版本，需同步 CI 与 README。
