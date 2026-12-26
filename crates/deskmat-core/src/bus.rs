@@ -39,7 +39,13 @@ pub trait EventPublisher: Send + Sync {
 
 /// 基于标准库通道的事件总线。
 ///
-/// 单生产者、多消费者：每次 [`EventBus::subscribe`] 都会得到一个独立队列。
+/// 单生产者语义、多消费者：每次 [`EventBus::subscribe`] 都会得到一个独立队列。
+///
+/// ## 顺序保证（F5.1）
+///
+/// - **同一订阅者**：事件按 `publish` 调用顺序 FIFO 到达，不重排、不丢序；
+/// - **跨订阅者**：各队列独立，互不阻塞、互不丢事件；**不保证**两个订阅者之间的相对先后；
+/// - **多线程发布**：`Mutex` 串行化发送动作，但不保证跨线程事件的全局到达顺序。
 pub struct EventBus {
     senders: std::sync::Mutex<Vec<Sender<AppEvent>>>,
 }

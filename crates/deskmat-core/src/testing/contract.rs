@@ -249,6 +249,39 @@ mod tests {
     }
 
     #[test]
+    fn event_bus_preserves_fifo_and_independent_subscribers() {
+        let bus = EventBus::new();
+        let mut first = bus.subscribe();
+        let mut second = bus.subscribe();
+
+        let events = [
+            AppEvent::ThemeChanged,
+            AppEvent::DisplayChanged,
+            AppEvent::QuitRequested,
+            AppEvent::Custom("x".into()),
+        ];
+        for event in &events {
+            bus.publish(event.clone());
+        }
+
+        for expected in &events {
+            assert_eq!(
+                first.try_recv(),
+                Some(expected.clone()),
+                "同一订阅者必须按发布顺序 FIFO 到达"
+            );
+            assert_eq!(
+                second.try_recv(),
+                Some(expected.clone()),
+                "每个订阅者都必须收到独立副本"
+            );
+        }
+
+        assert!(first.try_recv().is_none(), "队列取空后不得重复推送");
+        assert!(second.try_recv().is_none(), "队列取空后不得重复推送");
+    }
+
+    #[test]
     fn fake_plugin_storage_satisfies_contract() {
         let mut storage = FakePluginStorage::new();
         plugin_storage_contract(&mut storage);
