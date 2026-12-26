@@ -85,9 +85,9 @@ E1 日志 ──> E3 结构化字段 ──> E4 性能埋点
 ### A4 依赖注入（P6）
 
 - [~] **A4.1** 组装集中在一处
-  - 验收：全项目只有 `shell/src/app.rs` 出现具体类型的构造，其他文件只依赖 trait（core 端口齐备；剩余耦合：`App` 的 `dispatcher` / `theme_source` 字段仍持有具体类型，`pump_messages` 取具体投递器；`main.rs` / `log.rs` / `crash.rs` 直调一次性平台函数 `message_box` / `local_date` / `write_minidump`。字段 trait 化与一次性函数端口化留 shell 接线）
-- [~] **A4.2** 可替换实现
-  - 验收：测试中能用假实现替换任一模块，无需改动业务代码（`testing/fakes.rs` 已为全部端口提供 `Fake*` 替身：Surface / AppBarHost / ThemeSource / EventPublisher / EventSubscriber / ConfigStore / ConfigChangeSubscriber / PluginContext / PluginStorage / Plugin / UiHost / UiDispatcher / SingleInstanceGuard / IntentForwarder / Scheduler / ConfigMigration；待 shell 字段 trait 化后，业务代码即可整体替换替身）
+  - 验收：全项目只有 `shell/src/app.rs` 出现具体类型的构造，其他文件只依赖 trait（core 端口齐备；`App` 的 `dispatcher` 已为 `Arc<dyn UiDispatcher>`、`theme_source` 已为 `Box<dyn ThemeSource>`，具体类型仅在 `app.rs` 构造点出现；剩余：`main.rs` / `log.rs` / `crash.rs` 直调一次性平台函数 `message_box` / `local_date` / `write_minidump`，是否端口化视后续需要）
+- [x] **A4.2** 可替换实现
+  - 验收：测试中能用假实现替换任一模块，无需改动业务代码（`testing/fakes.rs` 已为全部端口提供 `Fake*` 替身；dispatcher / theme_source 已 trait 化，业务字段可整体替换为替身；一次性平台 helper 不承担可替换模块职责）
 
 ### A5 特性开关（P6）
 
@@ -511,7 +511,7 @@ E1 日志 ──> E3 结构化字段 ──> E4 性能埋点
 |---|---|---|---|---|---|
 | A1.2 / A1.3 | 双 rustc 版本互通、插件故障隔离尚未验证 | ADR-0001 已采纳（分层/WIT/JSON-RPC/仅 Rust/Win11）；L1 最小运行时 crate 已落地（ADR-0004），但 WIT 绑定、host function、fuel/epoch 隔离未接 | 在 L1 运行时补齐中断/配额与 host function 后，做双版本互通与故障注入验证 | 待定 | 2026-12-27 |
 | E3.1 / E4.3 / C1~C7 | 插件相关日志与插件激活耗时、插件系统全部阻塞 | 插件注册表与 host function 未落地；L1 引擎骨架已就位（ABI 决策已定型） | 随插件注册表、host function 接线后回填 plugin_id 与激活耗时 | 待定 | 2026-12-27 |
-| A4.1 / A4.2 | 组装集中与可替换实现未完全收口 | core 端口与 Fake 替身齐备；shell 的 `dispatcher`/`theme_source` 字段仍持有具体类型，少量一次性平台函数未走端口 | 随 shell 接线把字段 trait 化、一次性 helper 视需要端口化；业务代码即可整体替换替身 | 待定 | 2026-12-27 |
+| A4.1 | 组装集中未完全收口 | dispatcher/theme_source 已 trait 化；`main.rs`/`log.rs`/`crash.rs` 仍直调一次性平台函数（message_box/local_date/write_minidump） | 一次性 helper 是否端口化视后续需要；非可替换模块，不阻塞业务替身替换 | 待定 | 2026-12-27 |
 | E4.2 | 悬停延迟无法测量 | flyout 悬浮 UI 尚未实现 | 随 UI 层落地接入 | 待定 | 2026-12-26 |
 | E5.1 | 快照缺插件/配置汇总，触发动作未接线 | 插件注册表、配置存储子系统未落地，UI 层未接线 | 对应子系统落地后回填；导出函数已就位 | 待定 | 2026-12-26 |
 | B4.1~B4.3 | 单实例互斥量、意图转发通道未接入 | core 模型已就绪，平台层 IO/持久化未接线 | 随 shell/平台 IO 接入 | 待定 | 2026-12-26 |
