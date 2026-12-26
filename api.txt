@@ -41,6 +41,10 @@ impl deskmat_core::bus::EventPublisher for deskmat_core::bus::EventBus
 impl deskmat_core::bus::EventPublisher for deskmat_core::bus::EventBus
 impl deskmat_core::config::ConfigChange
 impl deskmat_core::config::ConfigChange
+impl deskmat_core::config::ConfigSchema
+impl deskmat_core::config::ConfigSchema
+impl deskmat_core::config::ConfigSchemaEntry
+impl deskmat_core::config::ConfigSchemaEntry
 impl deskmat_core::crash::CrashRecord
 impl deskmat_core::crash::CrashRecord
 impl deskmat_core::crash::CrashTracker
@@ -83,6 +87,12 @@ impl deskmat_core::startup::StepResult
 impl deskmat_core::theme::Theme
 impl deskmat_core::types::Rect
 impl deskmat_core::types::Rect
+impl<S: deskmat_core::config::ConfigStore> deskmat_core::config::ConfigStore for deskmat_core::config::ValidatingConfigStore<S>
+impl<S: deskmat_core::config::ConfigStore> deskmat_core::config::ConfigStore for deskmat_core::config::ValidatingConfigStore<S>
+impl<S: deskmat_core::config::ConfigStore> deskmat_core::config::ConfigStore for deskmat_core::config::ValidatingConfigStore<S>
+impl<S: deskmat_core::config::ConfigStore> deskmat_core::config::ConfigStore for deskmat_core::config::ValidatingConfigStore<S>
+impl<S: deskmat_core::config::ConfigStore> deskmat_core::config::ValidatingConfigStore<S>
+impl<S: deskmat_core::config::ConfigStore> deskmat_core::config::ValidatingConfigStore<S>
 pub const deskmat_core::crash::SAFE_MODE_THRESHOLD: u32
 pub const deskmat_core::diagnostic::REDACTED: &str
 pub const deskmat_core::dispatch::UI_CALL_TIMEOUT: core::time::Duration
@@ -109,12 +119,37 @@ pub deskmat_core::bus::AppEvent::ThemeChanged
 pub deskmat_core::config::ConfigChange::key: alloc::string::String
 pub deskmat_core::config::ConfigChange::new_value: core::option::Option<alloc::string::String>
 pub deskmat_core::config::ConfigChange::old_value: core::option::Option<alloc::string::String>
+pub deskmat_core::config::ConfigSchemaEntry::default_value: core::option::Option<alloc::string::String>
+pub deskmat_core::config::ConfigSchemaEntry::description: alloc::string::String
+pub deskmat_core::config::ConfigSchemaEntry::key: alloc::string::String
+pub deskmat_core::config::ConfigSchemaEntry::range: deskmat_core::config::ValueRange
+pub deskmat_core::config::ConfigSchemaEntry::value_type: deskmat_core::config::ConfigType
+pub deskmat_core::config::ConfigType::Bool
+pub deskmat_core::config::ConfigType::Enum
+pub deskmat_core::config::ConfigType::Float
+pub deskmat_core::config::ConfigType::Integer
+pub deskmat_core::config::ConfigType::String
+pub deskmat_core::config::ValueRange::Free
+pub deskmat_core::config::ValueRange::MinMax
+pub deskmat_core::config::ValueRange::MinMax::max: f64
+pub deskmat_core::config::ValueRange::MinMax::min: f64
+pub deskmat_core::config::ValueRange::Variants(alloc::vec::Vec<alloc::string::String>)
 pub deskmat_core::ConfigChange::key: alloc::string::String
 pub deskmat_core::ConfigChange::new_value: core::option::Option<alloc::string::String>
 pub deskmat_core::ConfigChange::old_value: core::option::Option<alloc::string::String>
 pub deskmat_core::ConfigEntry::key: alloc::string::String
 pub deskmat_core::ConfigEntry::sensitive: bool
 pub deskmat_core::ConfigEntry::value: alloc::string::String
+pub deskmat_core::ConfigSchemaEntry::default_value: core::option::Option<alloc::string::String>
+pub deskmat_core::ConfigSchemaEntry::description: alloc::string::String
+pub deskmat_core::ConfigSchemaEntry::key: alloc::string::String
+pub deskmat_core::ConfigSchemaEntry::range: deskmat_core::config::ValueRange
+pub deskmat_core::ConfigSchemaEntry::value_type: deskmat_core::config::ConfigType
+pub deskmat_core::ConfigType::Bool
+pub deskmat_core::ConfigType::Enum
+pub deskmat_core::ConfigType::Float
+pub deskmat_core::ConfigType::Integer
+pub deskmat_core::ConfigType::String
 pub deskmat_core::crash::CrashRecord::detail: alloc::string::String
 pub deskmat_core::crash::CrashRecord::state: core::option::Option<deskmat_core::lifecycle::AppState>
 pub deskmat_core::crash::CrashRecord::timestamp: std::time::SystemTime
@@ -292,6 +327,14 @@ pub deskmat_core::types::Rect::x: i32
 pub deskmat_core::types::Rect::y: i32
 pub deskmat_core::types::ThemeMode::Dark
 pub deskmat_core::types::ThemeMode::Light
+pub deskmat_core::ValueRange::Free
+pub deskmat_core::ValueRange::MinMax
+pub deskmat_core::ValueRange::MinMax::max: f64
+pub deskmat_core::ValueRange::MinMax::min: f64
+pub deskmat_core::ValueRange::Variants(alloc::vec::Vec<alloc::string::String>)
+pub enum deskmat_core::config::ConfigType
+pub enum deskmat_core::config::ValueRange
+pub enum deskmat_core::ConfigType
 pub enum deskmat_core::Edge
 pub enum deskmat_core::ForwardResult
 pub enum deskmat_core::HandshakeOutcome
@@ -306,6 +349,7 @@ pub enum deskmat_core::StepStatus
 pub enum deskmat_core::ThemeMode
 pub enum deskmat_core::types::Edge
 pub enum deskmat_core::types::ThemeMode
+pub enum deskmat_core::ValueRange
 pub fn deskmat_core::appbar::AppBarHost::is_registered(&self) -> bool
 pub fn deskmat_core::appbar::AppBarHost::register(&mut self, deskmat_core::types::Edge, i32) -> deskmat_core::error::Result<()>
 pub fn deskmat_core::appbar::AppBarHost::set_auto_hide(&mut self, bool) -> deskmat_core::error::Result<()>
@@ -321,9 +365,41 @@ pub fn deskmat_core::bus::EventSubscriber::try_recv(&mut self) -> core::option::
 pub fn deskmat_core::config::ConfigChange::new(impl core::convert::Into<alloc::string::String>, core::option::Option<alloc::string::String>, core::option::Option<alloc::string::String>) -> Self
 pub fn deskmat_core::config::ConfigChange::new(impl core::convert::Into<alloc::string::String>, core::option::Option<alloc::string::String>, core::option::Option<alloc::string::String>) -> Self
 pub fn deskmat_core::config::ConfigChangeSubscriber::try_recv(&mut self) -> core::option::Option<deskmat_core::config::ConfigChange>
+pub fn deskmat_core::config::ConfigSchema::entries(&self) -> alloc::vec::Vec<&deskmat_core::config::ConfigSchemaEntry>
+pub fn deskmat_core::config::ConfigSchema::entries(&self) -> alloc::vec::Vec<&deskmat_core::config::ConfigSchemaEntry>
+pub fn deskmat_core::config::ConfigSchema::entry(&self, &str) -> core::option::Option<&deskmat_core::config::ConfigSchemaEntry>
+pub fn deskmat_core::config::ConfigSchema::entry(&self, &str) -> core::option::Option<&deskmat_core::config::ConfigSchemaEntry>
+pub fn deskmat_core::config::ConfigSchema::new() -> Self
+pub fn deskmat_core::config::ConfigSchema::new() -> Self
+pub fn deskmat_core::config::ConfigSchema::register(&mut self, deskmat_core::config::ConfigSchemaEntry) -> deskmat_core::error::Result<()>
+pub fn deskmat_core::config::ConfigSchema::register(&mut self, deskmat_core::config::ConfigSchemaEntry) -> deskmat_core::error::Result<()>
+pub fn deskmat_core::config::ConfigSchema::validate(&self, &str, &str) -> deskmat_core::error::Result<()>
+pub fn deskmat_core::config::ConfigSchema::validate(&self, &str, &str) -> deskmat_core::error::Result<()>
+pub fn deskmat_core::config::ConfigSchemaEntry::new(impl core::convert::Into<alloc::string::String>, deskmat_core::config::ConfigType, core::option::Option<alloc::string::String>, deskmat_core::config::ValueRange, impl core::convert::Into<alloc::string::String>) -> Self
+pub fn deskmat_core::config::ConfigSchemaEntry::new(impl core::convert::Into<alloc::string::String>, deskmat_core::config::ConfigType, core::option::Option<alloc::string::String>, deskmat_core::config::ValueRange, impl core::convert::Into<alloc::string::String>) -> Self
+pub fn deskmat_core::config::ConfigSchemaEntry::validate(&self, &str) -> deskmat_core::error::Result<()>
+pub fn deskmat_core::config::ConfigSchemaEntry::validate(&self, &str) -> deskmat_core::error::Result<()>
 pub fn deskmat_core::config::ConfigStore::get(&self, &str) -> core::option::Option<alloc::string::String>
 pub fn deskmat_core::config::ConfigStore::set(&mut self, &str, alloc::string::String) -> deskmat_core::error::Result<()>
 pub fn deskmat_core::config::ConfigStore::subscribe(&self) -> alloc::boxed::Box<dyn deskmat_core::config::ConfigChangeSubscriber>
+pub fn deskmat_core::config::ValidatingConfigStore<S>::get(&self, &str) -> core::option::Option<alloc::string::String>
+pub fn deskmat_core::config::ValidatingConfigStore<S>::get(&self, &str) -> core::option::Option<alloc::string::String>
+pub fn deskmat_core::config::ValidatingConfigStore<S>::get(&self, &str) -> core::option::Option<alloc::string::String>
+pub fn deskmat_core::config::ValidatingConfigStore<S>::get(&self, &str) -> core::option::Option<alloc::string::String>
+pub fn deskmat_core::config::ValidatingConfigStore<S>::inner(&self) -> &S
+pub fn deskmat_core::config::ValidatingConfigStore<S>::inner(&self) -> &S
+pub fn deskmat_core::config::ValidatingConfigStore<S>::into_inner(self) -> S
+pub fn deskmat_core::config::ValidatingConfigStore<S>::into_inner(self) -> S
+pub fn deskmat_core::config::ValidatingConfigStore<S>::new(deskmat_core::config::ConfigSchema, S) -> Self
+pub fn deskmat_core::config::ValidatingConfigStore<S>::new(deskmat_core::config::ConfigSchema, S) -> Self
+pub fn deskmat_core::config::ValidatingConfigStore<S>::set(&mut self, &str, alloc::string::String) -> deskmat_core::error::Result<()>
+pub fn deskmat_core::config::ValidatingConfigStore<S>::set(&mut self, &str, alloc::string::String) -> deskmat_core::error::Result<()>
+pub fn deskmat_core::config::ValidatingConfigStore<S>::set(&mut self, &str, alloc::string::String) -> deskmat_core::error::Result<()>
+pub fn deskmat_core::config::ValidatingConfigStore<S>::set(&mut self, &str, alloc::string::String) -> deskmat_core::error::Result<()>
+pub fn deskmat_core::config::ValidatingConfigStore<S>::subscribe(&self) -> alloc::boxed::Box<dyn deskmat_core::config::ConfigChangeSubscriber>
+pub fn deskmat_core::config::ValidatingConfigStore<S>::subscribe(&self) -> alloc::boxed::Box<dyn deskmat_core::config::ConfigChangeSubscriber>
+pub fn deskmat_core::config::ValidatingConfigStore<S>::subscribe(&self) -> alloc::boxed::Box<dyn deskmat_core::config::ConfigChangeSubscriber>
+pub fn deskmat_core::config::ValidatingConfigStore<S>::subscribe(&self) -> alloc::boxed::Box<dyn deskmat_core::config::ConfigChangeSubscriber>
 pub fn deskmat_core::ConfigChangeSubscriber::try_recv(&mut self) -> core::option::Option<deskmat_core::config::ConfigChange>
 pub fn deskmat_core::ConfigStore::get(&self, &str) -> core::option::Option<alloc::string::String>
 pub fn deskmat_core::ConfigStore::set(&mut self, &str, alloc::string::String) -> deskmat_core::error::Result<()>
@@ -518,7 +594,12 @@ pub mod deskmat_core::types
 pub struct deskmat_core::AppBarHandle
 pub struct deskmat_core::AppIntent
 pub struct deskmat_core::bus::EventBus
+pub struct deskmat_core::config::ConfigSchema
+pub struct deskmat_core::config::ConfigSchemaEntry
+pub struct deskmat_core::config::ValidatingConfigStore<S>
 pub struct deskmat_core::ConfigEntry
+pub struct deskmat_core::ConfigSchema
+pub struct deskmat_core::ConfigSchemaEntry
 pub struct deskmat_core::crash::CrashRecord
 pub struct deskmat_core::crash::CrashTracker
 pub struct deskmat_core::CrashRecord
@@ -562,6 +643,7 @@ pub struct deskmat_core::StepRecord
 pub struct deskmat_core::StepResult
 pub struct deskmat_core::SurfaceHandle
 pub struct deskmat_core::SystemInfo
+pub struct deskmat_core::ValidatingConfigStore<S>
 pub trait deskmat_core::appbar::AppBarHost
 pub trait deskmat_core::bus::EventPublisher: core::marker::Send + core::marker::Sync
 pub trait deskmat_core::bus::EventSubscriber: core::marker::Send

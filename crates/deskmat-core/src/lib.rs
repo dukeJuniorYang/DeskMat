@@ -57,7 +57,10 @@ pub mod types;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
 
-pub use config::{ConfigChange, ConfigChangeSubscriber, ConfigStore};
+pub use config::{
+    ConfigChange, ConfigChangeSubscriber, ConfigSchema, ConfigSchemaEntry, ConfigStore, ConfigType,
+    ValidatingConfigStore, ValueRange,
+};
 pub use crash::{startup_mode, CrashRecord, CrashTracker, SAFE_MODE_THRESHOLD};
 pub use diagnostic::{
     is_sensitive_key, ConfigEntry, DiagnosticSnapshot, LoadedPlugin, LogExcerpt, SystemInfo,
