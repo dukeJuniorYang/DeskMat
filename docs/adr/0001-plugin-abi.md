@@ -2,9 +2,9 @@
 
 | 项目 | 内容 |
 |---|---|
-| **状态** | 提议中（待决策） |
+| **状态** | 已采纳（2026-12-27） |
 | **日期** | 2026-12-26 |
-| **决策人** | 待定 |
+| **决策人** | DeskMat 项目 owner |
 | **相关检查项** | A1.1 ~ A1.5、C1 ~ C7、F3 |
 | **影响范围** | `deskmat-core/src/plugin.rs`、整个插件运行时、插件 SDK |
 
@@ -161,49 +161,24 @@ pub trait Plugin: Send {
 
 ---
 
-## 6. 需要你决策的 5 个问题
+## 6. 决策记录（2026-12-27 拍板）
 
-### 决策 1：是否接受混合分层？
+| # | 决策项 | 采纳结论 | 备注 |
+|---|---|---|---|
+| 1 | 插件分层形态 | **混合分层 L0~L3**（方案 D） | 不采用纯进程（与 C-6 常驻优先冲突），不采用纯 WASM（不满足 C-4 自有窗口） |
+| 2 | L1 WASM 接口 | **WIT + WASI Preview 2 组件模型** | 接口即契约、自动生成绑定；需在落地时验证 wasmtime 版本的组件模型支持 |
+| 3 | L2/L3 IPC 协议 | **命名管道 + JSON-RPC 2.0** | 不引入 MessagePack/bincode（不可读）与 gRPC（HTTP/2 + protobuf 偏重） |
+| 4 | 支持语言 | **v0.1 仅 Rust** | 协议按"可扩展到多语言"设计，但不承诺其他语言 SDK；未来放开时再补绑定 |
+| 5 | 最低 Windows 版本 | **仅 Win11 22H2+** | 直接使用 WebView2、亚克力、现代 DWM 特性，不做 Win10 降级 |
 
-- **选项 1（推荐）**：接受 L0/L1/L2/L3 四层
-- **选项 2**：只用进程模型（B），放弃 WASM
-  - 好处：只维护一套协议
-  - 代价：轻量插件也要付进程开销，常驻内存显著上升，与 C-6 冲突
-- **选项 3**：只用 WASM，浏览器插件改为"外部程序启动器"（不真正集成）
-  - 代价：C-4 实质上未满足，浏览器插件体验割裂
+### 分层 ABI 对照
 
-### 决策 2：WASM 接口如何定义？
-
-- **选项 2a（推荐）**：用 **WIT + WASI Preview 2 组件模型**
-  - 接口即契约，自动生成绑定，版本语义清晰
-  - 代价：工具链较新，`wasmtime` 组件支持需验证版本
-- **选项 2b**：自定义 host function（手工 `#[wasm_bindgen]` 或裸 `extern "C"`）
-  - 好处：成熟、可控、无新概念
-  - 代价：接口演进要自己管版本
-
-### 决策 3：进程 IPC 的协议？
-
-- **选项 3a（推荐）**：**命名管道 + JSON-RPC 2.0**
-  - 好处：Windows 原生、可读、易调试、生态成熟
-  - 代价：序列化开销
-- **选项 3b**：命名管道 + MessagePack / bincode
-  - 好处：更省带宽
-  - 代价：不可读，调试困难
-- **选项 3c**：gRPC
-  - 好处：强类型、流式支持好
-  - 代价：引入 HTTP/2 与 protobuf 工具链，对常驻软件偏重
-
-### 决策 4：是否要求支持 Rust 以外的语言？
-
-- 若**只支持 Rust**：WASM 层可省去 WIT，直接用 `wit-bindgen` 或裸绑定，复杂度下降
-- 若**要支持任意语言**：必须用 WIT/组件模型，且需要为每种语言提供 SDK
-- **建议**：v0.1 只支持 Rust，协议按"可扩展到多语言"设计，但不承诺
-
-### 决策 5：最低支持的 Windows 版本？
-
-- **Win10 1809+**：覆盖面大，但 WebView2、亚克力材质、部分 DWM 特性需要降级处理
-- **Win11 22H2+**：可用全部现代特性，实现大幅简化
-- **建议**：**仅支持 Win11**。Win11 任务栏风格本身就不适用于 Win10，降级收益低、成本高。
+| 层 | 形态 | ABI / 接口 | 适用 |
+|---|---|---|---|
+| L0 声明式 | 仅 `manifest.json`，无代码 | 无（纯数据） | 快捷方式、开关、链接 |
+| L1 逻辑插件 | WASM 模块 | WIT + WASI Preview 2，host function | 番茄钟、剪贴板、汇率、通知 |
+| L2 面板插件 | 宿主提供 WebView2，插件写 HTML/JS | JSON-RPC（进程内） | 设置面板、仪表盘 |
+| L3 原生应用 | 独立可执行文件 | 命名管道 + JSON-RPC 2.0 | 浏览器、终端、编辑器 |
 
 ---
 
@@ -239,12 +214,12 @@ pub trait Plugin: Send {
 
 采纳方案 D 后，`deskmat-core/src/plugin.rs` 需要改造：
 
-| 现在 | 之后 |
-|---|---|
-| `Plugin` 是 Rust trait，宿主直接持有 | `Plugin` 变为**宿主侧的内部适配器**，按层分发到 WASM 运行时或 IPC 客户端 |
-| `PluginContext` 由宿主直接实现 | `PluginContext` 成为**跨边界的协议定义**（WIT 接口 / JSON-RPC 方法集） |
-| `Manifest` 是普通结构体 | `Manifest` 增加 `kind: L0\|L1\|L2\|L3` 与 `manifestVersion` 字段 |
-| 无权限检查 | 每个能力调用都经过统一权限检查点 |
+| 现在 | 之后 | 落地状态 |
+|---|---|---|
+| `Plugin` 是 Rust trait，宿主直接持有 | `Plugin` 变为**宿主侧的内部适配器**，按层分发到 WASM 运行时或 IPC 客户端 | trait 注释已重定义为宿主侧适配器；运行时分发待 P4 |
+| `PluginContext` 由宿主直接实现 | `PluginContext` 成为**跨边界的协议定义**（WIT 接口 / JSON-RPC 方法集） | 待运行时落地 |
+| `Manifest` 是普通结构体 | `Manifest` 增加 `kind: L0\|L1\|L2\|L3` 与 `manifestVersion` 字段 | `kind: PluginLayer` 已落地；`manifestVersion` 待补 |
+| 无权限检查 | 每个能力调用都经过统一权限检查点 | 待 C2 权限检查点落地 |
 
 **不变的部分**：`appbar` / `surface` / `theme` / `bus` / `error` / `types` 六个模块不受影响。这正是分层的价值。
 
@@ -254,13 +229,13 @@ pub trait Plugin: Send {
 
 本 ADR 落地后，应能通过以下检查项：
 
-| 检查项 | 验收标准 |
-|---|---|
-| A1.1 | 本 ADR 状态改为"已采纳" |
-| A1.2 | rustc 1.100 与 1.101 编译的插件均可加载 |
-| A1.3 | 插件 `panic!` / `abort()` / 死循环 / 内存爆掉，宿主仍可响应 |
-| A1.4 | 插件 API 有独立 `MAJOR.MINOR` 版本号 |
-| A1.5 | 代码中不再有"直接动态加载 Rust trait"的写法 |
+| 检查项 | 验收标准 | 状态 |
+|---|---|---|
+| A1.1 | 本 ADR 状态改为"已采纳" | ✅ 已采纳，分层/接口/协议/语言/系统版本已记录 |
+| A1.2 | rustc 1.100 与 1.101 编译的插件均可加载 | ⏳ 待 WASM/IPC 运行时落地后做双版本互通验证 |
+| A1.3 | 插件 `panic!` / `abort()` / 死循环 / 内存爆掉，宿主仍可响应 | ⏳ 待运行时进程/沙箱隔离落地后做故障注入验证 |
+| A1.4 | 插件 API 有独立 `MAJOR.MINOR` 版本号 | ✅ `PLUGIN_API_VERSION` 已在 core；独立 `deskmat-plugin-api` crate 待 SDK 拆分 |
+| A1.5 | 代码中不再有"直接动态加载 Rust trait"的写法 | ✅ core 仅保留宿主侧适配器 trait，注释指向本 ADR；无 dll 动态加载 |
 
 ---
 
@@ -276,7 +251,16 @@ pub trait Plugin: Send {
 
 ## 11. 待补充
 
+**已落地（core 决策模型）**
+
+- [x] `PluginLayer` 分层枚举（L0~L3）与 `Manifest.kind` 字段
+- [x] 独立 `PLUGIN_API_VERSION` 语义化版本常量
+
+**待运行时 / SDK 落地**
+
 - [ ] `wasmtime` 具体版本选型与组件模型可行性验证
 - [ ] WIT 接口初稿（`deskmat:host` / `deskmat:plugin`）
 - [ ] JSON-RPC 方法清单与错误码表
 - [ ] 插件目录结构与安装包格式
+- [ ] `manifestVersion` 字段与插件 API 兼容性拒绝加载逻辑
+- [ ] 独立 `deskmat-plugin-api` crate 拆分（SDK 版本与宿主解耦）
