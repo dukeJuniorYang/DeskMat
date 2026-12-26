@@ -87,6 +87,69 @@ impl Default for LevelFilter {
     }
 }
 
+/// 结构化字段值（类型化，避免裸字符串承载 `plugin_id` / `duration_ms` 等）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum FieldValue {
+    /// 文本值，如插件 id。
+    Text(String),
+    /// 整数数值，如耗时毫秒。
+    Number(i64),
+    /// 布尔值。
+    Boolean(bool),
+}
+
+impl FieldValue {
+    /// 渲染为可解析的纯文本值。
+    pub fn as_str(&self) -> String {
+        match self {
+            FieldValue::Text(v) => v.clone(),
+            FieldValue::Number(n) => n.to_string(),
+            FieldValue::Boolean(b) => b.to_string(),
+        }
+    }
+}
+
+/// 一条日志上的结构化字段：键 + 类型化值。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LogField {
+    /// 字段名。
+    pub key: String,
+    /// 字段值。
+    pub value: FieldValue,
+}
+
+impl LogField {
+    /// 文本字段。
+    pub fn text(key: impl Into<String>, value: impl Into<String>) -> Self {
+        Self {
+            key: key.into(),
+            value: FieldValue::Text(value.into()),
+        }
+    }
+
+    /// 整数字段（如 `duration_ms`）。
+    pub fn number(key: impl Into<String>, value: i64) -> Self {
+        Self {
+            key: key.into(),
+            value: FieldValue::Number(value),
+        }
+    }
+
+    /// 布尔字段。
+    pub fn boolean(key: impl Into<String>, value: bool) -> Self {
+        Self {
+            key: key.into(),
+            value: FieldValue::Boolean(value),
+        }
+    }
+
+    /// 渲染为 `key=value` 纯文本，便于按字段过滤查询。
+    pub fn as_key_value(&self) -> (String, String) {
+        (self.key.clone(), self.value.as_str())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -136,5 +199,29 @@ mod tests {
     fn default_filter_is_info() {
         let filter = LevelFilter::default();
         assert_eq!(filter.minimum(), Level::Info);
+    }
+
+    #[test]
+    fn builds_typed_fields() {
+        let plugin = LogField::text("plugin_id", "pomodoro");
+        let duration = LogField::number("duration_ms", 128);
+        let ok = LogField::boolean("ok", true);
+
+        assert_eq!(
+            plugin.as_key_value(),
+            ("plugin_id".to_string(), "pomodoro".to_string())
+        );
+        assert_eq!(
+            duration.as_key_value(),
+            ("duration_ms".to_string(), "128".to_string())
+        );
+        assert_eq!(ok.as_key_value(), ("ok".to_string(), "true".to_string()));
+    }
+
+    #[test]
+    fn field_value_renders_plain_text() {
+        assert_eq!(FieldValue::Text("x".into()).as_str(), "x");
+        assert_eq!(FieldValue::Number(7).as_str(), "7");
+        assert_eq!(FieldValue::Boolean(false).as_str(), "false");
     }
 }

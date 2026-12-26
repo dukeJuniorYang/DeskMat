@@ -7,8 +7,10 @@
 #[non_exhaustive] pub enum deskmat_core::bus::AppEvent
 #[non_exhaustive] pub enum deskmat_core::Error
 #[non_exhaustive] pub enum deskmat_core::error::Error
+#[non_exhaustive] pub enum deskmat_core::FieldValue
 #[non_exhaustive] pub enum deskmat_core::Level
 #[non_exhaustive] pub enum deskmat_core::lifecycle::AppState
+#[non_exhaustive] pub enum deskmat_core::log::FieldValue
 #[non_exhaustive] pub enum deskmat_core::log::Level
 #[non_exhaustive] pub enum deskmat_core::plugin::PreviewKind
 #[non_exhaustive] pub struct deskmat_core::dispatch::AppBarId(pub u64)
@@ -47,10 +49,14 @@ impl deskmat_core::lifecycle::AppState
 impl deskmat_core::lifecycle::AppState
 impl deskmat_core::lifecycle::StateMachine
 impl deskmat_core::lifecycle::StateMachine
+impl deskmat_core::log::FieldValue
+impl deskmat_core::log::FieldValue
 impl deskmat_core::log::Level
 impl deskmat_core::log::Level
 impl deskmat_core::log::LevelFilter
 impl deskmat_core::log::LevelFilter
+impl deskmat_core::log::LogField
+impl deskmat_core::log::LogField
 impl deskmat_core::plugin::Manifest
 impl deskmat_core::shutdown::ShutdownAction
 impl deskmat_core::shutdown::ShutdownAction
@@ -116,6 +122,9 @@ pub deskmat_core::Error::Plugin(alloc::string::String)
 pub deskmat_core::Error::Protocol(alloc::string::String)
 pub deskmat_core::Error::Timeout(alloc::string::String)
 pub deskmat_core::Error::Unsupported(alloc::string::String)
+pub deskmat_core::FieldValue::Boolean(bool)
+pub deskmat_core::FieldValue::Number(i64)
+pub deskmat_core::FieldValue::Text(alloc::string::String)
 pub deskmat_core::ForwardResult::Delivered
 pub deskmat_core::ForwardResult::TimedOut
 pub deskmat_core::HandshakeOutcome::BecomePrimary
@@ -134,11 +143,18 @@ pub deskmat_core::lifecycle::AppState::SafeMode
 pub deskmat_core::lifecycle::AppState::ShuttingDown
 pub deskmat_core::lifecycle::AppState::Starting
 pub deskmat_core::lifecycle::AppState::Suspended
+pub deskmat_core::log::FieldValue::Boolean(bool)
+pub deskmat_core::log::FieldValue::Number(i64)
+pub deskmat_core::log::FieldValue::Text(alloc::string::String)
 pub deskmat_core::log::Level::Debug
 pub deskmat_core::log::Level::Error
 pub deskmat_core::log::Level::Info
 pub deskmat_core::log::Level::Trace
 pub deskmat_core::log::Level::Warn
+pub deskmat_core::log::LogField::key: alloc::string::String
+pub deskmat_core::log::LogField::value: deskmat_core::log::FieldValue
+pub deskmat_core::LogField::key: alloc::string::String
+pub deskmat_core::LogField::value: deskmat_core::log::FieldValue
 pub deskmat_core::plugin::Manifest::capabilities: alloc::vec::Vec<alloc::string::String>
 pub deskmat_core::plugin::Manifest::display_name: alloc::string::String
 pub deskmat_core::plugin::Manifest::icon: alloc::string::String
@@ -307,6 +323,8 @@ pub fn deskmat_core::lifecycle::StateMachine::state(&self) -> deskmat_core::life
 pub fn deskmat_core::lifecycle::StateMachine::state(&self) -> deskmat_core::lifecycle::AppState
 pub fn deskmat_core::lifecycle::StateMachine::transition(&mut self, deskmat_core::lifecycle::AppState) -> deskmat_core::error::Result<()>
 pub fn deskmat_core::lifecycle::StateMachine::transition(&mut self, deskmat_core::lifecycle::AppState) -> deskmat_core::error::Result<()>
+pub fn deskmat_core::log::FieldValue::as_str(&self) -> alloc::string::String
+pub fn deskmat_core::log::FieldValue::as_str(&self) -> alloc::string::String
 pub fn deskmat_core::log::Level::as_str(self) -> &'static str
 pub fn deskmat_core::log::Level::as_str(self) -> &'static str
 pub fn deskmat_core::log::Level::from_str(&str) -> core::result::Result<Self, Self::Err>
@@ -321,6 +339,14 @@ pub fn deskmat_core::log::LevelFilter::minimum(&self) -> deskmat_core::log::Leve
 pub fn deskmat_core::log::LevelFilter::minimum(&self) -> deskmat_core::log::Level
 pub fn deskmat_core::log::LevelFilter::new(deskmat_core::log::Level) -> Self
 pub fn deskmat_core::log::LevelFilter::new(deskmat_core::log::Level) -> Self
+pub fn deskmat_core::log::LogField::as_key_value(&self) -> (alloc::string::String, alloc::string::String)
+pub fn deskmat_core::log::LogField::as_key_value(&self) -> (alloc::string::String, alloc::string::String)
+pub fn deskmat_core::log::LogField::boolean(impl core::convert::Into<alloc::string::String>, bool) -> Self
+pub fn deskmat_core::log::LogField::boolean(impl core::convert::Into<alloc::string::String>, bool) -> Self
+pub fn deskmat_core::log::LogField::number(impl core::convert::Into<alloc::string::String>, i64) -> Self
+pub fn deskmat_core::log::LogField::number(impl core::convert::Into<alloc::string::String>, i64) -> Self
+pub fn deskmat_core::log::LogField::text(impl core::convert::Into<alloc::string::String>, impl core::convert::Into<alloc::string::String>) -> Self
+pub fn deskmat_core::log::LogField::text(impl core::convert::Into<alloc::string::String>, impl core::convert::Into<alloc::string::String>) -> Self
 pub fn deskmat_core::plugin::Manifest::new(impl core::convert::Into<alloc::string::String>, impl core::convert::Into<alloc::string::String>, impl core::convert::Into<alloc::string::String>, impl core::convert::Into<alloc::string::String>) -> Self
 pub fn deskmat_core::plugin::Manifest::with_capabilities(self, alloc::vec::Vec<alloc::string::String>) -> Self
 pub fn deskmat_core::plugin::Manifest::with_preview(self, deskmat_core::plugin::PreviewKind) -> Self
@@ -413,6 +439,8 @@ pub struct deskmat_core::dispatch::SurfaceHandle
 pub struct deskmat_core::LevelFilter
 pub struct deskmat_core::lifecycle::StateMachine
 pub struct deskmat_core::log::LevelFilter
+pub struct deskmat_core::log::LogField
+pub struct deskmat_core::LogField
 pub struct deskmat_core::shutdown::ShutdownAction
 pub struct deskmat_core::shutdown::ShutdownController
 pub struct deskmat_core::shutdown::ShutdownOutcome
