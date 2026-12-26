@@ -22,6 +22,8 @@ impl core::fmt::Debug for deskmat_core::dispatch::AppBarHandle
 impl core::fmt::Debug for deskmat_core::dispatch::AppBarHandle
 impl core::fmt::Debug for deskmat_core::dispatch::SurfaceHandle
 impl core::fmt::Debug for deskmat_core::dispatch::SurfaceHandle
+impl core::fmt::Debug for deskmat_core::startup::StartupOutcome
+impl core::fmt::Debug for deskmat_core::startup::StartupOutcome
 impl deskmat_core::bus::EventBus
 impl deskmat_core::bus::EventPublisher for deskmat_core::bus::EventBus
 impl deskmat_core::bus::EventPublisher for deskmat_core::bus::EventBus
@@ -36,6 +38,10 @@ impl deskmat_core::lifecycle::AppState
 impl deskmat_core::lifecycle::StateMachine
 impl deskmat_core::lifecycle::StateMachine
 impl deskmat_core::plugin::Manifest
+impl deskmat_core::startup::StartupStep
+impl deskmat_core::startup::StartupStep
+impl deskmat_core::startup::StepResult
+impl deskmat_core::startup::StepResult
 impl deskmat_core::theme::Theme
 impl deskmat_core::types::Rect
 impl deskmat_core::types::Rect
@@ -96,6 +102,30 @@ pub deskmat_core::Rect::h: i32
 pub deskmat_core::Rect::w: i32
 pub deskmat_core::Rect::x: i32
 pub deskmat_core::Rect::y: i32
+pub deskmat_core::startup::StartupOutcome::cleanups: alloc::vec::Vec<alloc::boxed::Box<(dyn core::ops::function::FnOnce() + core::marker::Send)>>
+pub deskmat_core::startup::StartupOutcome::completed: alloc::vec::Vec<alloc::string::String>
+pub deskmat_core::startup::StartupOutcome::failed_step: core::option::Option<alloc::string::String>
+pub deskmat_core::startup::StartupOutcome::records: alloc::vec::Vec<deskmat_core::startup::StepRecord>
+pub deskmat_core::startup::StartupOutcome::succeeded: bool
+pub deskmat_core::startup::StepRecord::elapsed: core::option::Option<core::time::Duration>
+pub deskmat_core::startup::StepRecord::error: core::option::Option<deskmat_core::error::Error>
+pub deskmat_core::startup::StepRecord::name: alloc::string::String
+pub deskmat_core::startup::StepRecord::status: deskmat_core::startup::StepStatus
+pub deskmat_core::startup::StepStatus::Failed
+pub deskmat_core::startup::StepStatus::Pending
+pub deskmat_core::startup::StepStatus::Succeeded
+pub deskmat_core::StartupOutcome::cleanups: alloc::vec::Vec<alloc::boxed::Box<(dyn core::ops::function::FnOnce() + core::marker::Send)>>
+pub deskmat_core::StartupOutcome::completed: alloc::vec::Vec<alloc::string::String>
+pub deskmat_core::StartupOutcome::failed_step: core::option::Option<alloc::string::String>
+pub deskmat_core::StartupOutcome::records: alloc::vec::Vec<deskmat_core::startup::StepRecord>
+pub deskmat_core::StartupOutcome::succeeded: bool
+pub deskmat_core::StepRecord::elapsed: core::option::Option<core::time::Duration>
+pub deskmat_core::StepRecord::error: core::option::Option<deskmat_core::error::Error>
+pub deskmat_core::StepRecord::name: alloc::string::String
+pub deskmat_core::StepRecord::status: deskmat_core::startup::StepStatus
+pub deskmat_core::StepStatus::Failed
+pub deskmat_core::StepStatus::Pending
+pub deskmat_core::StepStatus::Succeeded
 pub deskmat_core::theme::Theme::accent: u32
 pub deskmat_core::theme::Theme::mode: deskmat_core::types::ThemeMode
 pub deskmat_core::ThemeMode::Dark
@@ -111,6 +141,8 @@ pub deskmat_core::types::Rect::y: i32
 pub deskmat_core::types::ThemeMode::Dark
 pub deskmat_core::types::ThemeMode::Light
 pub enum deskmat_core::Edge
+pub enum deskmat_core::startup::StepStatus
+pub enum deskmat_core::StepStatus
 pub enum deskmat_core::ThemeMode
 pub enum deskmat_core::types::Edge
 pub enum deskmat_core::types::ThemeMode
@@ -193,6 +225,18 @@ pub fn deskmat_core::plugin::PluginContext::storage(&mut self) -> &mut dyn deskm
 pub fn deskmat_core::plugin::PluginStorage::get(&self, &str) -> core::option::Option<alloc::string::String>
 pub fn deskmat_core::plugin::PluginStorage::remove(&mut self, &str)
 pub fn deskmat_core::plugin::PluginStorage::set(&mut self, &str, &str)
+pub fn deskmat_core::run_plan(alloc::vec::Vec<deskmat_core::startup::StartupStep>) -> deskmat_core::startup::StartupOutcome
+pub fn deskmat_core::startup::run_plan(alloc::vec::Vec<deskmat_core::startup::StartupStep>) -> deskmat_core::startup::StartupOutcome
+pub fn deskmat_core::startup::StartupOutcome::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+pub fn deskmat_core::startup::StartupOutcome::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+pub fn deskmat_core::startup::StartupStep::name(&self) -> &str
+pub fn deskmat_core::startup::StartupStep::name(&self) -> &str
+pub fn deskmat_core::startup::StartupStep::new(impl core::convert::Into<alloc::string::String>, alloc::boxed::Box<(dyn core::ops::function::FnOnce() -> deskmat_core::error::Result<deskmat_core::startup::StepResult> + core::marker::Send)>) -> Self
+pub fn deskmat_core::startup::StartupStep::new(impl core::convert::Into<alloc::string::String>, alloc::boxed::Box<(dyn core::ops::function::FnOnce() -> deskmat_core::error::Result<deskmat_core::startup::StepResult> + core::marker::Send)>) -> Self
+pub fn deskmat_core::startup::StepResult::ok() -> Self
+pub fn deskmat_core::startup::StepResult::ok() -> Self
+pub fn deskmat_core::startup::StepResult::with_cleanup(alloc::boxed::Box<(dyn core::ops::function::FnOnce() + core::marker::Send)>) -> Self
+pub fn deskmat_core::startup::StepResult::with_cleanup(alloc::boxed::Box<(dyn core::ops::function::FnOnce() + core::marker::Send)>) -> Self
 pub fn deskmat_core::surface::Surface::bounds(&self) -> deskmat_core::types::Rect
 pub fn deskmat_core::surface::Surface::hide(&self) -> deskmat_core::error::Result<()>
 pub fn deskmat_core::surface::Surface::is_topmost(&self) -> bool
@@ -217,6 +261,7 @@ pub mod deskmat_core::dispatch
 pub mod deskmat_core::error
 pub mod deskmat_core::lifecycle
 pub mod deskmat_core::plugin
+pub mod deskmat_core::startup
 pub mod deskmat_core::surface
 pub mod deskmat_core::theme
 pub mod deskmat_core::types
@@ -225,7 +270,15 @@ pub struct deskmat_core::bus::EventBus
 pub struct deskmat_core::dispatch::AppBarHandle
 pub struct deskmat_core::dispatch::SurfaceHandle
 pub struct deskmat_core::lifecycle::StateMachine
+pub struct deskmat_core::startup::StartupOutcome
+pub struct deskmat_core::startup::StartupStep
+pub struct deskmat_core::startup::StepRecord
+pub struct deskmat_core::startup::StepResult
+pub struct deskmat_core::StartupOutcome
+pub struct deskmat_core::StartupStep
 pub struct deskmat_core::StateMachine
+pub struct deskmat_core::StepRecord
+pub struct deskmat_core::StepResult
 pub struct deskmat_core::SurfaceHandle
 pub trait deskmat_core::appbar::AppBarHost
 pub trait deskmat_core::bus::EventPublisher: core::marker::Send + core::marker::Sync

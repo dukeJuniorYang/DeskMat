@@ -24,6 +24,7 @@
 //! | [`bus`] | 模块间事件总线 |
 //! | [`dispatch`] | UI 线程投递与跨线程句柄 |
 //! | [`lifecycle`] | 应用生命周期状态机 |
+//! | [`startup`] | 声明式启动计划与执行记录 |
 //!
 //! ## 线程模型
 //!
@@ -37,6 +38,7 @@ pub mod dispatch;
 pub mod error;
 pub mod lifecycle;
 pub mod plugin;
+pub mod startup;
 pub mod surface;
 pub mod theme;
 pub mod types;
@@ -47,4 +49,5 @@ pub mod testing;
 pub use dispatch::{AppBarHandle, SurfaceHandle, UiDispatcher, UiHost};
 pub use error::{Error, Result};
 pub use lifecycle::{AppState, StateMachine};
+pub use startup::{run_plan, StartupOutcome, StartupStep, StepRecord, StepResult, StepStatus};
 pub use types::{Edge, Rect, ThemeMode};
