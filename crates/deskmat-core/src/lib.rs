@@ -24,6 +24,7 @@
 //! | [`bus`] | 模块间事件总线 |
 //! | [`dispatch`] | UI 线程投递与跨线程句柄 |
 //! | [`lifecycle`] | 应用生命周期状态机 |
+//! | [`crash`] | 崩溃记录与安全模式恢复 |
 //! | [`startup`] | 声明式启动计划与执行记录 |
 //! | [`shutdown`] | 逆序关闭编排与幂等控制器 |
 //! | [`single_instance`] | 单实例守卫与意图转发 |
@@ -36,6 +37,7 @@
 
 pub mod appbar;
 pub mod bus;
+pub mod crash;
 pub mod dispatch;
 pub mod error;
 pub mod lifecycle;
@@ -50,6 +52,7 @@ pub mod types;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
 
+pub use crash::{startup_mode, CrashRecord, CrashTracker, SAFE_MODE_THRESHOLD};
 pub use dispatch::{AppBarHandle, SurfaceHandle, UiDispatcher, UiHost};
 pub use error::{Error, Result};
 pub use lifecycle::{AppState, StateMachine};

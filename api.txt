@@ -27,6 +27,10 @@ impl core::fmt::Debug for deskmat_core::startup::StartupOutcome
 impl deskmat_core::bus::EventBus
 impl deskmat_core::bus::EventPublisher for deskmat_core::bus::EventBus
 impl deskmat_core::bus::EventPublisher for deskmat_core::bus::EventBus
+impl deskmat_core::crash::CrashRecord
+impl deskmat_core::crash::CrashRecord
+impl deskmat_core::crash::CrashTracker
+impl deskmat_core::crash::CrashTracker
 impl deskmat_core::dispatch::AppBarHandle
 impl deskmat_core::dispatch::AppBarHandle
 impl deskmat_core::dispatch::AppBarId
@@ -51,8 +55,10 @@ impl deskmat_core::startup::StepResult
 impl deskmat_core::theme::Theme
 impl deskmat_core::types::Rect
 impl deskmat_core::types::Rect
+pub const deskmat_core::crash::SAFE_MODE_THRESHOLD: u32
 pub const deskmat_core::dispatch::UI_CALL_TIMEOUT: core::time::Duration
 pub const deskmat_core::FORWARD_TIMEOUT: core::time::Duration
+pub const deskmat_core::SAFE_MODE_THRESHOLD: u32
 pub const deskmat_core::SHUTDOWN_ACTION_TIMEOUT: core::time::Duration
 pub const deskmat_core::shutdown::SHUTDOWN_ACTION_TIMEOUT: core::time::Duration
 pub const deskmat_core::single_instance::FORWARD_TIMEOUT: core::time::Duration
@@ -70,6 +76,12 @@ pub deskmat_core::bus::AppEvent::PluginActivated(alloc::string::String)
 pub deskmat_core::bus::AppEvent::PluginPreviewRequested(alloc::string::String)
 pub deskmat_core::bus::AppEvent::QuitRequested
 pub deskmat_core::bus::AppEvent::ThemeChanged
+pub deskmat_core::crash::CrashRecord::detail: alloc::string::String
+pub deskmat_core::crash::CrashRecord::state: core::option::Option<deskmat_core::lifecycle::AppState>
+pub deskmat_core::crash::CrashRecord::timestamp: std::time::SystemTime
+pub deskmat_core::CrashRecord::detail: alloc::string::String
+pub deskmat_core::CrashRecord::state: core::option::Option<deskmat_core::lifecycle::AppState>
+pub deskmat_core::CrashRecord::timestamp: std::time::SystemTime
 pub deskmat_core::Edge::Bottom
 pub deskmat_core::Edge::Left
 pub deskmat_core::Edge::Right
@@ -210,6 +222,19 @@ pub fn deskmat_core::bus::EventBus::publish(&self, deskmat_core::bus::AppEvent)
 pub fn deskmat_core::bus::EventBus::subscribe(&self) -> alloc::boxed::Box<dyn deskmat_core::bus::EventSubscriber>
 pub fn deskmat_core::bus::EventPublisher::publish(&self, deskmat_core::bus::AppEvent)
 pub fn deskmat_core::bus::EventSubscriber::try_recv(&mut self) -> core::option::Option<deskmat_core::bus::AppEvent>
+pub fn deskmat_core::crash::CrashRecord::new(std::time::SystemTime, core::option::Option<deskmat_core::lifecycle::AppState>, alloc::string::String) -> Self
+pub fn deskmat_core::crash::CrashRecord::new(std::time::SystemTime, core::option::Option<deskmat_core::lifecycle::AppState>, alloc::string::String) -> Self
+pub fn deskmat_core::crash::CrashTracker::consecutive(&self) -> u32
+pub fn deskmat_core::crash::CrashTracker::consecutive(&self) -> u32
+pub fn deskmat_core::crash::CrashTracker::mark_normal_run(&mut self)
+pub fn deskmat_core::crash::CrashTracker::mark_normal_run(&mut self)
+pub fn deskmat_core::crash::CrashTracker::new() -> Self
+pub fn deskmat_core::crash::CrashTracker::new() -> Self
+pub fn deskmat_core::crash::CrashTracker::record_crash(&mut self)
+pub fn deskmat_core::crash::CrashTracker::record_crash(&mut self)
+pub fn deskmat_core::crash::CrashTracker::should_enter_safe_mode(&self) -> bool
+pub fn deskmat_core::crash::CrashTracker::should_enter_safe_mode(&self) -> bool
+pub fn deskmat_core::crash::startup_mode(u32) -> deskmat_core::lifecycle::AppState
 pub fn deskmat_core::decide(deskmat_core::single_instance::InstanceLock, core::option::Option<deskmat_core::single_instance::ForwardResult>) -> deskmat_core::single_instance::HandshakeOutcome
 pub fn deskmat_core::dispatch::AppBarHandle::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 pub fn deskmat_core::dispatch::AppBarHandle::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
@@ -298,6 +323,7 @@ pub fn deskmat_core::single_instance::decide(deskmat_core::single_instance::Inst
 pub fn deskmat_core::single_instance::IntentForwarder::forward(&self, &deskmat_core::single_instance::AppIntent) -> deskmat_core::error::Result<deskmat_core::single_instance::ForwardResult>
 pub fn deskmat_core::single_instance::SingleInstanceGuard::acquire(&mut self) -> deskmat_core::error::Result<deskmat_core::single_instance::InstanceLock>
 pub fn deskmat_core::SingleInstanceGuard::acquire(&mut self) -> deskmat_core::error::Result<deskmat_core::single_instance::InstanceLock>
+pub fn deskmat_core::startup_mode(u32) -> deskmat_core::lifecycle::AppState
 pub fn deskmat_core::startup::run_plan(alloc::vec::Vec<deskmat_core::startup::StartupStep>) -> deskmat_core::startup::StartupOutcome
 pub fn deskmat_core::startup::StartupOutcome::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 pub fn deskmat_core::startup::StartupOutcome::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
@@ -329,6 +355,7 @@ pub fn deskmat_core::UiHost::surface_mut(&mut self, deskmat_core::dispatch::Surf
 pub mod deskmat_core
 pub mod deskmat_core::appbar
 pub mod deskmat_core::bus
+pub mod deskmat_core::crash
 pub mod deskmat_core::dispatch
 pub mod deskmat_core::error
 pub mod deskmat_core::lifecycle
@@ -342,6 +369,10 @@ pub mod deskmat_core::types
 pub struct deskmat_core::AppBarHandle
 pub struct deskmat_core::AppIntent
 pub struct deskmat_core::bus::EventBus
+pub struct deskmat_core::crash::CrashRecord
+pub struct deskmat_core::crash::CrashTracker
+pub struct deskmat_core::CrashRecord
+pub struct deskmat_core::CrashTracker
 pub struct deskmat_core::dispatch::AppBarHandle
 pub struct deskmat_core::dispatch::SurfaceHandle
 pub struct deskmat_core::lifecycle::StateMachine
