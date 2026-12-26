@@ -63,9 +63,7 @@ impl Win32UiDispatcher {
     /// 只在 UI 线程调用；在其他线程调用会返回错误而不是悄悄串线执行。
     pub fn drain(&self, host: &mut dyn UiHost) -> Result<usize> {
         if !self.is_ui_thread() {
-            return Err(Error::InvalidState(
-                "drain 只能在 UI 线程调用".into(),
-            ));
+            return Err(Error::InvalidState("drain 只能在 UI 线程调用".into()));
         }
 
         let mut done = 0;

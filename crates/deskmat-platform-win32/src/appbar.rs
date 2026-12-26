@@ -8,12 +8,10 @@ use deskmat_core::types::{Edge, Rect};
 use std::thread::ThreadId;
 use windows::Win32::Foundation::{HWND, LPARAM, RECT};
 use windows::Win32::UI::Shell::{
-    ABM_NEW, ABM_REMOVE, ABM_SETAUTOHIDEBAR, ABM_SETPOS, ABE_BOTTOM, ABE_LEFT, ABE_RIGHT,
-    ABE_TOP, APPBARDATA, SHAppBarMessage,
+    SHAppBarMessage, ABE_BOTTOM, ABE_LEFT, ABE_RIGHT, ABE_TOP, ABM_NEW, ABM_REMOVE,
+    ABM_SETAUTOHIDEBAR, ABM_SETPOS, APPBARDATA,
 };
-use windows::Win32::UI::WindowsAndMessaging::{
-    GetSystemMetrics, SM_CXSCREEN, SM_CYSCREEN, WM_APP,
-};
+use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CXSCREEN, SM_CYSCREEN, WM_APP};
 
 /// AppBar 回调消息。系统通过它通知位置变化、全屏应用等事件。
 pub const WM_APPBAR_NOTIFY: u32 = WM_APP + 1;
@@ -63,17 +61,32 @@ impl Win32AppBar {
     /// 当前占位区域。
     fn compute_rect(&self, edge: Edge, thickness: i32) -> RECT {
         // SAFETY: GetSystemMetrics 是纯查询函数，无副作用，参数合法。
-        let (cx, cy) = unsafe {
-            (
-                GetSystemMetrics(SM_CXSCREEN),
-                GetSystemMetrics(SM_CYSCREEN),
-            )
-        };
+        let (cx, cy) = unsafe { (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)) };
         match edge {
-            Edge::Left => RECT { left: 0, top: 0, right: thickness, bottom: cy },
-            Edge::Top => RECT { left: 0, top: 0, right: cx, bottom: thickness },
-            Edge::Right => RECT { left: cx - thickness, top: 0, right: cx, bottom: cy },
-            Edge::Bottom => RECT { left: 0, top: cy - thickness, right: cx, bottom: cy },
+            Edge::Left => RECT {
+                left: 0,
+                top: 0,
+                right: thickness,
+                bottom: cy,
+            },
+            Edge::Top => RECT {
+                left: 0,
+                top: 0,
+                right: cx,
+                bottom: thickness,
+            },
+            Edge::Right => RECT {
+                left: cx - thickness,
+                top: 0,
+                right: cx,
+                bottom: cy,
+            },
+            Edge::Bottom => RECT {
+                left: 0,
+                top: cy - thickness,
+                right: cx,
+                bottom: cy,
+            },
         }
     }
 }
@@ -160,9 +173,7 @@ impl AppBarHost for Win32AppBar {
     fn set_bounds(&mut self, bounds: Rect) -> Result<()> {
         self.ensure_ui_thread()?;
         let Some(edge) = self.edge else {
-            return Err(Error::InvalidState(
-                "appbar 尚未注册，无法设置位置".into(),
-            ));
+            return Err(Error::InvalidState("appbar 尚未注册，无法设置位置".into()));
         };
 
         // SAFETY: 同 register。

@@ -551,9 +551,8 @@ mod tests {
     fn appbar_handle_reaches_object_on_ui_thread() {
         let ui = UiThread::spawn(|| {
             let mut host = FakeHost::new();
-            host.appbars.push(Some(Box::new(FakeAppBar {
-                registered: false,
-            })));
+            host.appbars
+                .push(Some(Box::new(FakeAppBar { registered: false })));
             host
         });
 

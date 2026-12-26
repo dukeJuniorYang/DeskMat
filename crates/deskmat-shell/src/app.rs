@@ -146,13 +146,19 @@ impl App {
     /// 供后台线程使用的表面句柄（UI 层与插件接入后启用）。
     #[allow(dead_code)] // 目前没有后台线程消费
     pub fn surface_handle(&self) -> SurfaceHandle {
-        SurfaceHandle::new(self.surface_id, Arc::clone(&self.dispatcher) as Arc<dyn UiDispatcher>)
+        SurfaceHandle::new(
+            self.surface_id,
+            Arc::clone(&self.dispatcher) as Arc<dyn UiDispatcher>,
+        )
     }
 
     /// 供后台线程使用的 AppBar 句柄（UI 层与插件接入后启用）。
     #[allow(dead_code)] // 目前没有后台线程消费
     pub fn appbar_handle(&self) -> AppBarHandle {
-        AppBarHandle::new(self.appbar_id, Arc::clone(&self.dispatcher) as Arc<dyn UiDispatcher>)
+        AppBarHandle::new(
+            self.appbar_id,
+            Arc::clone(&self.dispatcher) as Arc<dyn UiDispatcher>,
+        )
     }
 
     /// 运行消息循环，直到收到退出消息。

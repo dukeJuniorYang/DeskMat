@@ -6,9 +6,7 @@ use deskmat_core::theme::{Theme, ThemeSource};
 use deskmat_core::types::ThemeMode;
 use std::sync::Mutex;
 use windows::core::{w, PCWSTR};
-use windows::Win32::System::Registry::{
-    RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD,
-};
+use windows::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD};
 
 /// 子键：个性化设置。
 const PERSONALIZE_SUBKEY: PCWSTR =

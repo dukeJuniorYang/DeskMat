@@ -15,9 +15,8 @@ use windows::Win32::Graphics::Gdi::{
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, GetWindowRect, LoadCursorW,
-    PostQuitMessage, RegisterClassExW, SetWindowPos, ShowWindow, IDC_ARROW, SWP_NOZORDER,
-    SW_HIDE, SW_SHOWNA, WINDOW_EX_STYLE, WINDOW_STYLE, WM_DESTROY, WM_ERASEBKGND, WM_PAINT,
-    WNDCLASSEXW,
+    PostQuitMessage, RegisterClassExW, SetWindowPos, ShowWindow, IDC_ARROW, SWP_NOZORDER, SW_HIDE,
+    SW_SHOWNA, WINDOW_EX_STYLE, WINDOW_STYLE, WM_DESTROY, WM_ERASEBKGND, WM_PAINT, WNDCLASSEXW,
 };
 
 /// 窗口类名。
@@ -192,12 +191,7 @@ impl Drop for Win32Window {
 ///
 /// 由系统调用，参数由系统保证有效。
 #[allow(unsafe_code)]
-unsafe extern "system" fn wndproc(
-    hwnd: HWND,
-    msg: u32,
-    wparam: WPARAM,
-    lparam: LPARAM,
-) -> LRESULT {
+unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     match msg {
         WM_ERASEBKGND => LRESULT(1), // 自绘背景，避免闪烁
         WM_PAINT => {
