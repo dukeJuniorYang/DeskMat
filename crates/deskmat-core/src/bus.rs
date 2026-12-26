@@ -3,7 +3,14 @@
 //! 模块之间不允许直接持有彼此的引用，所有跨模块通知都走总线。
 //! 这样任意一个模块被替换或删除，其他模块不需要改代码。
 
-use std::sync::mpsc::{Receiver, Sender};
+use std::collections::VecDeque;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, Weak};
+
+/// 单个订阅者队列的上限（F4.1）。
+///
+/// 超过上限时按"丢弃最旧"策略淘汰，避免慢消费者把宿主内存拖垮（F4.2）。
+pub const EVENT_QUEUE_CAPACITY: usize = 1024;
 
 /// 应用级事件。
 ///
@@ -37,17 +44,62 @@ pub trait EventPublisher: Send + Sync {
     fn publish(&self, event: AppEvent);
 }
 
-/// 基于标准库通道的事件总线。
+/// 单个订阅者的有界队列。
+struct SubscriberQueue {
+    queue: Mutex<VecDeque<AppEvent>>,
+    /// 因超上限被丢弃的事件总数。
+    dropped: AtomicUsize,
+}
+
+impl SubscriberQueue {
+    fn new() -> Self {
+        Self {
+            queue: Mutex::new(VecDeque::with_capacity(EVENT_QUEUE_CAPACITY)),
+            dropped: AtomicUsize::new(0),
+        }
+    }
+
+    /// 追加一个事件；达到上限时先丢弃最旧事件。
+    fn push(&self, event: AppEvent) {
+        let mut queue = self
+            .queue
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if queue.len() >= EVENT_QUEUE_CAPACITY {
+            queue.pop_front();
+            self.dropped.fetch_add(1, Ordering::Release);
+        }
+        queue.push_back(event);
+    }
+
+    fn pop(&self) -> Option<AppEvent> {
+        self.queue
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .pop_front()
+    }
+
+    fn dropped(&self) -> usize {
+        self.dropped.load(Ordering::Acquire)
+    }
+}
+
+/// 基于有界队列的事件总线。
 ///
-/// 单生产者语义、多消费者：每次 [`EventBus::subscribe`] 都会得到一个独立队列。
+/// 多消费者：每次 [`EventBus::subscribe`] 都会得到一个独立队列。
 ///
 /// ## 顺序保证（F5.1）
 ///
 /// - **同一订阅者**：事件按 `publish` 调用顺序 FIFO 到达，不重排、不丢序；
 /// - **跨订阅者**：各队列独立，互不阻塞、互不丢事件；**不保证**两个订阅者之间的相对先后；
 /// - **多线程发布**：`Mutex` 串行化发送动作，但不保证跨线程事件的全局到达顺序。
+///
+/// ## 背压策略（F4.1 / F4.2）
+///
+/// 每个队列上限 [`EVENT_QUEUE_CAPACITY`]；超过上限时**丢弃最旧**事件并累计丢弃计数，
+/// 慢消费者只会让自己的旧事件被淘汰，不会让宿主内存无限增长。
 pub struct EventBus {
-    senders: std::sync::Mutex<Vec<Sender<AppEvent>>>,
+    subscribers: Mutex<Vec<Weak<SubscriberQueue>>>,
 }
 
 impl Default for EventBus {
@@ -60,7 +112,7 @@ impl EventBus {
     /// 创建总线。
     pub fn new() -> Self {
         Self {
-            senders: std::sync::Mutex::new(Vec::new()),
+            subscribers: Mutex::new(Vec::new()),
         }
     }
 
@@ -69,36 +121,64 @@ impl EventBus {
     /// 返回的订阅者是 [`EventSubscriber`] 的具体实现，外部按 trait 使用，
     /// 不需要引用具体类型。
     pub fn subscribe(&self) -> Box<dyn EventSubscriber> {
-        let (tx, rx) = std::sync::mpsc::channel();
-        // 锁中毒时恢复内部数据，避免单次 panic 导致总线永久不可用。
-        self.senders
+        let queue = Arc::new(SubscriberQueue::new());
+        self.subscribers
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .push(tx);
-        Box::new(MpscSubscriber { rx })
+            .push(Arc::downgrade(&queue));
+        Box::new(BoundedSubscriber { queue })
+    }
+
+    /// 所有存活订阅者累计被丢弃的事件数（供日志记录，F4.1）。
+    pub fn dropped_count(&self) -> usize {
+        let guard = self
+            .subscribers
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard
+            .iter()
+            .filter_map(|weak| weak.upgrade())
+            .map(|queue| queue.dropped())
+            .sum()
+    }
+
+    /// 当前存活订阅者数量（测试与诊断用）。
+    pub fn subscriber_count(&self) -> usize {
+        self.subscribers
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .iter()
+            .filter(|weak| weak.upgrade().is_some())
+            .count()
     }
 }
 
 impl EventPublisher for EventBus {
     fn publish(&self, event: AppEvent) {
         let mut guard = self
-            .senders
+            .subscribers
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        // 订阅者已全部释放时，移除失效的 sender，避免无限增长。
-        guard.retain(|tx| tx.send(event.clone()).is_ok());
+        // 订阅者已释放时回收失效弱引用；存活者逐个入队。
+        guard.retain(|weak| match weak.upgrade() {
+            Some(queue) => {
+                queue.push(event.clone());
+                true
+            }
+            None => false,
+        });
     }
 }
 
-/// 标准库通道实现的事件订阅者。
+/// 有界队列实现的事件订阅者。
 ///
 /// 仅作为 [`EventBus::subscribe`] 的返回类型存在，不对外公开名称。
-struct MpscSubscriber {
-    rx: Receiver<AppEvent>,
+struct BoundedSubscriber {
+    queue: Arc<SubscriberQueue>,
 }
 
-impl EventSubscriber for MpscSubscriber {
+impl EventSubscriber for BoundedSubscriber {
     fn try_recv(&mut self) -> Option<AppEvent> {
-        self.rx.try_recv().ok()
+        self.queue.pop()
     }
 }

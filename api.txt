@@ -99,6 +99,7 @@ impl<S: deskmat_core::config::ConfigStore> deskmat_core::config::ConfigStore for
 impl<S: deskmat_core::config::ConfigStore> deskmat_core::config::ConfigStore for deskmat_core::config::ValidatingConfigStore<S>
 impl<S: deskmat_core::config::ConfigStore> deskmat_core::config::ValidatingConfigStore<S>
 impl<S: deskmat_core::config::ConfigStore> deskmat_core::config::ValidatingConfigStore<S>
+pub const deskmat_core::bus::EVENT_QUEUE_CAPACITY: usize
 pub const deskmat_core::crash::SAFE_MODE_THRESHOLD: u32
 pub const deskmat_core::diagnostic::REDACTED: &str
 pub const deskmat_core::dispatch::UI_CALL_TIMEOUT: core::time::Duration
@@ -366,10 +367,12 @@ pub fn deskmat_core::appbar::AppBarHost::set_auto_hide(&mut self, bool) -> deskm
 pub fn deskmat_core::appbar::AppBarHost::set_bounds(&mut self, deskmat_core::types::Rect) -> deskmat_core::error::Result<()>
 pub fn deskmat_core::appbar::AppBarHost::unregister(&mut self) -> deskmat_core::error::Result<()>
 pub fn deskmat_core::bus::EventBus::default() -> Self
+pub fn deskmat_core::bus::EventBus::dropped_count(&self) -> usize
 pub fn deskmat_core::bus::EventBus::new() -> Self
 pub fn deskmat_core::bus::EventBus::publish(&self, deskmat_core::bus::AppEvent)
 pub fn deskmat_core::bus::EventBus::publish(&self, deskmat_core::bus::AppEvent)
 pub fn deskmat_core::bus::EventBus::subscribe(&self) -> alloc::boxed::Box<dyn deskmat_core::bus::EventSubscriber>
+pub fn deskmat_core::bus::EventBus::subscriber_count(&self) -> usize
 pub fn deskmat_core::bus::EventPublisher::publish(&self, deskmat_core::bus::AppEvent)
 pub fn deskmat_core::bus::EventSubscriber::try_recv(&mut self) -> core::option::Option<deskmat_core::bus::AppEvent>
 pub fn deskmat_core::config::ConfigChange::new(impl core::convert::Into<alloc::string::String>, core::option::Option<alloc::string::String>, core::option::Option<alloc::string::String>) -> Self

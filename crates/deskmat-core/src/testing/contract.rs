@@ -217,6 +217,7 @@ pub fn config_store_contract(store: &mut dyn ConfigStore) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::bus::EVENT_QUEUE_CAPACITY;
     use crate::testing::{
         FakeAppBar, FakeConfigStore, FakeEventPublisher, FakePluginStorage, FakeSurface,
         FakeThemeSource,
@@ -279,6 +280,51 @@ mod tests {
 
         assert!(first.try_recv().is_none(), "队列取空后不得重复推送");
         assert!(second.try_recv().is_none(), "队列取空后不得重复推送");
+    }
+
+    #[test]
+    fn event_bus_drops_oldest_when_over_capacity() {
+        let bus = EventBus::new();
+        let mut subscriber = bus.subscribe();
+
+        let total = EVENT_QUEUE_CAPACITY + 3;
+        for i in 0..total {
+            bus.publish(AppEvent::Custom(format!("{i}")));
+        }
+
+        assert_eq!(bus.dropped_count(), 3, "超出上限的最旧事件必须被丢弃");
+
+        // 队列只保留最后 CAPACITY 条：首条应是第 4 条（index 3）。
+        let first = subscriber.try_recv();
+        assert!(
+            matches!(first, Some(AppEvent::Custom(ref value)) if value == "3"),
+            "被淘汰的必须是最旧事件"
+        );
+        let mut remaining = 1;
+        while subscriber.try_recv().is_some() {
+            remaining += 1;
+        }
+        assert_eq!(
+            remaining, EVENT_QUEUE_CAPACITY,
+            "队列长度必须封顶在容量上限"
+        );
+    }
+
+    #[test]
+    fn slow_consumer_queue_stays_bounded() {
+        let bus = EventBus::new();
+        let _subscriber = bus.subscribe(); // 一直不消费
+
+        for i in 0..(EVENT_QUEUE_CAPACITY * 2) {
+            bus.publish(AppEvent::Custom(format!("{i}")));
+        }
+
+        assert_eq!(bus.subscriber_count(), 1, "存活订阅者不应被回收");
+        assert_eq!(
+            bus.dropped_count(),
+            EVENT_QUEUE_CAPACITY,
+            "慢消费者最多只保留上限条数，其余旧事件被淘汰"
+        );
     }
 
     #[test]
