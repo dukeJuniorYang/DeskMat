@@ -58,7 +58,7 @@ pub use crash::{startup_mode, CrashRecord, CrashTracker, SAFE_MODE_THRESHOLD};
 pub use dispatch::{AppBarHandle, SurfaceHandle, UiDispatcher, UiHost};
 pub use error::{Error, Result};
 pub use lifecycle::{AppState, StateMachine};
-pub use log::{FieldValue, Level, LevelFilter, LogField};
+pub use log::{FieldValue, Level, LevelFilter, LogField, LogFileStat, RetentionPolicy};
 pub use shutdown::{
     ShutdownAction, ShutdownController, ShutdownOutcome, ShutdownRecord, ShutdownStatus,
     SHUTDOWN_ACTION_TIMEOUT,

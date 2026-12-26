@@ -1,9 +1,10 @@
-//! 日志级别与级别过滤（对应清单 E1.1 / E1.2 / E1.3 的纯模型部分）。
+//! 日志级别、过滤、结构化字段与保留策略（对应清单 E1 / E3 / E2 的纯模型部分）。
 //!
-//! 本模块只定义级别、严重程度排序与最小级别过滤；实际日志订阅、落盘轮转和
-//! 格式化输出由组装层（shell）接入。core 不引入第三方日志依赖。
+//! 本模块只定义类型与纯决策；实际日志订阅、落盘轮转、文件删除由组装层（shell）
+//! 通过文件系统接入。core 不引入第三方日志依赖。
 
 use std::str::FromStr;
+use std::time::{Duration, SystemTime};
 
 /// 日志级别，按严重程度由低到高排序。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -150,6 +151,82 @@ impl LogField {
     }
 }
 
+/// 单个日志文件的信息（供保留策略做淘汰判断）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LogFileStat {
+    /// 文件名。
+    pub name: String,
+    /// 文件大小（字节）。
+    pub size: u64,
+    /// 最后修改时间。
+    pub last_modified: SystemTime,
+}
+
+/// 日志保留策略：总量上限与按天数保留。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RetentionPolicy {
+    /// 全部日志文件允许的总字节数上限。
+    pub max_total_bytes: u64,
+    /// 保留最近多少天的日志；超出的最旧文件优先删除。
+    pub retain_days: u64,
+}
+
+impl RetentionPolicy {
+    /// 以总量上限与保留天数构造策略。
+    pub fn new(max_total_bytes: u64, retain_days: u64) -> Self {
+        Self {
+            max_total_bytes,
+            retain_days,
+        }
+    }
+
+    /// 依据策略计算需要删除的文件名列表。
+    ///
+    /// 先删除超过保留天数的文件；若剩余总量仍超过上限，按最旧优先淘汰，
+    /// 直到总量回落到上限以内。`now` 为当前时间，便于测试可控。
+    pub fn evict_list(&self, files: &[LogFileStat], now: SystemTime) -> Vec<String> {
+        let mut sorted: Vec<&LogFileStat> = files.iter().collect();
+        sorted.sort_by_key(|f| f.last_modified);
+
+        let age_limit = Duration::from_secs(self.retain_days.saturating_mul(86_400));
+        let mut kept: Vec<&LogFileStat> = Vec::new();
+        let mut total: u64 = 0;
+        let mut evict = Vec::new();
+
+        for file in sorted {
+            let too_old = now
+                .duration_since(file.last_modified)
+                .ok()
+                .map(|age| age > age_limit)
+                .unwrap_or(false);
+
+            if too_old {
+                evict.push(file.name.clone());
+                continue;
+            }
+
+            kept.push(file);
+            total += file.size;
+        }
+
+        // 总量超限时淘汰最旧的文件，直到回落到上限以内。
+        while total > self.max_total_bytes {
+            let oldest = kept.remove(0);
+            evict.push(oldest.name.clone());
+            total -= oldest.size;
+        }
+
+        evict
+    }
+}
+
+impl Default for RetentionPolicy {
+    /// 默认：总量上限 100 MiB，保留最近 7 天。
+    fn default() -> Self {
+        Self::new(100 * 1024 * 1024, 7)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -223,5 +300,74 @@ mod tests {
         assert_eq!(FieldValue::Text("x".into()).as_str(), "x");
         assert_eq!(FieldValue::Number(7).as_str(), "7");
         assert_eq!(FieldValue::Boolean(false).as_str(), "false");
+    }
+
+    #[test]
+    fn evicts_files_past_retain_days() {
+        let now = SystemTime::now();
+        let old = now - Duration::from_secs(20 * 86_400);
+        let recent = now - Duration::from_secs(600);
+        let files = [
+            LogFileStat {
+                name: "old.log".into(),
+                size: 100,
+                last_modified: old,
+            },
+            LogFileStat {
+                name: "recent.log".into(),
+                size: 100,
+                last_modified: recent,
+            },
+        ];
+        let evict = RetentionPolicy::default().evict_list(&files, now);
+        assert_eq!(evict, vec!["old.log"]);
+    }
+
+    #[test]
+    fn evicts_oldest_when_over_total_limit() {
+        let now = SystemTime::now();
+        let newer = now - Duration::from_secs(3600);
+        let older = now - Duration::from_secs(7200);
+        let files = [
+            LogFileStat {
+                name: "newer.log".into(),
+                size: 60 * 1024 * 1024,
+                last_modified: newer,
+            },
+            LogFileStat {
+                name: "older.log".into(),
+                size: 60 * 1024 * 1024,
+                last_modified: older,
+            },
+        ];
+        let policy = RetentionPolicy::new(100 * 1024 * 1024, 365);
+        let evict = policy.evict_list(&files, now);
+        assert_eq!(evict, vec!["older.log"]);
+    }
+
+    #[test]
+    fn keeps_all_under_limit() {
+        let now = SystemTime::now();
+        let files = [
+            LogFileStat {
+                name: "a.log".into(),
+                size: 100,
+                last_modified: now,
+            },
+            LogFileStat {
+                name: "b.log".into(),
+                size: 200,
+                last_modified: now,
+            },
+        ];
+        let evict = RetentionPolicy::default().evict_list(&files, now);
+        assert!(evict.is_empty());
+    }
+
+    #[test]
+    fn default_policy_is_100mib_seven_days() {
+        let policy = RetentionPolicy::default();
+        assert_eq!(policy.max_total_bytes, 100 * 1024 * 1024);
+        assert_eq!(policy.retain_days, 7);
     }
 }

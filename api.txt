@@ -24,6 +24,8 @@ impl core::default::Default for deskmat_core::lifecycle::StateMachine
 impl core::default::Default for deskmat_core::lifecycle::StateMachine
 impl core::default::Default for deskmat_core::log::LevelFilter
 impl core::default::Default for deskmat_core::log::LevelFilter
+impl core::default::Default for deskmat_core::log::RetentionPolicy
+impl core::default::Default for deskmat_core::log::RetentionPolicy
 impl core::fmt::Debug for deskmat_core::dispatch::AppBarHandle
 impl core::fmt::Debug for deskmat_core::dispatch::AppBarHandle
 impl core::fmt::Debug for deskmat_core::dispatch::SurfaceHandle
@@ -57,6 +59,8 @@ impl deskmat_core::log::LevelFilter
 impl deskmat_core::log::LevelFilter
 impl deskmat_core::log::LogField
 impl deskmat_core::log::LogField
+impl deskmat_core::log::RetentionPolicy
+impl deskmat_core::log::RetentionPolicy
 impl deskmat_core::plugin::Manifest
 impl deskmat_core::shutdown::ShutdownAction
 impl deskmat_core::shutdown::ShutdownAction
@@ -153,8 +157,16 @@ pub deskmat_core::log::Level::Trace
 pub deskmat_core::log::Level::Warn
 pub deskmat_core::log::LogField::key: alloc::string::String
 pub deskmat_core::log::LogField::value: deskmat_core::log::FieldValue
+pub deskmat_core::log::LogFileStat::last_modified: std::time::SystemTime
+pub deskmat_core::log::LogFileStat::name: alloc::string::String
+pub deskmat_core::log::LogFileStat::size: u64
+pub deskmat_core::log::RetentionPolicy::max_total_bytes: u64
+pub deskmat_core::log::RetentionPolicy::retain_days: u64
 pub deskmat_core::LogField::key: alloc::string::String
 pub deskmat_core::LogField::value: deskmat_core::log::FieldValue
+pub deskmat_core::LogFileStat::last_modified: std::time::SystemTime
+pub deskmat_core::LogFileStat::name: alloc::string::String
+pub deskmat_core::LogFileStat::size: u64
 pub deskmat_core::plugin::Manifest::capabilities: alloc::vec::Vec<alloc::string::String>
 pub deskmat_core::plugin::Manifest::display_name: alloc::string::String
 pub deskmat_core::plugin::Manifest::icon: alloc::string::String
@@ -168,6 +180,8 @@ pub deskmat_core::Rect::h: i32
 pub deskmat_core::Rect::w: i32
 pub deskmat_core::Rect::x: i32
 pub deskmat_core::Rect::y: i32
+pub deskmat_core::RetentionPolicy::max_total_bytes: u64
+pub deskmat_core::RetentionPolicy::retain_days: u64
 pub deskmat_core::shutdown::ShutdownOutcome::already_closed: bool
 pub deskmat_core::shutdown::ShutdownOutcome::records: alloc::vec::Vec<deskmat_core::shutdown::ShutdownRecord>
 pub deskmat_core::shutdown::ShutdownOutcome::succeeded: bool
@@ -347,6 +361,12 @@ pub fn deskmat_core::log::LogField::number(impl core::convert::Into<alloc::strin
 pub fn deskmat_core::log::LogField::number(impl core::convert::Into<alloc::string::String>, i64) -> Self
 pub fn deskmat_core::log::LogField::text(impl core::convert::Into<alloc::string::String>, impl core::convert::Into<alloc::string::String>) -> Self
 pub fn deskmat_core::log::LogField::text(impl core::convert::Into<alloc::string::String>, impl core::convert::Into<alloc::string::String>) -> Self
+pub fn deskmat_core::log::RetentionPolicy::default() -> Self
+pub fn deskmat_core::log::RetentionPolicy::default() -> Self
+pub fn deskmat_core::log::RetentionPolicy::evict_list(&self, &[deskmat_core::log::LogFileStat], std::time::SystemTime) -> alloc::vec::Vec<alloc::string::String>
+pub fn deskmat_core::log::RetentionPolicy::evict_list(&self, &[deskmat_core::log::LogFileStat], std::time::SystemTime) -> alloc::vec::Vec<alloc::string::String>
+pub fn deskmat_core::log::RetentionPolicy::new(u64, u64) -> Self
+pub fn deskmat_core::log::RetentionPolicy::new(u64, u64) -> Self
 pub fn deskmat_core::plugin::Manifest::new(impl core::convert::Into<alloc::string::String>, impl core::convert::Into<alloc::string::String>, impl core::convert::Into<alloc::string::String>, impl core::convert::Into<alloc::string::String>) -> Self
 pub fn deskmat_core::plugin::Manifest::with_capabilities(self, alloc::vec::Vec<alloc::string::String>) -> Self
 pub fn deskmat_core::plugin::Manifest::with_preview(self, deskmat_core::plugin::PreviewKind) -> Self
@@ -440,7 +460,11 @@ pub struct deskmat_core::LevelFilter
 pub struct deskmat_core::lifecycle::StateMachine
 pub struct deskmat_core::log::LevelFilter
 pub struct deskmat_core::log::LogField
+pub struct deskmat_core::log::LogFileStat
+pub struct deskmat_core::log::RetentionPolicy
 pub struct deskmat_core::LogField
+pub struct deskmat_core::LogFileStat
+pub struct deskmat_core::RetentionPolicy
 pub struct deskmat_core::shutdown::ShutdownAction
 pub struct deskmat_core::shutdown::ShutdownController
 pub struct deskmat_core::shutdown::ShutdownOutcome
