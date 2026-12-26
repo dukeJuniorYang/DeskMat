@@ -172,7 +172,9 @@ impl MakeWriter<'_> for SharedSink {
 
 /// 初始化日志落盘：建好目录、按保留策略淘汰旧日志、绑定文件写入目标。
 ///
-/// 级别最小阈值取自环境变量 `DESKMAT_LOG`，缺失或非法时回退到 Info。
+/// 级别与模块过滤取自环境变量 `DESKMAT_LOG`，支持 tracing 指令语法：既可以是
+/// 单个级别（如 `info`），也可以是级别叠加模块前缀指令（如
+/// `info,deskmat_shell::log=debug`）；缺失、为空或非法时回退到 Info。
 pub fn init_logging() -> Result<(), String> {
     let dir = resolve_log_dir().map_err(|e| e.to_string())?;
     fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
@@ -184,8 +186,11 @@ pub fn init_logging() -> Result<(), String> {
         RotatingFile::open(dir).map_err(|e| e.to_string())?,
     )));
 
-    let minimum = LevelFilter::from_env("DESKMAT_LOG").minimum();
-    let filter = EnvFilter::new(minimum.as_str());
+    let filter = match env::var("DESKMAT_LOG") {
+        Ok(raw) if !raw.trim().is_empty() => EnvFilter::try_new(raw.trim())
+            .unwrap_or_else(|_| EnvFilter::new(LevelFilter::default().minimum().as_str())),
+        _ => EnvFilter::new(LevelFilter::default().minimum().as_str()),
+    };
 
     let subscriber = Registry::default()
         .with(layer().with_writer(sink).json())

@@ -252,8 +252,8 @@ E1 日志 ──> E3 结构化字段 ──> E4 性能埋点
 
 - [x] **E1.1** 统一日志门面
   - 验收：全项目使用 `tracing`，无 `println!` / `eprintln!`（除入口错误提示）（core 提供级别/过滤模型；shell 已绑定 tracing 订阅落盘，仅剩 main.rs 入口错误提示的 eprintln）
-- [~] **E1.2** 模块标识
-  - 验收：每条日志含模块 target，可按模块过滤（target 作为日志参数；按模块过滤的订阅层留 shell）
+- [x] **E1.2** 模块标识
+  - 验收：每条日志含模块 target，可按模块过滤。JSONL 事件自动携带 `target`（模块路径前缀）；`DESKMAT_LOG` 支持 tracing 指令语法，可叠加模块前缀级别过滤，非法指令回退 Info。
 - [x] **E1.3** 级别可配置
   - 验收：通过环境变量或配置可调整日志级别，无需重新编译（`LevelFilter::from_env` 从环境变量读取最小级别，默认 Info）
 
@@ -267,7 +267,7 @@ E1 日志 ──> E3 结构化字段 ──> E4 性能埋点
 ### E3 结构化字段（P2）
 
 - [~] **E3.1** 关键字段结构化
-  - 验收：插件相关日志含 `plugin_id` 字段；性能日志含 `duration_ms` 字段（`LogField` 类型化承载文本/整数/布尔；实际挂载字段留 shell 订阅层）
+  - 验收：插件相关日志含 `plugin_id` 字段；性能日志含 `duration_ms` 字段（`LogField` 类型化承载文本/整数/布尔；core 模型已就绪，plugin_id/duration_ms 的实际挂载等待插件运行时与 E4 性能埋点等生产者路径落地）
 - [x] **E3.2** 可查询
   - 验收：日志为 JSON 或可解析格式，能按字段过滤。shell 订阅层以换行分隔 JSON（JSONL）落盘，事件字段收纳在 `fields` 节点下，可按字段名检索过滤。
 
