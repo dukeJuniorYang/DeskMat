@@ -3,6 +3,7 @@
 //! 只负责调用组装层，不做任何其他事情。
 
 mod app;
+mod log;
 
 fn main() {
     if let Err(err) = run() {
@@ -12,6 +13,8 @@ fn main() {
 }
 
 fn run() -> deskmat_core::error::Result<()> {
+    log::init_logging()
+        .map_err(|e| deskmat_core::error::Error::InvalidState(format!("初始化日志失败: {e}")))?;
     let mut app = app::App::build()?;
     app.run()
 }

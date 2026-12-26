@@ -11,11 +11,14 @@ license = "MIT OR Apache-2.0"
 deskmat-core = { path = "crates/deskmat-core" }
 deskmat-platform-win32 = { path = "crates/deskmat-platform-win32" }
 thiserror = "2"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "time"] }
 windows = { version = "0.58", features = [
     "Win32_Foundation",
     "Win32_Graphics_Gdi",
     "Win32_System_LibraryLoader",
     "Win32_System_Registry",
+    "Win32_System_SystemInformation",
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
 ] }

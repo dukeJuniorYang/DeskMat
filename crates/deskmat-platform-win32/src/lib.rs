@@ -29,9 +29,11 @@ pub mod appbar;
 pub mod dispatcher;
 pub mod error;
 pub mod theme;
+pub mod time;
 pub mod window;
 
 pub use appbar::Win32AppBar;
 pub use dispatcher::Win32UiDispatcher;
 pub use theme::RegistryThemeSource;
+pub use time::local_date;
 pub use window::Win32Window;

@@ -250,8 +250,8 @@ E1 日志 ──> E3 结构化字段 ──> E4 性能埋点
 
 ### E1 日志（P2）
 
-- [~] **E1.1** 统一日志门面
-  - 验收：全项目使用 `tracing`，无 `println!` / `eprintln!`（除入口错误提示）（core 提供级别/过滤模型；tracing 订阅与统一输出留 shell 接入，shell 现存 eprintln 待替换）
+- [x] **E1.1** 统一日志门面
+  - 验收：全项目使用 `tracing`，无 `println!` / `eprintln!`（除入口错误提示）（core 提供级别/过滤模型；shell 已绑定 tracing 订阅落盘，仅剩 main.rs 入口错误提示的 eprintln）
 - [~] **E1.2** 模块标识
   - 验收：每条日志含模块 target，可按模块过滤（target 作为日志参数；按模块过滤的订阅层留 shell）
 - [x] **E1.3** 级别可配置
@@ -259,10 +259,10 @@ E1 日志 ──> E3 结构化字段 ──> E4 性能埋点
 
 ### E2 落盘与轮转（P2）
 
-- [~] **E2.1** 日志落盘
-  - 验收：日志写入 `%LOCALAPPDATA%\DeskMat\logs\`，按天滚动（core 保留策略模型就绪；目录解析、落盘写入与按天轮转留 shell/订阅层）
-- [~] **E2.2** 总量有上限
-  - 验收：日志总量超过设定上限（如 100MB）时，最旧的文件被删除（`RetentionPolicy::evict_list` 按上限删最旧；文件删除 IO 在 shell）
+- [x] **E2.1** 日志落盘
+  - 验收：日志写入 `%LOCALAPPDATA%\DeskMat\logs\`，按天滚动（目录解析、落盘追加与跨日期按天轮转已在 shell `log.rs`；core 提供保留策略模型）
+- [x] **E2.2** 总量有上限
+  - 验收：日志总量超过设定上限（如 100MB）时，最旧的文件被删除（`RetentionPolicy::evict_list` 按上限/超龄淘汰，`remove_file` 删除 IO 已在 shell）
 
 ### E3 结构化字段（P2）
 

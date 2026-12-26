@@ -171,13 +171,13 @@ impl App {
         self.bus.publish(AppEvent::ThemeChanged);
 
         let theme = self.theme_source.current();
-        eprintln!(
-            "DeskMat 已启动：{} / accent=#{:06X}",
-            match theme.mode {
-                deskmat_core::types::ThemeMode::Light => "浅色",
-                deskmat_core::types::ThemeMode::Dark => "深色",
+        tracing::info!(
+            mode = match theme.mode {
+                deskmat_core::types::ThemeMode::Light => "light",
+                deskmat_core::types::ThemeMode::Dark => "dark",
             },
-            theme.accent
+            accent = format!("#{:06X}", theme.accent),
+            "DeskMat 已启动"
         );
 
         // 克隆一份投递器，避免在循环里同时借用 self.host 与 self.dispatcher
