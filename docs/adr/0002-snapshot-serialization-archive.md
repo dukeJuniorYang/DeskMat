@@ -94,8 +94,9 @@ shell 用字符串拼接自行产出 JSON。
 
 ## 7. 后续实现清单（待落地）
 
-- [ ] shell 增加快照 DTO 与到 serde_json::Value / JSON 的映射
-- [ ] shell 增加标准库 STORE-only ZIP 写入（CRC32 + 本地头 + 中央目录 + EOCD）
-- [ ] 导出函数：组装脱敏快照 → 序列化 JSON → 写入 zip 到诊断目录
-- [ ] ZIP 往返读回单测（条目、CRC32、内容一致性）
+- [x] shell 增加快照到 serde_json::Value / JSON 的映射
+- [x] shell 增加标准库 STORE-only ZIP 写入（CRC32 + 本地头 + 中央目录 + EOCD）
+- [x] 导出函数：组装脱敏快照 → 序列化 JSON → 写入 zip 到诊断目录
+- [x] ZIP 往返读回单测（条目、CRC32、内容一致性）
 - [ ] 接入触发动作（菜单/快捷键）前，导出函数保持 `#[allow(dead_code)]`
+- [ ] 插件 / 配置汇总待对应子系统落地后回填快照
