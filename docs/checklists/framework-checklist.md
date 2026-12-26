@@ -100,12 +100,12 @@ E1 日志 ──> E3 结构化字段 ──> E4 性能埋点
 
 ### B1 应用状态机（P1）
 
-- [ ] **B1.1** 状态已枚举并类型化
-  - 验收：存在 `AppState` 枚举，含 `Starting / Running / Suspended / ShuttingDown / Crashed / SafeMode`
-- [ ] **B1.2** 非法转换被拒绝
-  - 验收：`Running → Starting` 这类非法转换有明确错误，不会静默通过
-- [ ] **B1.3** 状态可查询
-  - 验收：任一时刻能读取当前状态；诊断导出中包含状态
+- [x] **B1.1** 状态已枚举并类型化
+  - 验收：存在 `AppState` 枚举，含 `Starting / Running / Suspended / ShuttingDown / Crashed / SafeMode`（`core/src/lifecycle.rs`，`#[non_exhaustive]`）
+- [x] **B1.2** 非法转换被拒绝
+  - 验收：`Running → Starting` 这类非法转换有明确错误，不会静默通过（`StateMachine::transition` 校验转换表，非法返回 `Error::InvalidState`；含单元测试）
+- [~] **B1.3** 状态可查询
+  - 验收：任一时刻能读取当前状态（`StateMachine::state()` 已提供）；诊断导出中包含状态（随 E5 诊断快照落地时接入）
 
 ### B2 启动顺序（P1）
 

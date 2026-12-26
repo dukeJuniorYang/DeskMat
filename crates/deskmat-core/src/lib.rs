@@ -23,6 +23,7 @@
 //! | [`plugin`] | 插件契约与宿主上下文 |
 //! | [`bus`] | 模块间事件总线 |
 //! | [`dispatch`] | UI 线程投递与跨线程句柄 |
+//! | [`lifecycle`] | 应用生命周期状态机 |
 //!
 //! ## 线程模型
 //!
@@ -34,6 +35,7 @@ pub mod appbar;
 pub mod bus;
 pub mod dispatch;
 pub mod error;
+pub mod lifecycle;
 pub mod plugin;
 pub mod surface;
 pub mod theme;
@@ -44,4 +46,5 @@ pub mod testing;
 
 pub use dispatch::{AppBarHandle, SurfaceHandle, UiDispatcher, UiHost};
 pub use error::{Error, Result};
+pub use lifecycle::{AppState, StateMachine};
 pub use types::{Edge, Rect, ThemeMode};

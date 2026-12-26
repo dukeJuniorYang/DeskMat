@@ -3,9 +3,11 @@
 # 说明: 仅记录生产默认特征集（不含 testing feature 的测试替身与契约函数）。
 # 比对: scripts/check-api.ps1 重新生成清单并与本文件比对；CI 中意外新增/删除公开符号即失败。
 #
+#[non_exhaustive] pub enum deskmat_core::AppState
 #[non_exhaustive] pub enum deskmat_core::bus::AppEvent
 #[non_exhaustive] pub enum deskmat_core::Error
 #[non_exhaustive] pub enum deskmat_core::error::Error
+#[non_exhaustive] pub enum deskmat_core::lifecycle::AppState
 #[non_exhaustive] pub enum deskmat_core::plugin::PreviewKind
 #[non_exhaustive] pub struct deskmat_core::dispatch::AppBarId(pub u64)
 #[non_exhaustive] pub struct deskmat_core::dispatch::SurfaceId(pub u64)
@@ -14,6 +16,8 @@
 #[non_exhaustive] pub struct deskmat_core::theme::Theme
 #[non_exhaustive] pub struct deskmat_core::types::Rect
 impl core::default::Default for deskmat_core::bus::EventBus
+impl core::default::Default for deskmat_core::lifecycle::StateMachine
+impl core::default::Default for deskmat_core::lifecycle::StateMachine
 impl core::fmt::Debug for deskmat_core::dispatch::AppBarHandle
 impl core::fmt::Debug for deskmat_core::dispatch::AppBarHandle
 impl core::fmt::Debug for deskmat_core::dispatch::SurfaceHandle
@@ -27,12 +31,22 @@ impl deskmat_core::dispatch::AppBarId
 impl deskmat_core::dispatch::SurfaceHandle
 impl deskmat_core::dispatch::SurfaceHandle
 impl deskmat_core::dispatch::SurfaceId
+impl deskmat_core::lifecycle::AppState
+impl deskmat_core::lifecycle::AppState
+impl deskmat_core::lifecycle::StateMachine
+impl deskmat_core::lifecycle::StateMachine
 impl deskmat_core::plugin::Manifest
 impl deskmat_core::theme::Theme
 impl deskmat_core::types::Rect
 impl deskmat_core::types::Rect
 pub const deskmat_core::dispatch::UI_CALL_TIMEOUT: core::time::Duration
 pub const deskmat_core::theme::Theme::DARK: Self
+pub deskmat_core::AppState::Crashed
+pub deskmat_core::AppState::Running
+pub deskmat_core::AppState::SafeMode
+pub deskmat_core::AppState::ShuttingDown
+pub deskmat_core::AppState::Starting
+pub deskmat_core::AppState::Suspended
 pub deskmat_core::bus::AppEvent::Custom(alloc::string::String)
 pub deskmat_core::bus::AppEvent::DisplayChanged
 pub deskmat_core::bus::AppEvent::PluginActivated(alloc::string::String)
@@ -63,6 +77,12 @@ pub deskmat_core::Error::Plugin(alloc::string::String)
 pub deskmat_core::Error::Protocol(alloc::string::String)
 pub deskmat_core::Error::Timeout(alloc::string::String)
 pub deskmat_core::Error::Unsupported(alloc::string::String)
+pub deskmat_core::lifecycle::AppState::Crashed
+pub deskmat_core::lifecycle::AppState::Running
+pub deskmat_core::lifecycle::AppState::SafeMode
+pub deskmat_core::lifecycle::AppState::ShuttingDown
+pub deskmat_core::lifecycle::AppState::Starting
+pub deskmat_core::lifecycle::AppState::Suspended
 pub deskmat_core::plugin::Manifest::capabilities: alloc::vec::Vec<alloc::string::String>
 pub deskmat_core::plugin::Manifest::display_name: alloc::string::String
 pub deskmat_core::plugin::Manifest::icon: alloc::string::String
@@ -146,6 +166,16 @@ pub fn deskmat_core::dispatch::UiDispatcher::is_ui_thread(&self) -> bool
 pub fn deskmat_core::dispatch::UiDispatcher::post(&self, deskmat_core::dispatch::UiJob) -> deskmat_core::error::Result<()>
 pub fn deskmat_core::dispatch::UiHost::appbar_mut(&mut self, deskmat_core::dispatch::AppBarId) -> core::option::Option<&mut (dyn deskmat_core::appbar::AppBarHost + 'static)>
 pub fn deskmat_core::dispatch::UiHost::surface_mut(&mut self, deskmat_core::dispatch::SurfaceId) -> core::option::Option<&mut (dyn deskmat_core::surface::Surface + 'static)>
+pub fn deskmat_core::lifecycle::AppState::can_transition(self, deskmat_core::lifecycle::AppState) -> bool
+pub fn deskmat_core::lifecycle::AppState::can_transition(self, deskmat_core::lifecycle::AppState) -> bool
+pub fn deskmat_core::lifecycle::StateMachine::default() -> Self
+pub fn deskmat_core::lifecycle::StateMachine::default() -> Self
+pub fn deskmat_core::lifecycle::StateMachine::new() -> Self
+pub fn deskmat_core::lifecycle::StateMachine::new() -> Self
+pub fn deskmat_core::lifecycle::StateMachine::state(&self) -> deskmat_core::lifecycle::AppState
+pub fn deskmat_core::lifecycle::StateMachine::state(&self) -> deskmat_core::lifecycle::AppState
+pub fn deskmat_core::lifecycle::StateMachine::transition(&mut self, deskmat_core::lifecycle::AppState) -> deskmat_core::error::Result<()>
+pub fn deskmat_core::lifecycle::StateMachine::transition(&mut self, deskmat_core::lifecycle::AppState) -> deskmat_core::error::Result<()>
 pub fn deskmat_core::plugin::Manifest::new(impl core::convert::Into<alloc::string::String>, impl core::convert::Into<alloc::string::String>, impl core::convert::Into<alloc::string::String>, impl core::convert::Into<alloc::string::String>) -> Self
 pub fn deskmat_core::plugin::Manifest::with_capabilities(self, alloc::vec::Vec<alloc::string::String>) -> Self
 pub fn deskmat_core::plugin::Manifest::with_preview(self, deskmat_core::plugin::PreviewKind) -> Self
@@ -185,6 +215,7 @@ pub mod deskmat_core::appbar
 pub mod deskmat_core::bus
 pub mod deskmat_core::dispatch
 pub mod deskmat_core::error
+pub mod deskmat_core::lifecycle
 pub mod deskmat_core::plugin
 pub mod deskmat_core::surface
 pub mod deskmat_core::theme
@@ -193,6 +224,8 @@ pub struct deskmat_core::AppBarHandle
 pub struct deskmat_core::bus::EventBus
 pub struct deskmat_core::dispatch::AppBarHandle
 pub struct deskmat_core::dispatch::SurfaceHandle
+pub struct deskmat_core::lifecycle::StateMachine
+pub struct deskmat_core::StateMachine
 pub struct deskmat_core::SurfaceHandle
 pub trait deskmat_core::appbar::AppBarHost
 pub trait deskmat_core::bus::EventPublisher: core::marker::Send + core::marker::Sync
