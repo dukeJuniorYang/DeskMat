@@ -15,8 +15,11 @@
 //! 窗口与 AppBar 对象都装在 [`Host`] 里，**只在本线程（UI 线程）访问**。
 //! 其他线程拿到的只有 `SurfaceHandle` / `AppBarHandle`，它们的调用会被投递回
 //! 消息循环执行。`App` 因此不是 `Send`，无法被整体搬到别的线程。
-
-#![allow(unsafe_code)]
+//!
+//! ## unsafe 策略
+//!
+//! 本 crate 不开 crate 级豁免；需要调 Win32 的地方各自标注 `#[allow(unsafe_code)]`，
+//! 且必须写明安全前提。
 
 use deskmat_core::appbar::AppBarHost;
 use deskmat_core::bus::{AppEvent, EventBus, EventPublisher};
@@ -54,12 +57,12 @@ impl Host {
 
     fn add_surface(&mut self, surface: Box<dyn Surface>) -> SurfaceId {
         self.surfaces.push(Some(surface));
-        SurfaceId(self.surfaces.len() as u64 - 1)
+        SurfaceId::new(self.surfaces.len() as u64 - 1)
     }
 
     fn add_appbar(&mut self, appbar: Box<dyn AppBarHost>) -> AppBarId {
         self.appbars.push(Some(appbar));
-        AppBarId(self.appbars.len() as u64 - 1)
+        AppBarId::new(self.appbars.len() as u64 - 1)
     }
 }
 
@@ -173,25 +176,7 @@ impl App {
 
         // 克隆一份投递器，避免在循环里同时借用 self.host 与 self.dispatcher
         let dispatcher = Arc::clone(&self.dispatcher);
-        let mut msg = MSG::default();
-
-        // 每轮先清空投递队列，再阻塞等消息：PostMessageW 会立刻唤醒 GetMessageW，
-        // 所以跨线程任务的最坏延迟就是一次消息往返。
-        // SAFETY: 参数合法，msg 指向有效本地变量。
-        unsafe {
-            loop {
-                dispatcher.drain(&mut self.host)?;
-                if !GetMessageW(&mut msg, None, 0, 0).as_bool() {
-                    break;
-                }
-                let _ = TranslateMessage(&msg);
-                DispatchMessageW(&msg);
-            }
-        }
-
-        // 退出前把残留任务跑完，避免句柄调用永远等超时
-        dispatcher.drain(&mut self.host)?;
-        Ok(())
+        pump_messages(&dispatcher, &mut self.host)
     }
 
     /// 当前主题快照，供 UI 层使用。
@@ -212,6 +197,31 @@ impl Drop for App {
     }
 }
 
+/// 运行 Win32 消息循环，是 shell 里唯一直接调用消息 API 的地方。
+///
+/// 每轮先清空投递队列，再阻塞等消息：`PostMessageW` 会立刻唤醒 `GetMessageW`，
+/// 所以跨线程任务的最坏延迟就是一次消息往返。退出前再清一次，避免句柄调用等超时。
+#[allow(unsafe_code)]
+fn pump_messages(dispatcher: &Win32UiDispatcher, host: &mut Host) -> Result<()> {
+    let mut msg = MSG::default();
+
+    // SAFETY: 参数合法，msg 指向有效本地变量；消息循环在本线程（UI 线程）上运行。
+    unsafe {
+        loop {
+            dispatcher.drain(host)?;
+            if !GetMessageW(&mut msg, None, 0, 0).as_bool() {
+                break;
+            }
+            let _ = TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+    }
+
+    dispatcher.drain(host)?;
+    Ok(())
+}
+
+#[allow(unsafe_code)]
 fn screen_width() -> i32 {
     // SAFETY: 纯查询函数。
     unsafe {
@@ -221,6 +231,7 @@ fn screen_width() -> i32 {
     }
 }
 
+#[allow(unsafe_code)]
 fn screen_height() -> i32 {
     // SAFETY: 纯查询函数。
     unsafe {

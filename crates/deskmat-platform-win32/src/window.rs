@@ -44,6 +44,7 @@ pub struct Win32Window {
     ui_thread: ThreadId,
 }
 
+#[allow(unsafe_code)]
 impl Win32Window {
     /// 创建窗口（不显示）。**必须在 UI 线程上调用。**
     pub fn create(title: &str, bounds: Rect) -> Result<Self> {
@@ -108,6 +109,7 @@ impl Win32Window {
     }
 }
 
+#[allow(unsafe_code)]
 impl Surface for Win32Window {
     fn show(&self) -> Result<()> {
         self.ensure_ui_thread()?;
@@ -174,6 +176,7 @@ impl Surface for Win32Window {
     }
 }
 
+#[allow(unsafe_code)]
 impl Drop for Win32Window {
     fn drop(&mut self) {
         // SAFETY: hwnd 有效。
@@ -188,6 +191,7 @@ impl Drop for Win32Window {
 /// # Safety
 ///
 /// 由系统调用，参数由系统保证有效。
+#[allow(unsafe_code)]
 unsafe extern "system" fn wndproc(
     hwnd: HWND,
     msg: u32,

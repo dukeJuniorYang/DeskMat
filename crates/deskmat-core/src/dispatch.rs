@@ -22,18 +22,39 @@ use std::time::Duration;
 pub const UI_CALL_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// 表面在 [`UiHost`] 登记表里的编号。
+///
+/// 标记 `#[non_exhaustive]`：编号的底层表示可能变化（例如换成代际编号），
+/// 外部一律用 [`SurfaceId::new`] 构造。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub struct SurfaceId(
     /// 登记表下标。
     pub u64,
 );
 
+impl SurfaceId {
+    /// 用原始编号构造。
+    pub fn new(raw: u64) -> Self {
+        Self(raw)
+    }
+}
+
 /// AppBar 在 [`UiHost`] 登记表里的编号。
+///
+/// 标记 `#[non_exhaustive]`，理由同 [`SurfaceId`]。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub struct AppBarId(
     /// 登记表下标。
     pub u64,
 );
+
+impl AppBarId {
+    /// 用原始编号构造。
+    pub fn new(raw: u64) -> Self {
+        Self(raw)
+    }
+}
 
 /// UI 线程持有的界面对象登记表。
 ///
@@ -86,8 +107,8 @@ where
 
     match rx.recv_timeout(UI_CALL_TIMEOUT) {
         Ok(result) => result,
-        Err(_) => Err(Error::InvalidState(format!(
-            "等待 UI 线程响应超时（{} ms），消息循环可能已卡死",
+        Err(_) => Err(Error::Timeout(format!(
+            "等待 UI 线程响应超过 {} ms，消息循环可能已卡死",
             UI_CALL_TIMEOUT.as_millis()
         ))),
     }

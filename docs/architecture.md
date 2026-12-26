@@ -68,7 +68,9 @@ pub trait Surface { fn hwnd(&self) -> HWND; }
 
 ### 4. `unsafe` 只允许出现在 `platform-win32`
 
-`workspace.lints.rust.unsafe_code = "deny"`，只有平台 crate 用 `#![allow(unsafe_code)]` 打开，且每个 `unsafe` 块必须写明安全前提。
+`workspace.lints.rust.unsafe_code = "deny"`，**没有任何 crate 开 `#![allow(unsafe_code)]`**：
+每个需要 `unsafe` 的 `impl` 块或函数各自 `#[allow(unsafe_code)]`，新增 unsafe 点必须显式打开，
+且块内必须写明安全前提。这样 `unsafe` 的分布是可以被检索和审计的。
 
 ### 5. 插件只能通过 `PluginContext` 影响宿主
 
@@ -132,9 +134,11 @@ impl Surface for FakeSurface {
 - [x] `platform-win32`：appbar / window / theme / dispatcher 四个实现
 - [x] `shell`：组装 + 消息循环 + 投递队列
 - [x] 线程模型：端口 trait 不带 `Send`/`Sync`，跨线程只给句柄，全仓 `unsafe impl Send` 为 0
+- [x] 错误模型：`Error` 覆盖权限/配置/协议/超时/IO，全部公开类型带 `#[non_exhaustive]`
+- [x] 文档门禁：`missing_docs = "deny"`、`unsafe_code = "deny"` 且不开 crate 级豁免，`cargo doc` 无警告
+- [x] `docs/threading.md`（UI 线程规则文档）
 - [x] `core` 单元测试 5 条（含真实跨线程投递），`cargo test -p deskmat-core` 通过
 - [x] 冒烟测试：appbar 成功注册并显示，主题读取正确
 - [x] `cargo clippy --workspace --all-targets -- -D warnings` 零警告
-- [ ] `docs/threading.md`（UI 线程规则文档）
 - [ ] Slint UI 层
 - [ ] 插件运行时（wasmtime）

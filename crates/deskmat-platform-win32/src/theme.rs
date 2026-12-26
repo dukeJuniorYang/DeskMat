@@ -50,7 +50,7 @@ impl RegistryThemeSource {
             ThemeMode::Dark
         };
         let accent = read_dword(DWM_SUBKEY, ACCENT_COLOR_VALUE).unwrap_or(0x00_78_D4);
-        Theme { mode, accent }
+        Theme::new(mode, accent)
     }
 }
 
@@ -72,6 +72,7 @@ impl ThemeSource for RegistryThemeSource {
 }
 
 /// 读取一个 `REG_DWORD` 值；不存在或失败时返回 `None`。
+#[allow(unsafe_code)]
 fn read_dword(subkey: PCWSTR, value: PCWSTR) -> Option<u32> {
     // SAFETY: subkey/value 指向有效静态字符串；data 与 size 均为有效本地变量。
     unsafe {

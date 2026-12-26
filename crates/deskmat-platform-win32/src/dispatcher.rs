@@ -86,6 +86,7 @@ impl Win32UiDispatcher {
     }
 }
 
+#[allow(unsafe_code)]
 impl UiDispatcher for Win32UiDispatcher {
     fn post(&self, job: UiJob) -> Result<()> {
         let raw = self.hwnd.load(Ordering::Acquire);

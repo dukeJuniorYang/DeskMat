@@ -6,7 +6,10 @@
 use std::sync::mpsc::{Receiver, Sender};
 
 /// 应用级事件。
+///
+/// 标记 `#[non_exhaustive]`：事件目录会随功能扩展，订阅方必须保留 `_` 分支。
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum AppEvent {
     /// 系统主题发生变化。
     ThemeChanged,

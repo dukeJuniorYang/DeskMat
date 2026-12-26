@@ -18,8 +18,12 @@
 //! - 本 crate 不出现任何 UI 绘制逻辑。
 //! - 窗口与 AppBar 对象**只在 UI 线程操作**，本 crate 不为它们实现 `Send` / `Sync`；
 //!   跨线程访问一律经 [`dispatcher::Win32UiDispatcher`]。
-
-#![allow(unsafe_code)]
+//!
+//! ## unsafe 的收口方式
+//!
+//! workspace 级 `unsafe_code = "deny"`，本 crate **不开 crate 级豁免**：
+//! 每个需要 `unsafe` 的 `impl` 块或函数各自 `#[allow(unsafe_code)]`，
+//! 新增 unsafe 点必须显式打开，且块内必须有 `SAFETY` 说明。
 
 pub mod appbar;
 pub mod dispatcher;

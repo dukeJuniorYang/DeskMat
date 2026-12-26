@@ -6,7 +6,11 @@
 use crate::types::ThemeMode;
 
 /// 主题信息。
+///
+/// 标记 `#[non_exhaustive]`：后续可能增加高对比度标记、亚克力开关等字段，
+/// 外部用 [`Theme::new`] 构造。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Theme {
     /// 深浅模式。
     pub mode: ThemeMode,
@@ -20,6 +24,11 @@ impl Theme {
         mode: ThemeMode::Dark,
         accent: 0x00_78_D4,
     };
+
+    /// 构造主题。
+    pub fn new(mode: ThemeMode, accent: u32) -> Self {
+        Self { mode, accent }
+    }
 }
 
 /// 主题来源。

@@ -10,7 +10,10 @@ use crate::error::Result;
 use std::any::Any;
 
 /// 插件清单中声明的图标预览方式。
+///
+/// 标记 `#[non_exhaustive]`：预览形态还会扩展（例如富媒体卡片）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum PreviewKind {
     /// 无预览。
     None,
@@ -21,7 +24,11 @@ pub enum PreviewKind {
 }
 
 /// 插件清单。**图标存在与否完全由清单决定，插件代码未激活时图标也应可见。**
+///
+/// 标记 `#[non_exhaustive]`：后续会补 `kind`（L0~L3）、`manifestVersion`、
+/// `engines` 等字段。插件作者用 [`Manifest::new`] 加链式方法构造，不要写字面量。
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct Manifest {
     /// 插件唯一标识。
     pub id: String,
@@ -35,6 +42,37 @@ pub struct Manifest {
     pub preview: PreviewKind,
     /// 声明的能力（权限）。
     pub capabilities: Vec<String>,
+}
+
+impl Manifest {
+    /// 构造清单，预览方式默认 [`PreviewKind::None`]、能力列表为空。
+    pub fn new(
+        id: impl Into<String>,
+        display_name: impl Into<String>,
+        version: impl Into<String>,
+        icon: impl Into<String>,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            display_name: display_name.into(),
+            version: version.into(),
+            icon: icon.into(),
+            preview: PreviewKind::None,
+            capabilities: Vec::new(),
+        }
+    }
+
+    /// 设置悬停预览方式。
+    pub fn with_preview(mut self, preview: PreviewKind) -> Self {
+        self.preview = preview;
+        self
+    }
+
+    /// 设置声明的能力列表。
+    pub fn with_capabilities(mut self, capabilities: Vec<String>) -> Self {
+        self.capabilities = capabilities;
+        self
+    }
 }
 
 /// 宿主提供给插件的上下文。

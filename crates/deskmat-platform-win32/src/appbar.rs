@@ -31,6 +31,7 @@ pub struct Win32AppBar {
     ui_thread: ThreadId,
 }
 
+#[allow(unsafe_code)]
 impl Win32AppBar {
     /// 用已有的窗口句柄创建。窗口必须在本对象之前创建，且同属 UI 线程。
     pub fn new(hwnd: HWND) -> Self {
@@ -87,6 +88,7 @@ fn to_abe(edge: Edge) -> u32 {
     }
 }
 
+#[allow(unsafe_code)]
 impl AppBarHost for Win32AppBar {
     fn register(&mut self, edge: Edge, thickness: i32) -> Result<()> {
         self.ensure_ui_thread()?;
@@ -217,6 +219,7 @@ impl AppBarHost for Win32AppBar {
     }
 }
 
+#[allow(unsafe_code)]
 impl Drop for Win32AppBar {
     fn drop(&mut self) {
         // 兜底：即使调用方忘记 unregister，也不留下僵尸占位。
