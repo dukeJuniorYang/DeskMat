@@ -22,14 +22,23 @@
 //! | [`theme`] | 系统主题来源 |
 //! | [`plugin`] | 插件契约与宿主上下文 |
 //! | [`bus`] | 模块间事件总线 |
+//! | [`dispatch`] | UI 线程投递与跨线程句柄 |
+//!
+//! ## 线程模型
+//!
+//! 端口 trait（[`surface::Surface`] / [`appbar::AppBarHost`]）**不要求 `Send`**：
+//! 它们代表只属于 UI 线程的对象。跨线程访问必须经 [`dispatch::SurfaceHandle`] /
+//! [`dispatch::AppBarHandle`] 投递，详见 [`dispatch`] 模块文档。
 
 pub mod appbar;
 pub mod bus;
+pub mod dispatch;
 pub mod error;
 pub mod plugin;
 pub mod surface;
 pub mod theme;
 pub mod types;
 
+pub use dispatch::{AppBarHandle, SurfaceHandle, UiDispatcher, UiHost};
 pub use error::{Error, Result};
 pub use types::{Edge, Rect, ThemeMode};

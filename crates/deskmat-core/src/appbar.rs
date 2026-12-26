@@ -2,12 +2,15 @@
 //!
 //! 实现方负责向系统申请一条屏幕边缘，使最大化窗口自动避让。
 //! 调用方（shell）只依赖本 trait，不关心是 `SHAppBarMessage` 还是别的机制。
+//!
+//! **线程约束**：本 trait 刻意**不要求 `Send`**。AppBar 与窗口同属 UI 线程；
+//! 跨线程访问请使用 [`crate::dispatch::AppBarHandle`]。
 
 use crate::error::Result;
 use crate::types::{Edge, Rect};
 
-/// AppBar 宿主能力。
-pub trait AppBarHost: Send {
+/// AppBar 宿主能力。**只在 UI 线程使用。**
+pub trait AppBarHost {
     /// 向系统注册一条边缘。
     ///
     /// # 参数

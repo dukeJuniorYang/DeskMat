@@ -5,6 +5,7 @@
 use deskmat_core::appbar::AppBarHost;
 use deskmat_core::error::{Error, Result};
 use deskmat_core::types::{Edge, Rect};
+use std::thread::ThreadId;
 use windows::Win32::Foundation::{HWND, LPARAM, RECT};
 use windows::Win32::UI::Shell::{
     ABM_NEW, ABM_REMOVE, ABM_SETAUTOHIDEBAR, ABM_SETPOS, ABE_BOTTOM, ABE_LEFT, ABE_RIGHT,
@@ -18,25 +19,43 @@ use windows::Win32::UI::WindowsAndMessaging::{
 pub const WM_APPBAR_NOTIFY: u32 = WM_APP + 1;
 
 /// Win32 AppBar 实现。
+///
+/// **不实现 `Send`**：AppBar 与窗口同属 UI 线程，跨线程请使用
+/// [`deskmat_core::dispatch::AppBarHandle`]。
 pub struct Win32AppBar {
     hwnd: HWND,
     registered: bool,
     edge: Option<Edge>,
     thickness: i32,
+    /// 创建本对象的线程，即唯一允许操作它的 UI 线程。
+    ui_thread: ThreadId,
 }
 
-// SAFETY: HWND 是不透明句柄，Win32 允许跨线程传递；
-// 本类型仅持有句柄，不持有任何线程绑定资源。
-unsafe impl Send for Win32AppBar {}
-
 impl Win32AppBar {
-    /// 用已有的窗口句柄创建。窗口必须在本对象之前创建。
+    /// 用已有的窗口句柄创建。窗口必须在本对象之前创建，且同属 UI 线程。
     pub fn new(hwnd: HWND) -> Self {
         Self {
             hwnd,
             registered: false,
             edge: None,
             thickness: 0,
+            ui_thread: std::thread::current().id(),
+        }
+    }
+
+    /// 当前线程是否就是 UI 线程。
+    pub fn on_ui_thread(&self) -> bool {
+        std::thread::current().id() == self.ui_thread
+    }
+
+    /// 线程守卫：跨线程调用直接返回错误。
+    fn ensure_ui_thread(&self) -> Result<()> {
+        if self.on_ui_thread() {
+            Ok(())
+        } else {
+            Err(Error::InvalidState(
+                "Win32AppBar 只能在 UI 线程上操作，跨线程请使用 AppBarHandle".into(),
+            ))
         }
     }
 
@@ -70,6 +89,7 @@ fn to_abe(edge: Edge) -> u32 {
 
 impl AppBarHost for Win32AppBar {
     fn register(&mut self, edge: Edge, thickness: i32) -> Result<()> {
+        self.ensure_ui_thread()?;
         if self.registered {
             return Ok(());
         }
@@ -114,6 +134,7 @@ impl AppBarHost for Win32AppBar {
     }
 
     fn unregister(&mut self) -> Result<()> {
+        self.ensure_ui_thread()?;
         if !self.registered {
             return Ok(());
         }
@@ -135,6 +156,7 @@ impl AppBarHost for Win32AppBar {
     }
 
     fn set_bounds(&mut self, bounds: Rect) -> Result<()> {
+        self.ensure_ui_thread()?;
         let Some(edge) = self.edge else {
             return Err(Error::InvalidState(
                 "appbar 尚未注册，无法设置位置".into(),
@@ -163,6 +185,7 @@ impl AppBarHost for Win32AppBar {
     }
 
     fn set_auto_hide(&mut self, enabled: bool) -> Result<()> {
+        self.ensure_ui_thread()?;
         let Some(edge) = self.edge else {
             return Err(Error::InvalidState("appbar 尚未注册".into()));
         };
@@ -186,6 +209,10 @@ impl AppBarHost for Win32AppBar {
     }
 
     fn is_registered(&self) -> bool {
+        debug_assert!(
+            self.on_ui_thread(),
+            "Win32AppBar::is_registered 只能在 UI 线程调用"
+        );
         self.registered
     }
 }

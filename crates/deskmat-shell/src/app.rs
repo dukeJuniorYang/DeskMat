@@ -9,15 +9,25 @@
 //! - **是唯一允许同时依赖 `deskmat-core` 与 `deskmat-platform-win32` 的地方。**
 //!
 //! 这样换平台实现时，只需改本文件，其余模块零改动。
+//!
+//! ## 线程模型
+//!
+//! 窗口与 AppBar 对象都装在 [`Host`] 里，**只在本线程（UI 线程）访问**。
+//! 其他线程拿到的只有 `SurfaceHandle` / `AppBarHandle`，它们的调用会被投递回
+//! 消息循环执行。`App` 因此不是 `Send`，无法被整体搬到别的线程。
 
 #![allow(unsafe_code)]
 
 use deskmat_core::appbar::AppBarHost;
-use deskmat_core::bus::{EventBus, EventPublisher};
+use deskmat_core::bus::{AppEvent, EventBus, EventPublisher};
+use deskmat_core::dispatch::{
+    AppBarHandle, AppBarId, SurfaceHandle, SurfaceId, UiDispatcher, UiHost,
+};
+use deskmat_core::error::{Error, Result};
 use deskmat_core::surface::Surface;
 use deskmat_core::theme::ThemeSource;
 use deskmat_core::types::{Edge, Rect};
-use deskmat_platform_win32::{Win32AppBar, Win32Window};
+use deskmat_platform_win32::{RegistryThemeSource, Win32AppBar, Win32UiDispatcher, Win32Window};
 use std::sync::Arc;
 use windows::Win32::UI::WindowsAndMessaging::{
     DispatchMessageW, GetMessageW, TranslateMessage, MSG,
@@ -26,56 +36,130 @@ use windows::Win32::UI::WindowsAndMessaging::{
 /// appbar 厚度（物理像素，接近 Win11 任务栏的 48px）。
 const BAR_THICKNESS: i32 = 48;
 
-/// 应用本体。
+/// UI 线程持有的界面对象登记表。
+///
+/// 编号即向量下标，只增不减；注销通过把槽位置为 `None` 表达。
+struct Host {
+    surfaces: Vec<Option<Box<dyn Surface>>>,
+    appbars: Vec<Option<Box<dyn AppBarHost>>>,
+}
+
+impl Host {
+    fn new() -> Self {
+        Self {
+            surfaces: Vec::new(),
+            appbars: Vec::new(),
+        }
+    }
+
+    fn add_surface(&mut self, surface: Box<dyn Surface>) -> SurfaceId {
+        self.surfaces.push(Some(surface));
+        SurfaceId(self.surfaces.len() as u64 - 1)
+    }
+
+    fn add_appbar(&mut self, appbar: Box<dyn AppBarHost>) -> AppBarId {
+        self.appbars.push(Some(appbar));
+        AppBarId(self.appbars.len() as u64 - 1)
+    }
+}
+
+impl UiHost for Host {
+    fn surface_mut(&mut self, id: SurfaceId) -> Option<&mut (dyn Surface + 'static)> {
+        self.surfaces
+            .get_mut(id.0 as usize)
+            .and_then(|slot| slot.as_deref_mut())
+    }
+
+    fn appbar_mut(&mut self, id: AppBarId) -> Option<&mut (dyn AppBarHost + 'static)> {
+        self.appbars
+            .get_mut(id.0 as usize)
+            .and_then(|slot| slot.as_deref_mut())
+    }
+}
+
+/// 应用本体。**只能在 UI 线程上构造与运行。**
 pub struct App {
-    /// 桌面边缘占位。
-    appbar: Win32AppBar,
-    /// 可绘制表面。
-    surface: Win32Window,
-    /// 主题来源。
-    theme_source: deskmat_platform_win32::RegistryThemeSource,
+    /// UI 线程对象登记表。
+    host: Host,
+    /// 跨线程投递入口。
+    dispatcher: Arc<Win32UiDispatcher>,
+    /// 表面编号。
+    surface_id: SurfaceId,
+    /// AppBar 编号。
+    appbar_id: AppBarId,
+    /// 主题来源（纯数据，可跨线程）。
+    theme_source: RegistryThemeSource,
     /// 事件总线。
     bus: Arc<EventBus>,
 }
 
 impl App {
-    /// 组装所有模块。
-    pub fn build() -> deskmat_core::error::Result<Self> {
+    /// 组装所有模块。**必须在 UI 线程上调用。**
+    pub fn build() -> Result<Self> {
         // 1. 先建表面（appbar 注册需要窗口句柄）
         let initial = Rect::new(0, 0, BAR_THICKNESS, 100);
-        let surface = Win32Window::create("DeskMat", initial)?;
+        let window = Win32Window::create("DeskMat", initial)?;
+        let hwnd = window.hwnd();
 
-        // 2. 用表面句柄注册边缘占位
-        let mut appbar = Win32AppBar::new(surface.hwnd());
+        // 2. 投递器绑定到该窗口，之后所有跨线程调用都走它
+        let dispatcher = Arc::new(Win32UiDispatcher::new(hwnd));
+
+        // 3. 对象进登记表：句柄可跨线程，对象不跨线程
+        let mut host = Host::new();
+        let surface_id = host.add_surface(Box::new(window));
+        let appbar_id = host.add_appbar(Box::new(Win32AppBar::new(hwnd)));
+
+        // 4. 注册占位并定位窗口。UI 线程直接操作对象，不经句柄（否则会自投递）
+        let appbar = host
+            .appbar_mut(appbar_id)
+            .ok_or_else(|| Error::InvalidState("appbar 登记失败".into()))?;
         appbar.register(Edge::Right, BAR_THICKNESS)?;
 
-        // 3. 把窗口放到占位区域
+        let surface = host
+            .surface_mut(surface_id)
+            .ok_or_else(|| Error::InvalidState("surface 登记失败".into()))?;
         let mut bounds = surface.bounds();
         bounds.w = BAR_THICKNESS;
         bounds.x = screen_width() - BAR_THICKNESS;
         bounds.y = 0;
         bounds.h = screen_height();
         surface.set_bounds(bounds)?;
-        appbar.set_bounds(bounds)?;
+
+        // 借用已结束，重新取一次 appbar
+        host.appbar_mut(appbar_id)
+            .ok_or_else(|| Error::InvalidState("appbar 登记失败".into()))?
+            .set_bounds(bounds)?;
 
         Ok(Self {
-            appbar,
-            surface,
-            theme_source: deskmat_platform_win32::RegistryThemeSource::new(),
+            host,
+            dispatcher,
+            surface_id,
+            appbar_id,
+            theme_source: RegistryThemeSource::new(),
             bus: Arc::new(EventBus::new()),
         })
     }
 
-    /// 显示 appbar。
-    pub fn show(&self) -> deskmat_core::error::Result<()> {
-        self.surface.show()
+    /// 供后台线程使用的表面句柄（UI 层与插件接入后启用）。
+    #[allow(dead_code)] // 目前没有后台线程消费
+    pub fn surface_handle(&self) -> SurfaceHandle {
+        SurfaceHandle::new(self.surface_id, Arc::clone(&self.dispatcher) as Arc<dyn UiDispatcher>)
+    }
+
+    /// 供后台线程使用的 AppBar 句柄（UI 层与插件接入后启用）。
+    #[allow(dead_code)] // 目前没有后台线程消费
+    pub fn appbar_handle(&self) -> AppBarHandle {
+        AppBarHandle::new(self.appbar_id, Arc::clone(&self.dispatcher) as Arc<dyn UiDispatcher>)
     }
 
     /// 运行消息循环，直到收到退出消息。
-    pub fn run(&mut self) -> deskmat_core::error::Result<()> {
-        self.show()?;
-        self.bus
-            .publish(deskmat_core::bus::AppEvent::ThemeChanged);
+    pub fn run(&mut self) -> Result<()> {
+        self.host
+            .surface_mut(self.surface_id)
+            .ok_or_else(|| Error::InvalidState("surface 不存在".into()))?
+            .show()?;
+
+        self.bus.publish(AppEvent::ThemeChanged);
 
         let theme = self.theme_source.current();
         eprintln!(
@@ -87,14 +171,26 @@ impl App {
             theme.accent
         );
 
+        // 克隆一份投递器，避免在循环里同时借用 self.host 与 self.dispatcher
+        let dispatcher = Arc::clone(&self.dispatcher);
         let mut msg = MSG::default();
+
+        // 每轮先清空投递队列，再阻塞等消息：PostMessageW 会立刻唤醒 GetMessageW，
+        // 所以跨线程任务的最坏延迟就是一次消息往返。
         // SAFETY: 参数合法，msg 指向有效本地变量。
         unsafe {
-            while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+            loop {
+                dispatcher.drain(&mut self.host)?;
+                if !GetMessageW(&mut msg, None, 0, 0).as_bool() {
+                    break;
+                }
                 let _ = TranslateMessage(&msg);
                 DispatchMessageW(&msg);
             }
         }
+
+        // 退出前把残留任务跑完，避免句柄调用永远等超时
+        dispatcher.drain(&mut self.host)?;
         Ok(())
     }
 
@@ -108,16 +204,28 @@ impl App {
 impl Drop for App {
     fn drop(&mut self) {
         // 保证退出时释放屏幕边缘，避免残留占位。
-        let _ = self.appbar.unregister();
+        if let Some(appbar) = self.host.appbar_mut(self.appbar_id) {
+            let _ = appbar.unregister();
+        }
+        // 窗口销毁后停止接收任务，防止句柄调用阻塞在无人消费的队列上。
+        self.dispatcher.detach();
     }
 }
 
 fn screen_width() -> i32 {
     // SAFETY: 纯查询函数。
-    unsafe { windows::Win32::UI::WindowsAndMessaging::GetSystemMetrics(windows::Win32::UI::WindowsAndMessaging::SM_CXSCREEN) }
+    unsafe {
+        windows::Win32::UI::WindowsAndMessaging::GetSystemMetrics(
+            windows::Win32::UI::WindowsAndMessaging::SM_CXSCREEN,
+        )
+    }
 }
 
 fn screen_height() -> i32 {
     // SAFETY: 纯查询函数。
-    unsafe { windows::Win32::UI::WindowsAndMessaging::GetSystemMetrics(windows::Win32::UI::WindowsAndMessaging::SM_CYSCREEN) }
+    unsafe {
+        windows::Win32::UI::WindowsAndMessaging::GetSystemMetrics(
+            windows::Win32::UI::WindowsAndMessaging::SM_CYSCREEN,
+        )
+    }
 }

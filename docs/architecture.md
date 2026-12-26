@@ -34,17 +34,19 @@
 | `core/src/theme.rs` | `ThemeSource` / `Theme` | 系统主题读取 |
 | `core/src/plugin.rs` | `Plugin` / `PluginContext` / `PluginStorage` | 插件契约 |
 | `core/src/bus.rs` | `EventPublisher` / `EventSubscriber` / `EventBus` | 模块间事件 |
+| `core/src/dispatch.rs` | `UiHost` / `UiDispatcher` / `SurfaceHandle` / `AppBarHandle` | UI 线程投递与跨线程句柄 |
 
 | 文件 | 实现的接口 |
 |---|---|
 | `platform-win32/src/appbar.rs` | `AppBarHost`（`SHAppBarMessage`） |
 | `platform-win32/src/window.rs` | `Surface`（`CreateWindowExW`） |
 | `platform-win32/src/theme.rs` | `ThemeSource`（读注册表） |
+| `platform-win32/src/dispatcher.rs` | `UiDispatcher`（`PostMessageW` + 任务队列） |
 | `platform-win32/src/error.rs` | Win32 错误 → `core::Error` |
 
 ---
 
-## 三、五条硬性规则
+## 三、六条硬性规则
 
 ### 1. `core` 不出现任何平台类型
 
@@ -71,6 +73,22 @@ pub trait Surface { fn hwnd(&self) -> HWND; }
 ### 5. 插件只能通过 `PluginContext` 影响宿主
 
 插件拿不到窗口句柄、拿不到绘制能力。想改图标徽标就调 `set_badge`，想弹预览就调 `set_preview_actions`。
+
+### 6. 端口 trait 不实现 `Send` / `Sync`
+
+`Surface` / `AppBarHost` 代表**只属于 UI 线程**的对象，契约层就不声明 `Send`：
+
+```rust
+// ✅ 正确：对象留在 UI 线程，跨线程只给句柄
+pub trait Surface { /* ... */ }
+pub struct SurfaceHandle { id: SurfaceId, dispatcher: Arc<dyn UiDispatcher> }
+
+// ❌ 错误：一旦 trait 要求 Send，实现方只能 unsafe impl Send 硬凑，UB 从这里开始
+pub trait Surface: Send + Sync { /* ... */ }
+```
+
+跨线程访问一律走 `SurfaceHandle` / `AppBarHandle`，由 `UiDispatcher` 投递回消息循环执行；
+UI 线程内直接用 `&mut dyn UiHost`，不经句柄（否则自己等自己）。
 
 ---
 
@@ -110,10 +128,13 @@ impl Surface for FakeSurface {
 
 ## 六、当前状态
 
-- [x] `core`：7 个模块，全部 trait + 类型，零平台依赖
-- [x] `platform-win32`：appbar / window / theme 三个实现
-- [x] `shell`：组装 + 消息循环
+- [x] `core`：8 个模块，全部 trait + 类型，零平台依赖
+- [x] `platform-win32`：appbar / window / theme / dispatcher 四个实现
+- [x] `shell`：组装 + 消息循环 + 投递队列
+- [x] 线程模型：端口 trait 不带 `Send`/`Sync`，跨线程只给句柄，全仓 `unsafe impl Send` 为 0
+- [x] `core` 单元测试 5 条（含真实跨线程投递），`cargo test -p deskmat-core` 通过
 - [x] 冒烟测试：appbar 成功注册并显示，主题读取正确
 - [x] `cargo clippy --workspace --all-targets -- -D warnings` 零警告
+- [ ] `docs/threading.md`（UI 线程规则文档）
 - [ ] Slint UI 层
 - [ ] 插件运行时（wasmtime）

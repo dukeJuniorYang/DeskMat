@@ -2,10 +2,11 @@
 //!
 //! 对应 [`deskmat_core::surface::Surface`]。
 
-use deskmat_core::error::Result;
+use deskmat_core::error::{Error, Result};
 use deskmat_core::surface::Surface;
 use deskmat_core::types::Rect;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread::ThreadId;
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
@@ -32,18 +33,19 @@ const EX_STYLE: WINDOW_EX_STYLE = WINDOW_EX_STYLE(
 const BG_COLOR: COLORREF = COLORREF(0x0020_2020);
 
 /// Win32 窗口实现。
+///
+/// **不实现 `Send` / `Sync`**：Win32 窗口有线程亲和性，跨线程调用属于未定义行为。
+/// 同一线程内的代码直接持有本类型；其他线程请使用
+/// [`deskmat_core::dispatch::SurfaceHandle`]。
 pub struct Win32Window {
     hwnd: HWND,
     visible: AtomicBool,
+    /// 创建窗口的线程，即唯一允许操作本窗口的 UI 线程。
+    ui_thread: ThreadId,
 }
 
-// SAFETY: HWND 是不透明句柄，Win32 允许跨线程传递；
-// 本类型仅持有句柄与一个原子布尔，不持有线程绑定资源。
-unsafe impl Send for Win32Window {}
-unsafe impl Sync for Win32Window {}
-
 impl Win32Window {
-    /// 创建窗口（不显示）。
+    /// 创建窗口（不显示）。**必须在 UI 线程上调用。**
     pub fn create(title: &str, bounds: Rect) -> Result<Self> {
         // SAFETY: 传入的指针均指向有效静态字符串，尺寸参数由调用方保证非负。
         unsafe {
@@ -79,6 +81,7 @@ impl Win32Window {
             Ok(Self {
                 hwnd,
                 visible: AtomicBool::new(false),
+                ui_thread: std::thread::current().id(),
             })
         }
     }
@@ -87,10 +90,27 @@ impl Win32Window {
     pub fn hwnd(&self) -> HWND {
         self.hwnd
     }
+
+    /// 当前线程是否就是创建窗口的 UI 线程。
+    pub fn on_ui_thread(&self) -> bool {
+        std::thread::current().id() == self.ui_thread
+    }
+
+    /// 线程守卫：跨线程调用直接返回错误，而不是让 Win32 静默失败或崩溃。
+    fn ensure_ui_thread(&self) -> Result<()> {
+        if self.on_ui_thread() {
+            Ok(())
+        } else {
+            Err(Error::InvalidState(
+                "Win32Window 只能在创建它的 UI 线程上操作，跨线程请使用 SurfaceHandle".into(),
+            ))
+        }
+    }
 }
 
 impl Surface for Win32Window {
     fn show(&self) -> Result<()> {
+        self.ensure_ui_thread()?;
         // SAFETY: hwnd 有效；SW_SHOWNA 表示显示但不激活。
         unsafe {
             let _ = ShowWindow(self.hwnd, SW_SHOWNA);
@@ -100,6 +120,7 @@ impl Surface for Win32Window {
     }
 
     fn hide(&self) -> Result<()> {
+        self.ensure_ui_thread()?;
         // SAFETY: hwnd 有效。
         unsafe {
             let _ = ShowWindow(self.hwnd, SW_HIDE);
@@ -109,6 +130,7 @@ impl Surface for Win32Window {
     }
 
     fn set_bounds(&self, bounds: Rect) -> Result<()> {
+        self.ensure_ui_thread()?;
         // SAFETY: hwnd 有效，参数为纯数值。
         unsafe {
             crate::error::map_result(SetWindowPos(
@@ -125,6 +147,11 @@ impl Surface for Win32Window {
     }
 
     fn bounds(&self) -> Rect {
+        // 只读查询同样有线程亲和性；Debug 下越线直接暴露问题。
+        debug_assert!(
+            self.on_ui_thread(),
+            "Win32Window::bounds 只能在 UI 线程调用，跨线程请使用 SurfaceHandle"
+        );
         // SAFETY: hwnd 有效，rc 指向有效的本地变量。
         unsafe {
             let mut rc = RECT::default();
@@ -134,11 +161,16 @@ impl Surface for Win32Window {
     }
 
     fn is_visible(&self) -> bool {
+        debug_assert!(
+            self.on_ui_thread(),
+            "Win32Window::is_visible 只能在 UI 线程调用"
+        );
         self.visible.load(Ordering::Acquire)
     }
 
     fn is_topmost(&self) -> bool {
-        true
+        // 与 EX_STYLE 保持一致：当前样式只有 TOOLWINDOW | NOACTIVATE，没有 TOPMOST。
+        false
     }
 }
 
@@ -183,6 +215,8 @@ unsafe extern "system" fn wndproc(
             PostQuitMessage(0);
             LRESULT(0)
         }
+        // 任务队列已在消息循环侧 drain，这里只负责吃掉消息，避免进入 DefWindowProcW。
+        crate::dispatcher::WM_DESKMAT_JOB => LRESULT(0),
         _ => DefWindowProcW(hwnd, msg, wparam, lparam),
     }
 }

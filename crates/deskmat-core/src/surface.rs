@@ -2,12 +2,15 @@
 //!
 //! 抽象掉 `HWND`，让 UI 层与平台层解耦：UI 层只拿一个 `dyn Surface`，
 //! 不关心它是 Win32 窗口、Slint 窗口还是测试用的假窗口。
+//!
+//! **线程约束**：本 trait 刻意**不要求 `Send` / `Sync`**。窗口对象只允许在创建它的
+//! UI 线程上操作；跨线程访问请使用 [`crate::dispatch::SurfaceHandle`]。
 
 use crate::error::Result;
 use crate::types::Rect;
 
-/// 可绘制表面。
-pub trait Surface: Send + Sync {
+/// 可绘制表面。**只在 UI 线程使用。**
+pub trait Surface {
     /// 显示表面。
     fn show(&self) -> Result<()>;
 
