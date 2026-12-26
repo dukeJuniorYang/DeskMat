@@ -12,6 +12,64 @@ use std::sync::{Arc, Mutex, Weak};
 /// 超过上限时按"丢弃最旧"策略淘汰，避免慢消费者把宿主内存拖垮（F4.2）。
 pub const EVENT_QUEUE_CAPACITY: usize = 1024;
 
+/// 插件被点击的负载。
+///
+/// 刻意不用裸字符串：事件携带的字段在类型上固定，订阅方按字段读取，
+/// 避免在跨模块边界上传无 schema 的 `String`（A3.2）。
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct PluginActivated {
+    /// 被点击插件的标识。
+    pub plugin_id: String,
+}
+
+impl PluginActivated {
+    /// 用插件标识构造负载。
+    pub fn new(plugin_id: impl Into<String>) -> Self {
+        Self {
+            plugin_id: plugin_id.into(),
+        }
+    }
+}
+
+/// 插件请求显示预览的负载。
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct PluginPreviewRequested {
+    /// 请求预览的插件标识。
+    pub plugin_id: String,
+}
+
+impl PluginPreviewRequested {
+    /// 用插件标识构造负载。
+    pub fn new(plugin_id: impl Into<String>) -> Self {
+        Self {
+            plugin_id: plugin_id.into(),
+        }
+    }
+}
+
+/// 自定义事件负载（供插件与宿主扩展事件使用）。
+///
+/// `name` 是事件名，`body` 是序列化后的正文；正文由发布方与订阅方按各自
+/// schema 自解释，core 不做反序列化。裸字符串只允许出现在这个信封内，
+/// 不允许直接作为 [`AppEvent`] 变体传递（A3.2）。
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct CustomEvent {
+    /// 自定义事件名。
+    pub name: String,
+    /// 序列化后的事件正文。
+    pub body: String,
+}
+
+impl CustomEvent {
+    /// 用事件名与正文构造负载。
+    pub fn new(name: impl Into<String>, body: impl Into<String>) -> Self {
+        Self {
+            name: name.into(),
+            body: body.into(),
+        }
+    }
+}
+
 /// 应用级事件。
 ///
 /// 标记 `#[non_exhaustive]`：事件目录会随功能扩展，订阅方必须保留 `_` 分支。
@@ -25,11 +83,11 @@ pub enum AppEvent {
     /// 用户请求退出。
     QuitRequested,
     /// 某个插件被点击。
-    PluginActivated(String),
+    PluginActivated(PluginActivated),
     /// 某个插件请求显示预览。
-    PluginPreviewRequested(String),
+    PluginPreviewRequested(PluginPreviewRequested),
     /// 自定义事件，供插件使用。
-    Custom(String),
+    Custom(CustomEvent),
 }
 
 /// 事件订阅者。

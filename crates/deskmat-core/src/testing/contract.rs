@@ -6,7 +6,7 @@
 //! - 断言消息写清"违反了哪条约定"，失败时不需要回溯测试代码。
 
 use crate::appbar::AppBarHost;
-use crate::bus::{AppEvent, EventBus, EventPublisher, EventSubscriber};
+use crate::bus::{AppEvent, CustomEvent, EventBus, EventPublisher, EventSubscriber};
 use crate::config::{ConfigChangeSubscriber, ConfigMigration, ConfigStore};
 use crate::dispatch::{AppBarId, SurfaceId, UiDispatcher, UiHost};
 use crate::plugin::{Plugin, PluginContext, PluginStorage};
@@ -111,7 +111,7 @@ pub fn event_bus_contract(bus: &EventBus) {
     );
 
     bus.publish(AppEvent::QuitRequested);
-    bus.publish(AppEvent::Custom("ping".into()));
+    bus.publish(AppEvent::Custom(CustomEvent::new("core", "ping")));
 
     assert_eq!(
         first.try_recv(),
@@ -120,7 +120,7 @@ pub fn event_bus_contract(bus: &EventBus) {
     );
     assert_eq!(
         first.try_recv(),
-        Some(AppEvent::Custom("ping".into())),
+        Some(AppEvent::Custom(CustomEvent::new("core", "ping"))),
         "事件必须按发布顺序送达"
     );
     assert!(
@@ -430,7 +430,7 @@ mod tests {
             AppEvent::ThemeChanged,
             AppEvent::DisplayChanged,
             AppEvent::QuitRequested,
-            AppEvent::Custom("x".into()),
+            AppEvent::Custom(CustomEvent::new("core", "x")),
         ];
         for event in &events {
             bus.publish(event.clone());
@@ -460,7 +460,7 @@ mod tests {
 
         let total = EVENT_QUEUE_CAPACITY + 3;
         for i in 0..total {
-            bus.publish(AppEvent::Custom(format!("{i}")));
+            bus.publish(AppEvent::Custom(CustomEvent::new("core", format!("{i}"))));
         }
 
         assert_eq!(bus.dropped_count(), 3, "超出上限的最旧事件必须被丢弃");
@@ -468,7 +468,7 @@ mod tests {
         // 队列只保留最后 CAPACITY 条：首条应是第 4 条（index 3）。
         let first = subscriber.try_recv();
         assert!(
-            matches!(first, Some(AppEvent::Custom(ref value)) if value == "3"),
+            matches!(first, Some(AppEvent::Custom(ref event)) if event.body == "3"),
             "被淘汰的必须是最旧事件"
         );
         let mut remaining = 1;
@@ -487,7 +487,7 @@ mod tests {
         let _subscriber = bus.subscribe(); // 一直不消费
 
         for i in 0..(EVENT_QUEUE_CAPACITY * 2) {
-            bus.publish(AppEvent::Custom(format!("{i}")));
+            bus.publish(AppEvent::Custom(CustomEvent::new("core", format!("{i}"))));
         }
 
         assert_eq!(bus.subscriber_count(), 1, "存活订阅者不应被回收");

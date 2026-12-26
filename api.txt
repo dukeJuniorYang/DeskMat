@@ -14,6 +14,8 @@
 #[non_exhaustive] pub enum deskmat_core::log::Level
 #[non_exhaustive] pub enum deskmat_core::plugin::PluginLayer
 #[non_exhaustive] pub enum deskmat_core::plugin::PreviewKind
+#[non_exhaustive] pub enum deskmat_core::request::RequestCode
+#[non_exhaustive] pub enum deskmat_core::RequestCode
 #[non_exhaustive] pub struct deskmat_core::config::ConfigChange
 #[non_exhaustive] pub struct deskmat_core::ConfigChange
 #[non_exhaustive] pub struct deskmat_core::dispatch::AppBarId(pub u64)
@@ -41,9 +43,12 @@ impl core::fmt::Debug for deskmat_core::startup::StartupOutcome
 impl core::fmt::Debug for deskmat_core::startup::StartupOutcome
 impl core::str::traits::FromStr for deskmat_core::log::Level
 impl core::str::traits::FromStr for deskmat_core::log::Level
+impl deskmat_core::bus::CustomEvent
 impl deskmat_core::bus::EventBus
 impl deskmat_core::bus::EventPublisher for deskmat_core::bus::EventBus
 impl deskmat_core::bus::EventPublisher for deskmat_core::bus::EventBus
+impl deskmat_core::bus::PluginActivated
+impl deskmat_core::bus::PluginPreviewRequested
 impl deskmat_core::config::ConfigChange
 impl deskmat_core::config::ConfigChange
 impl deskmat_core::config::ConfigSchema
@@ -83,6 +88,10 @@ impl deskmat_core::log::LogField
 impl deskmat_core::log::RetentionPolicy
 impl deskmat_core::log::RetentionPolicy
 impl deskmat_core::plugin::Manifest
+impl deskmat_core::request::RequestCode
+impl deskmat_core::request::RequestCode
+impl deskmat_core::request::RequestId
+impl deskmat_core::request::RequestId
 impl deskmat_core::scheduler::TaskId
 impl deskmat_core::scheduler::TaskId
 impl deskmat_core::shutdown::ShutdownAction
@@ -98,6 +107,10 @@ impl deskmat_core::startup::StepResult
 impl deskmat_core::theme::Theme
 impl deskmat_core::types::Rect
 impl deskmat_core::types::Rect
+impl<Req, Resp> deskmat_core::request::Request<Req, Resp>
+impl<Req, Resp> deskmat_core::request::Request<Req, Resp>
+impl<Resp> deskmat_core::request::Response<Resp>
+impl<Resp> deskmat_core::request::Response<Resp>
 impl<S: deskmat_core::config::ConfigStore> deskmat_core::config::ConfigStore for deskmat_core::config::ValidatingConfigStore<S>
 impl<S: deskmat_core::config::ConfigStore> deskmat_core::config::ConfigStore for deskmat_core::config::ValidatingConfigStore<S>
 impl<S: deskmat_core::config::ConfigStore> deskmat_core::config::ConfigStore for deskmat_core::config::ValidatingConfigStore<S>
@@ -116,6 +129,10 @@ pub const deskmat_core::SHUTDOWN_ACTION_TIMEOUT: core::time::Duration
 pub const deskmat_core::shutdown::SHUTDOWN_ACTION_TIMEOUT: core::time::Duration
 pub const deskmat_core::single_instance::FORWARD_TIMEOUT: core::time::Duration
 pub const deskmat_core::theme::Theme::DARK: Self
+pub const fn deskmat_core::request::RequestId::as_u64(self) -> u64
+pub const fn deskmat_core::request::RequestId::as_u64(self) -> u64
+pub const fn deskmat_core::request::RequestId::from_u64(u64) -> Self
+pub const fn deskmat_core::request::RequestId::from_u64(u64) -> Self
 pub deskmat_core::AppIntent::target: core::option::Option<alloc::string::String>
 pub deskmat_core::AppState::Crashed
 pub deskmat_core::AppState::Running
@@ -123,12 +140,16 @@ pub deskmat_core::AppState::SafeMode
 pub deskmat_core::AppState::ShuttingDown
 pub deskmat_core::AppState::Starting
 pub deskmat_core::AppState::Suspended
-pub deskmat_core::bus::AppEvent::Custom(alloc::string::String)
+pub deskmat_core::bus::AppEvent::Custom(deskmat_core::bus::CustomEvent)
 pub deskmat_core::bus::AppEvent::DisplayChanged
-pub deskmat_core::bus::AppEvent::PluginActivated(alloc::string::String)
-pub deskmat_core::bus::AppEvent::PluginPreviewRequested(alloc::string::String)
+pub deskmat_core::bus::AppEvent::PluginActivated(deskmat_core::bus::PluginActivated)
+pub deskmat_core::bus::AppEvent::PluginPreviewRequested(deskmat_core::bus::PluginPreviewRequested)
 pub deskmat_core::bus::AppEvent::QuitRequested
 pub deskmat_core::bus::AppEvent::ThemeChanged
+pub deskmat_core::bus::CustomEvent::body: alloc::string::String
+pub deskmat_core::bus::CustomEvent::name: alloc::string::String
+pub deskmat_core::bus::PluginActivated::plugin_id: alloc::string::String
+pub deskmat_core::bus::PluginPreviewRequested::plugin_id: alloc::string::String
 pub deskmat_core::config::ConfigChange::key: alloc::string::String
 pub deskmat_core::config::ConfigChange::new_value: core::option::Option<alloc::string::String>
 pub deskmat_core::config::ConfigChange::old_value: core::option::Option<alloc::string::String>
@@ -279,6 +300,32 @@ pub deskmat_core::Rect::h: i32
 pub deskmat_core::Rect::w: i32
 pub deskmat_core::Rect::x: i32
 pub deskmat_core::Rect::y: i32
+pub deskmat_core::Request::id: deskmat_core::request::RequestId
+pub deskmat_core::Request::payload: Req
+pub deskmat_core::request::Request::id: deskmat_core::request::RequestId
+pub deskmat_core::request::Request::payload: Req
+pub deskmat_core::request::Request::timeout: core::time::Duration
+pub deskmat_core::request::RequestCode::Internal
+pub deskmat_core::request::RequestCode::InvalidArgument
+pub deskmat_core::request::RequestCode::InvalidState
+pub deskmat_core::request::RequestCode::Ok
+pub deskmat_core::request::RequestCode::PermissionDenied
+pub deskmat_core::request::RequestCode::Timeout
+pub deskmat_core::request::RequestCode::Unsupported
+pub deskmat_core::request::Response::code: deskmat_core::request::RequestCode
+pub deskmat_core::request::Response::id: deskmat_core::request::RequestId
+pub deskmat_core::request::Response::payload: core::option::Option<Resp>
+pub deskmat_core::Request::timeout: core::time::Duration
+pub deskmat_core::RequestCode::Internal
+pub deskmat_core::RequestCode::InvalidArgument
+pub deskmat_core::RequestCode::InvalidState
+pub deskmat_core::RequestCode::Ok
+pub deskmat_core::RequestCode::PermissionDenied
+pub deskmat_core::RequestCode::Timeout
+pub deskmat_core::RequestCode::Unsupported
+pub deskmat_core::Response::code: deskmat_core::request::RequestCode
+pub deskmat_core::Response::id: deskmat_core::request::RequestId
+pub deskmat_core::Response::payload: core::option::Option<Resp>
 pub deskmat_core::RetentionPolicy::max_total_bytes: u64
 pub deskmat_core::RetentionPolicy::retain_days: u64
 pub deskmat_core::shutdown::ShutdownOutcome::already_closed: bool
@@ -377,6 +424,7 @@ pub fn deskmat_core::appbar::AppBarHost::register(&mut self, deskmat_core::types
 pub fn deskmat_core::appbar::AppBarHost::set_auto_hide(&mut self, bool) -> deskmat_core::error::Result<()>
 pub fn deskmat_core::appbar::AppBarHost::set_bounds(&mut self, deskmat_core::types::Rect) -> deskmat_core::error::Result<()>
 pub fn deskmat_core::appbar::AppBarHost::unregister(&mut self) -> deskmat_core::error::Result<()>
+pub fn deskmat_core::bus::CustomEvent::new(impl core::convert::Into<alloc::string::String>, impl core::convert::Into<alloc::string::String>) -> Self
 pub fn deskmat_core::bus::EventBus::default() -> Self
 pub fn deskmat_core::bus::EventBus::dropped_count(&self) -> usize
 pub fn deskmat_core::bus::EventBus::new() -> Self
@@ -386,6 +434,8 @@ pub fn deskmat_core::bus::EventBus::subscribe(&self) -> alloc::boxed::Box<dyn de
 pub fn deskmat_core::bus::EventBus::subscriber_count(&self) -> usize
 pub fn deskmat_core::bus::EventPublisher::publish(&self, deskmat_core::bus::AppEvent)
 pub fn deskmat_core::bus::EventSubscriber::try_recv(&mut self) -> core::option::Option<deskmat_core::bus::AppEvent>
+pub fn deskmat_core::bus::PluginActivated::new(impl core::convert::Into<alloc::string::String>) -> Self
+pub fn deskmat_core::bus::PluginPreviewRequested::new(impl core::convert::Into<alloc::string::String>) -> Self
 pub fn deskmat_core::config::ConfigChange::new(impl core::convert::Into<alloc::string::String>, core::option::Option<alloc::string::String>, core::option::Option<alloc::string::String>) -> Self
 pub fn deskmat_core::config::ConfigChange::new(impl core::convert::Into<alloc::string::String>, core::option::Option<alloc::string::String>, core::option::Option<alloc::string::String>) -> Self
 pub fn deskmat_core::config::ConfigChangeSubscriber::try_recv(&mut self) -> core::option::Option<deskmat_core::config::ConfigChange>
@@ -571,6 +621,22 @@ pub fn deskmat_core::plugin::PluginContext::storage(&mut self) -> &mut dyn deskm
 pub fn deskmat_core::plugin::PluginStorage::get(&self, &str) -> core::option::Option<alloc::string::String>
 pub fn deskmat_core::plugin::PluginStorage::remove(&mut self, &str)
 pub fn deskmat_core::plugin::PluginStorage::set(&mut self, &str, &str)
+pub fn deskmat_core::request::Request<Req, Resp>::new(deskmat_core::request::RequestId, core::time::Duration, Req) -> Self
+pub fn deskmat_core::request::Request<Req, Resp>::new(deskmat_core::request::RequestId, core::time::Duration, Req) -> Self
+pub fn deskmat_core::request::Request<Req, Resp>::respond_err(self, deskmat_core::request::RequestCode) -> deskmat_core::request::Response<Resp>
+pub fn deskmat_core::request::Request<Req, Resp>::respond_err(self, deskmat_core::request::RequestCode) -> deskmat_core::request::Response<Resp>
+pub fn deskmat_core::request::Request<Req, Resp>::respond_ok(self, Resp) -> deskmat_core::request::Response<Resp>
+pub fn deskmat_core::request::Request<Req, Resp>::respond_ok(self, Resp) -> deskmat_core::request::Response<Resp>
+pub fn deskmat_core::request::Request<Req, Resp>::respond(self, deskmat_core::request::RequestCode, core::option::Option<Resp>) -> deskmat_core::request::Response<Resp>
+pub fn deskmat_core::request::Request<Req, Resp>::respond(self, deskmat_core::request::RequestCode, core::option::Option<Resp>) -> deskmat_core::request::Response<Resp>
+pub fn deskmat_core::request::RequestCode::from_error(&deskmat_core::error::Error) -> Self
+pub fn deskmat_core::request::RequestCode::from_error(&deskmat_core::error::Error) -> Self
+pub fn deskmat_core::request::RequestCode::is_ok(self) -> bool
+pub fn deskmat_core::request::RequestCode::is_ok(self) -> bool
+pub fn deskmat_core::request::Response<Resp>::into_payload(self) -> core::result::Result<Resp, deskmat_core::request::RequestCode>
+pub fn deskmat_core::request::Response<Resp>::into_payload(self) -> core::result::Result<Resp, deskmat_core::request::RequestCode>
+pub fn deskmat_core::request::Response<Resp>::is_ok(&self) -> bool
+pub fn deskmat_core::request::Response<Resp>::is_ok(&self) -> bool
 pub fn deskmat_core::run_plan(alloc::vec::Vec<deskmat_core::startup::StartupStep>) -> deskmat_core::startup::StartupOutcome
 pub fn deskmat_core::Scheduler::cancel(&mut self, deskmat_core::scheduler::TaskId) -> deskmat_core::error::Result<()>
 pub fn deskmat_core::Scheduler::register(&mut self, core::time::Duration, deskmat_core::scheduler::ScheduledJob) -> deskmat_core::error::Result<deskmat_core::scheduler::TaskId>
@@ -636,6 +702,7 @@ pub mod deskmat_core::error
 pub mod deskmat_core::lifecycle
 pub mod deskmat_core::log
 pub mod deskmat_core::plugin
+pub mod deskmat_core::request
 pub mod deskmat_core::scheduler
 pub mod deskmat_core::shutdown
 pub mod deskmat_core::single_instance
@@ -645,7 +712,10 @@ pub mod deskmat_core::theme
 pub mod deskmat_core::types
 pub struct deskmat_core::AppBarHandle
 pub struct deskmat_core::AppIntent
+pub struct deskmat_core::bus::CustomEvent
 pub struct deskmat_core::bus::EventBus
+pub struct deskmat_core::bus::PluginActivated
+pub struct deskmat_core::bus::PluginPreviewRequested
 pub struct deskmat_core::config::ConfigSchema
 pub struct deskmat_core::config::ConfigSchemaEntry
 pub struct deskmat_core::config::MigrationChain
@@ -677,6 +747,12 @@ pub struct deskmat_core::LogExcerpt
 pub struct deskmat_core::LogField
 pub struct deskmat_core::LogFileStat
 pub struct deskmat_core::MigrationChain
+pub struct deskmat_core::request::Request<Req, Resp>
+pub struct deskmat_core::request::RequestId(_)
+pub struct deskmat_core::request::Response<Resp>
+pub struct deskmat_core::Request<Req, Resp>
+pub struct deskmat_core::RequestId(_)
+pub struct deskmat_core::Response<Resp>
 pub struct deskmat_core::RetentionPolicy
 pub struct deskmat_core::shutdown::ShutdownAction
 pub struct deskmat_core::shutdown::ShutdownController
