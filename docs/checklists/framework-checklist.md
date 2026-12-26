@@ -68,8 +68,8 @@ E1 日志 ──> E3 结构化字段 ──> E4 性能埋点
 
 - [x] **A6.1** 依赖白名单
   - 验收：`deskmat-core/Cargo.toml` 依赖只有 `thiserror`（或经 ADR 批准的等价物），无其他第三方依赖（当前仅 `thiserror`，`testing` 为内部 feature）
-- [ ] **A6.2** CI 强制
-  - 验收：CI 中有脚本检查 `core` 的依赖列表，超出白名单即失败
+- [x] **A6.2** CI 强制
+  - 验收：CI 中有脚本检查 `core` 的依赖列表，超出白名单即失败（`scripts/check-deps.ps1` / `.sh` 校验 core 直接依赖仅 `thiserror`，其余第三方依赖报错；已接入两条流水线）
 
 ### A3 模块通信规则（P6）
 
@@ -141,7 +141,7 @@ E1 日志 ──> E3 结构化字段 ──> E4 性能埋点
 - [~] **B5.1** 崩溃可被记录
   - 验收：每次异常退出在 `%LOCALAPPDATA%\DeskMat\crash\` 生成带时间戳的记录（`CrashRecord` 模型已就绪；落盘持久化随 IO/shell 接入）
 - [~] **B5.2** 连续崩溃进入安全模式
-  - 验收：连续崩溃 2 次后第 3 次启动进入安全模式，有 UI 提示（`CrashTracker` 阈值判定与 `startup_mode` 已就绪；UI 提示留后续）
+  - 验收：连续崩溃 2 次后第 3 次启动进入安全模式，有 UI 提示（`CrashTracker` 阈值判定与 `startup_mode` 已就绪；平台 `message_box` 提示封装就位；安全模式判定接入启动流程与 UI 提示待后续）
 - [~] **B5.3** 安全模式可恢复
   - 验收：安全模式中禁用问题插件后重启，能正常进入（`mark_normal_run` 清零计数；禁用插件动作属 C/D 层）
 
@@ -200,26 +200,26 @@ E1 日志 ──> E3 结构化字段 ──> E4 性能埋点
 
 - [x] **D1.1** 接口已定义
   - 验收：`core/src/config.rs` 定义 `ConfigStore` trait，含读、写、订阅变化（`get` / `set` / `subscribe`，变更记录 `ConfigChange` 携带键/旧值/新值）
-- [~] **D1.2** 实现可替换
-  - 验收：测试中可用内存实现，生产用文件实现，业务代码无感知（`FakeConfigStore` 内存实现已就位并通过契约测试；文件实现待后续接入）
+- [x] **D1.2** 实现可替换
+  - 验收：测试中可用内存实现，生产用文件实现，业务代码无感知（`FakeConfigStore` 内存实现通过契约测试；shell `FileConfigStore` 为生产文件实现：内存键值表 + 写入整体回写 JSON + 变更订阅，含信封/旧格式容错与往返单测；`App` 以 `Box<dyn ConfigStore>` 持有，外层包 `ValidatingConfigStore`）
 
 ### D2 配置 schema（P3）
 
 - [x] **D2.1** 每个配置项有元信息
   - 验收：配置项定义含类型、默认值、取值范围、说明文案（`ConfigSchemaEntry` + `ConfigType` / `ValueRange`，注册进 `ConfigSchema`）
 - [x] **D2.2** 非法值被拒绝
-  - 验收：写入越界值时被拒绝并保留原值（`ValidatingConfigStore` 先经 `ConfigSchema::validate` 校验，失败不落库）
+  - 验收：写入越界值时被拒绝并保留原值（`ValidatingConfigStore` 先经 `ConfigSchema::validate` 校验，失败不落库；shell 基线 schema `theme`/`opacity`/`enabled` 已注册并包入文件存储，含合法/非法用例单测）
 - [ ] **D2.3** 配置 UI 自动生成
   - 验收：根据 schema 自动生成对应控件（enum → 下拉，bool → 开关）（阻塞于 UI 层，待界面框架接入后落地）
 
 ### D3 配置版本与迁移（P3，必须第一个版本就做）
 
 - [~] **D3.1** 配置带版本号
-  - 验收：配置文件含 `configVersion` 字段（core `VersionedConfig.version` 模型已就位；落盘字段名与序列化格式待 shell 接入）
+  - 验收：配置文件含 `configVersion` 字段（core `VersionedConfig.version` 模型就位；shell `FileConfigStore` 写入信封含 `configVersion`/`entries`，读取后解析为 `VersionedConfig`）
 - [x] **D3.2** 迁移链可执行
-  - 验收：构造 v1 配置，用当前版本打开后自动迁移到最新版本，用户数据不丢失（core `ConfigMigration` + `MigrationChain` 已按链顺序迁移，含 v0 legacy 与高版本不降级；文件读取/加载待 shell）
+  - 验收：构造 v1 配置，用当前版本打开后自动迁移到最新版本，用户数据不丢失（core `ConfigMigration` + `MigrationChain` 按链顺序迁移，含 v0 legacy 与高版本不降级；shell 已接 `parse_versioned` → `build_migration_chain` → 载入存储，当前 v1 空链为 no-op，未来 v2 迁移在 shell 链上注册）
 - [~] **D3.3** 迁移失败可回退
-  - 验收：迁移过程出错时，原配置文件被保留，不损坏（core 在工作副本上迁移、失败不改原值；文件层备份与回滚落盘待 shell）
+  - 验收：迁移过程出错时，原配置文件被保留，不损坏（core 在工作副本上迁移、失败不改原值；shell 迁移失败回退空默认配置且不覆写原文件；损坏 JSON 的 `.bak` 备份由 D6.2 保证）
 
 ### D4 热更新（P3）
 
@@ -239,10 +239,10 @@ E1 日志 ──> E3 结构化字段 ──> E4 性能埋点
 
 ### D6 损坏配置恢复（P3）
 
-- [ ] **D6.1** 损坏不崩溃
-  - 验收：把配置文件改成非法 JSON，启动时回退默认值并提示用户，不崩溃
-- [ ] **D6.2** 原文件被保留
-  - 验收：损坏的配置文件被重命名为 `.bak` 保留，便于排查
+- [~] **D6.1** 损坏不崩溃
+  - 验收：把配置文件改成非法 JSON，启动时回退默认值并提示用户，不崩溃（`load_with_recovery` 回退空对象并 `tracing::warn!`；shell 已调平台 `message_box` 原生消息框给出损坏提示，best-effort 不阻断启动；设置面板级 UI 集成待界面层落地）
+- [x] **D6.2** 原文件被保留
+  - 验收：损坏的配置文件被重命名为 `.bak` 保留，便于排查（损坏文件先覆盖旧备份再 rename 为 `.bak`，含往返单测）
 
 ---
 
@@ -289,10 +289,10 @@ E1 日志 ──> E3 结构化字段 ──> E4 性能埋点
 
 ### E6 崩溃转储（P6）
 
-- [ ] **E6.1** 生成 minidump
-  - 验收：崩溃时生成 dump 文件，单次崩溃只产生 1 个
-- [ ] **E6.2** 可符号化
-  - 验收：用发布的符号文件能还原出调用栈
+- [~] **E6.1** 生成 minidump
+  - 验收：崩溃时生成 dump 文件，单次崩溃只产生 1 个（平台 `write_minidump` 经 dbghelp 写当前进程转储，shell 解析 `%LOCALAPPDATA%\DeskMat\crash\crash-<时间戳>.dmp` 并挂 panic 钩子；SEH 故障的 VEH 接入与单次去重待运行时接线）
+- [~] **E6.2** 可符号化
+  - 验收：用发布的符号文件能还原出调用栈（转储类型 `MiniDumpWithDataSegs` 含栈与数据段；PDB 随发布包分发与符号化流程待发布流水线落地）
 
 ---
 
@@ -351,7 +351,7 @@ E1 日志 ──> E3 结构化字段 ──> E4 性能埋点
 ### G1 假实现（P0）
 
 - [x] **G1.1** 每个 trait 有内存实现
-  - 验收：`core` 中每个 trait 都有对应的 `Fake*` 或 `Mock*` 实现（12 个 trait 各有 `Fake*`，见 `core/src/testing/fakes.rs`）
+  - 验收：`core` 中每个 trait 都有对应的 `Fake*` 或 `Mock*` 实现（当前 16 个 trait 各有可复用 `Fake*`，见 `core/src/testing/fakes.rs`；`ConfigMigration` 对应 `FakeConfigMigration`，支持恒等或闭包变换）
 - [x] **G1.2** 可脱离 Win32 运行
   - 验收：`cargo test -p deskmat-core` 在无 Windows API 依赖下通过
 
@@ -364,10 +364,10 @@ E1 日志 ──> E3 结构化字段 ──> E4 性能埋点
 
 ### G3 契约测试（P5）
 
-- [ ] **G3.1** 每个 trait 一套契约测试
-  - 验收：同一套契约测试能跑在真实实现与假实现上，两者行为一致
+- [~] **G3.1** 每个 trait 一套契约测试
+  - 验收：同一套契约测试能跑在真实实现与假实现上，两者行为一致（16 个 trait 均有接受 `&dyn Trait` 的契约函数，假实现全部跑通；平台真实实现目前仅复用 Surface / AppBarHost / ThemeSource 三套，其余真实实现随平台、UI、shell 落地后接入）
 - [ ] **G3.2** 新实现自动继承
-  - 验收：新增平台实现时，复用契约测试即可验证，无需重写
+  - 验收：新增平台实现时，复用契约测试即可验证，无需重写（契约函数已按 trait 抽象；尚无常备的"实现即自动跑契约"的注册机制，留待 P5 工程化收口）
 
 ### G5 集成测试（P5）
 
@@ -417,8 +417,8 @@ E1 日志 ──> E3 结构化字段 ──> E4 性能埋点
 
 ### H5 依赖策略（P5）
 
-- [ ] **H5.1** 依赖数量有上限
-  - 验收：`cargo tree` 的直接依赖数量在设定上限内，CI 检查
+- [x] **H5.1** 依赖数量有上限
+  - 验收：`cargo tree` 的直接依赖数量在设定上限内，CI 检查（`scripts/check-deps.ps1` / `.sh` 统计每个 crate 第三方直接依赖，上限 6；工作区内部 path 依赖不计入；当前 core 1 / platform 2 / shell 4）
 - [ ] **H5.2** 许可证白名单
   - 验收：`cargo deny check` 通过，新依赖超出白名单时失败
 

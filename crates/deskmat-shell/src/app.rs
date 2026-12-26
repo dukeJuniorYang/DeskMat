@@ -23,6 +23,7 @@
 
 use deskmat_core::appbar::AppBarHost;
 use deskmat_core::bus::{AppEvent, EventBus, EventPublisher};
+use deskmat_core::config::ConfigStore;
 use deskmat_core::dispatch::{
     AppBarHandle, AppBarId, SurfaceHandle, SurfaceId, UiDispatcher, UiHost,
 };
@@ -93,6 +94,8 @@ pub struct App {
     appbar_id: AppBarId,
     /// 主题来源（纯数据，可跨线程）。
     theme_source: RegistryThemeSource,
+    /// 配置存储（生产为文件实现；schema 校验包装层与消费方待接入）。
+    config: Box<dyn ConfigStore>,
     /// 事件总线。
     bus: Arc<EventBus>,
     /// 进程入口时刻，用于冷启动耗时统计（E4.1）。
@@ -103,7 +106,8 @@ impl App {
     /// 组装所有模块。**必须在 UI 线程上调用。**
     ///
     /// `started_at` 为进程入口时刻，用于在界面可见后计算冷启动耗时（E4.1）。
-    pub fn build(started_at: Instant) -> Result<Self> {
+    /// `config` 为生产用配置存储，业务代码只依赖 [`ConfigStore`] 端口。
+    pub fn build(started_at: Instant, config: Box<dyn ConfigStore>) -> Result<Self> {
         // 1. 先建表面（appbar 注册需要窗口句柄）
         let initial = Rect::new(0, 0, BAR_THICKNESS, 100);
         let window = Win32Window::create("DeskMat", initial)?;
@@ -144,6 +148,7 @@ impl App {
             surface_id,
             appbar_id,
             theme_source: RegistryThemeSource::new(),
+            config,
             bus: Arc::new(EventBus::new()),
             started_at,
         })
@@ -197,6 +202,12 @@ impl App {
     #[allow(dead_code)] // UI 层接入后启用
     pub fn theme(&self) -> deskmat_core::theme::Theme {
         self.theme_source.current()
+    }
+
+    /// 当前配置存储，供后续配置消费方 / UI 读取。
+    #[allow(dead_code)] // 配置消费方接入后启用
+    pub fn config(&self) -> &dyn ConfigStore {
+        &*self.config
     }
 }
 

@@ -10,6 +10,7 @@
 //! | [`window`] | [`deskmat_core::surface::Surface`] |
 //! | [`theme`] | [`deskmat_core::theme::ThemeSource`] |
 //! | [`dispatcher`] | [`deskmat_core::dispatch::UiDispatcher`] |
+//! | [`dialog`] | 原生消息框（面向用户提示） |
 //! | [`error`] | Win32 错误 → 统一错误 |
 //!
 //! ## 约定
@@ -26,6 +27,8 @@
 //! 新增 unsafe 点必须显式打开，且块内必须有 `SAFETY` 说明。
 
 pub mod appbar;
+pub mod crash_dump;
+pub mod dialog;
 pub mod dispatcher;
 pub mod error;
 pub mod theme;
@@ -33,6 +36,8 @@ pub mod time;
 pub mod window;
 
 pub use appbar::Win32AppBar;
+pub use crash_dump::write_minidump;
+pub use dialog::{message_box, DialogIcon};
 pub use dispatcher::Win32UiDispatcher;
 pub use theme::RegistryThemeSource;
 pub use time::local_date;

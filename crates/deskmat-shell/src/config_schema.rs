@@ -1,0 +1,65 @@
+//! 基线配置 schema（D2.1 / D2.2 组装层）。
+//!
+//! core 提供 schema 条目与校验模型；本模块登记当前版本的基线配置键。
+//! 新增配置键时在此补充类型、默认值、取值范围与说明文案。
+//! 非法值在写入 [`deskmat_core::config::ValidatingConfigStore`] 时、持久化之前被拒绝。
+
+use deskmat_core::config::{ConfigSchema, ConfigSchemaEntry, ConfigType, ValueRange};
+use deskmat_core::error::Result;
+
+/// 构造基线配置 schema。
+///
+/// 任一基线条目的默认值都必须合法；注册失败（重复键 / 默认值越界）会向上返回错误。
+pub fn baseline_schema() -> Result<ConfigSchema> {
+    let mut schema = ConfigSchema::new();
+
+    schema.register(ConfigSchemaEntry::new(
+        "theme",
+        ConfigType::Enum,
+        Some("dark".into()),
+        ValueRange::Variants(vec!["dark".into(), "light".into()]),
+        "界面主题",
+    ))?;
+
+    schema.register(ConfigSchemaEntry::new(
+        "opacity",
+        ConfigType::Float,
+        Some("0.8".into()),
+        ValueRange::MinMax { min: 0.0, max: 1.0 },
+        "不透明度",
+    ))?;
+
+    schema.register(ConfigSchemaEntry::new(
+        "enabled",
+        ConfigType::Bool,
+        Some("true".into()),
+        ValueRange::Free,
+        "启用开关",
+    ))?;
+
+    Ok(schema)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn baseline_schema_accepts_valid_values() -> Result<()> {
+        let schema = baseline_schema()?;
+        schema.validate("theme", "light")?;
+        schema.validate("opacity", "0.5")?;
+        schema.validate("enabled", "false")?;
+        Ok(())
+    }
+
+    #[test]
+    fn baseline_schema_rejects_invalid_values() -> Result<()> {
+        let schema = baseline_schema()?;
+        assert!(schema.validate("theme", "blue").is_err());
+        assert!(schema.validate("opacity", "1.5").is_err());
+        assert!(schema.validate("enabled", "yes").is_err());
+        assert!(schema.validate("missing", "x").is_err());
+        Ok(())
+    }
+}
