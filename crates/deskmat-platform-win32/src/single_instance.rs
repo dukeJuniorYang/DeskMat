@@ -1,0 +1,204 @@
+//! Win32 单实例守卫与启动意图信号（清单 B4.1 / B4.2 / B4.3）。
+//!
+//! 进程级互斥量使用会话内命名空间 `Local\`（A1.3：不同 Windows 账户互不干扰）；
+//! 进程退出或崩溃时内核自动关闭句柄并释放互斥量（A1.4）。
+//!
+//! 主实例创建：命名互斥量 + 唤醒事件 + 意图负载共享内存段。第二实例打开事件与内存段，
+//! 写入启动目标后置位事件通知主实例；主实例在事件循环中读取负载并派发意图，属运行时
+//! 接线（B4.2 / B4.3）。本模块不引入跨进程 RPC / 命名管道，负载仅承载目标字符串；
+//! 握手与超时判定由 core 决策（`decide` / `FORWARD_TIMEOUT`）。
+
+use deskmat_core::error::Result;
+use deskmat_core::single_instance::{
+    AppIntent, ForwardResult, InstanceLock, IntentForwarder, SingleInstanceGuard,
+};
+use std::ffi::c_void;
+use windows::core::{w, PCWSTR};
+use windows::Win32::Foundation::{
+    CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, HANDLE, INVALID_HANDLE_VALUE,
+};
+use windows::Win32::System::Memory::{
+    CreateFileMappingW, MapViewOfFile, OpenFileMappingW, UnmapViewOfFile, FILE_MAP_WRITE,
+    PAGE_READWRITE,
+};
+use windows::Win32::System::Threading::{
+    CreateEventW, CreateMutexW, OpenEventW, SetEvent, EVENT_MODIFY_STATE,
+};
+
+/// 会话内互斥量名（`Local\` 命名空间，按用户会话隔离）。
+const MUTEX_NAME: PCWSTR = w!("Local\\DeskMat-SingleInstance-v1");
+/// 主实例唤醒事件名。
+const EVENT_NAME: PCWSTR = w!("Local\\DeskMat-IntentEvent-v1");
+/// 意图负载共享内存段名。
+const MAPPING_NAME: PCWSTR = w!("Local\\DeskMat-IntentPayload-v1");
+/// 负载段大小：4 字节小端长度 + UTF-8 目标串。
+const PAYLOAD_SIZE: usize = 64 * 1024;
+
+/// 关闭句柄的辅助：忽略关闭失败（句柄已失效等），仅用于释放本地资源。
+#[allow(unsafe_code)]
+fn close_opt(handle: &mut Option<HANDLE>) {
+    if let Some(h) = handle.take() {
+        // SAFETY: 句柄来自成功的 Create* / Open* 调用；关闭后不再使用。
+        unsafe {
+            let _ = CloseHandle(h);
+        }
+    }
+}
+
+/// Win32 单实例守卫：持有主实例侧的互斥量、事件与负载段句柄。
+pub struct Win32SingleInstanceGuard {
+    mutex: Option<HANDLE>,
+    event: Option<HANDLE>,
+    mapping: Option<HANDLE>,
+    /// 互斥量是否在 `new` 时已被其他实例占用。
+    already: bool,
+}
+
+impl Win32SingleInstanceGuard {
+    /// 创建互斥量 / 事件 / 负载段句柄；是否已被占用由 [`acquire`](Self::acquire) 判定。
+    #[allow(unsafe_code)]
+    pub fn new() -> Result<Self> {
+        // SAFETY: 名字均为静态宽串，生命周期覆盖调用；句柄由本结构持有，Drop 时关闭。
+        unsafe {
+            let mutex = crate::error::map_result(CreateMutexW(None, false, MUTEX_NAME))?;
+            // 必须在创建互斥量后、其他系统调用前读取最后错误，否则会被覆盖。
+            let already = GetLastError() == ERROR_ALREADY_EXISTS;
+            let event = crate::error::map_result(CreateEventW(None, false, false, EVENT_NAME))?;
+            let mapping = crate::error::map_result(CreateFileMappingW(
+                INVALID_HANDLE_VALUE,
+                None,
+                PAGE_READWRITE,
+                0,
+                PAYLOAD_SIZE as u32,
+                MAPPING_NAME,
+            ))?;
+            Ok(Self {
+                mutex: Some(mutex),
+                event: Some(event),
+                mapping: Some(mapping),
+                already,
+            })
+        }
+    }
+
+    /// 释放本结构持有的全部句柄。
+    fn close_all(&mut self) {
+        close_opt(&mut self.mutex);
+        close_opt(&mut self.event);
+        close_opt(&mut self.mapping);
+    }
+}
+
+#[allow(unsafe_code)]
+impl SingleInstanceGuard for Win32SingleInstanceGuard {
+    fn acquire(&mut self) -> Result<InstanceLock> {
+        if self.already {
+            // 第二实例：释放自己打开的重复句柄，不持有主实例资源。
+            self.close_all();
+            return Ok(InstanceLock::AlreadyRunning);
+        }
+        Ok(InstanceLock::Acquired)
+    }
+}
+
+impl Drop for Win32SingleInstanceGuard {
+    fn drop(&mut self) {
+        self.close_all();
+    }
+}
+
+/// Win32 意图转发器：向主实例的唤醒事件信号，并写入负载段。
+#[derive(Debug, Default)]
+pub struct Win32IntentForwarder;
+
+impl Win32IntentForwarder {
+    /// 构造一个无状态转发器。
+    pub fn new() -> Self {
+        Self
+    }
+}
+
+#[allow(unsafe_code)]
+impl IntentForwarder for Win32IntentForwarder {
+    fn forward(&self, intent: &AppIntent) -> Result<ForwardResult> {
+        // SAFETY: 静态事件 / 段名；打开的句柄与映射视图在函数返回前关闭。
+        unsafe {
+            let event = match OpenEventW(EVENT_MODIFY_STATE, false, EVENT_NAME) {
+                Ok(handle) => handle,
+                Err(_) => return Ok(ForwardResult::TimedOut),
+            };
+
+            let mapping = match OpenFileMappingW(FILE_MAP_WRITE.0, false, MAPPING_NAME) {
+                Ok(handle) => handle,
+                Err(_) => {
+                    let _ = CloseHandle(event);
+                    return Ok(ForwardResult::TimedOut);
+                }
+            };
+
+            let view = MapViewOfFile(mapping, FILE_MAP_WRITE, 0, 0, 0);
+            if view.Value.is_null() {
+                let _ = CloseHandle(mapping);
+                let _ = CloseHandle(event);
+                return Ok(ForwardResult::TimedOut);
+            }
+
+            write_payload(view.Value, intent);
+
+            let _ = UnmapViewOfFile(view);
+            let _ = CloseHandle(mapping);
+            let result = match SetEvent(event) {
+                Ok(()) => ForwardResult::Delivered,
+                Err(_) => ForwardResult::TimedOut,
+            };
+            let _ = CloseHandle(event);
+            Ok(result)
+        }
+    }
+}
+
+/// 把目标串按「4 字节小端长度 + UTF-8 字节」写入映射视图，尾部清零。
+///
+/// # Safety
+///
+/// `ptr` 必须是大小不少于 [`PAYLOAD_SIZE`] 的已映射可读可写视图。
+#[allow(unsafe_code)]
+unsafe fn write_payload(ptr: *mut c_void, intent: &AppIntent) {
+    let raw = intent.target.as_deref().unwrap_or_default().as_bytes();
+    let capacity = PAYLOAD_SIZE - 4;
+    let len = raw.len().min(capacity);
+    let base = ptr as *mut u8;
+
+    let length = (len as u32).to_le_bytes();
+    std::ptr::copy_nonoverlapping(length.as_ptr(), base, 4);
+    std::ptr::copy_nonoverlapping(raw.as_ptr(), base.add(4), len);
+    std::ptr::write_bytes(base.add(4 + len), 0, capacity - len);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn second_guard_reports_already_running() -> Result<()> {
+        let mut primary = Win32SingleInstanceGuard::new()?;
+        assert_eq!(primary.acquire()?, InstanceLock::Acquired);
+
+        // 同一会话内再次创建同名互斥量，系统返回已存在。
+        let mut secondary = Win32SingleInstanceGuard::new()?;
+        assert_eq!(secondary.acquire()?, InstanceLock::AlreadyRunning);
+
+        Ok(())
+    }
+
+    #[test]
+    #[allow(unsafe_code)]
+    fn empty_target_payload_length_is_zero() {
+        let storage = vec![0xFFu8; PAYLOAD_SIZE];
+        let intent = AppIntent::new(None);
+        // SAFETY: storage 满足 PAYLOAD_SIZE 且可读写。
+        unsafe { write_payload(storage.as_ptr() as *mut c_void, &intent) };
+        assert_eq!(storage[..4], 0u32.to_le_bytes());
+        assert!(storage[4..].iter().all(|&byte| byte == 0));
+    }
+}

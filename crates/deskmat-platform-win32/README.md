@@ -6,7 +6,8 @@ DeskMat 的 **Windows 平台适配器**：实现 `deskmat-core` 定义的各端�
 ## 职责边界
 
 - 用 Win32 API 实现 core 端口：appbar（`SHAppBarMessage`）、表面窗口（`CreateWindowExW`）、
-  主题读取（注册表）、UI 投递器（`PostMessageW` + 任务队列）。
+  主题读取（注册表）、UI 投递器（`PostMessageW` + 任务队列）、单实例守卫（命名互斥量）
+  与启动意图信号（命名事件 + 共享内存段）。
 - 平台相关的副作用收口于此：本地时间查询、崩溃 minidump 转储、损坏配置等系统提示弹窗。
 - 把 Win32 / 系统错误统一映射为 `core::Error`。
 

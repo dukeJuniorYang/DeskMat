@@ -10,6 +10,7 @@
 //! | [`window`] | [`deskmat_core::surface::Surface`] |
 //! | [`theme`] | [`deskmat_core::theme::ThemeSource`] |
 //! | [`dispatcher`] | [`deskmat_core::dispatch::UiDispatcher`] |
+//! | [`single_instance`] | [`deskmat_core::single_instance::SingleInstanceGuard`] / [`deskmat_core::single_instance::IntentForwarder`] |
 //! | [`dialog`] | 原生消息框（面向用户提示） |
 //! | [`error`] | Win32 错误 → 统一错误 |
 //!
@@ -31,6 +32,7 @@ pub mod crash_dump;
 pub mod dialog;
 pub mod dispatcher;
 pub mod error;
+pub mod single_instance;
 pub mod theme;
 pub mod time;
 pub mod window;
@@ -39,6 +41,7 @@ pub use appbar::Win32AppBar;
 pub use crash_dump::write_minidump;
 pub use dialog::{message_box, DialogIcon};
 pub use dispatcher::Win32UiDispatcher;
+pub use single_instance::{Win32IntentForwarder, Win32SingleInstanceGuard};
 pub use theme::RegistryThemeSource;
 pub use time::local_date;
 pub use window::Win32Window;
