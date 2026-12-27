@@ -39,3 +39,41 @@ pub trait ThemeSource: Send + Sync {
     /// 主题是否发生了变化（供轮询型实现使用）。
     fn has_changed(&self) -> bool;
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn theme_equal_when_mode_and_accent_match() {
+        let a = Theme::new(ThemeMode::Dark, 0x11_22_33);
+        let b = Theme::new(ThemeMode::Dark, 0x11_22_33);
+        assert_eq!(a, b, "模式与强调色相同即相等");
+    }
+
+    #[test]
+    fn theme_differs_on_accent_or_mode() {
+        let base = Theme::new(ThemeMode::Dark, 0x11_22_33);
+        assert_ne!(
+            base,
+            Theme::new(ThemeMode::Dark, 0x44_55_66),
+            "强调色不同即不等"
+        );
+        assert_ne!(
+            base,
+            Theme::new(ThemeMode::Light, 0x11_22_33),
+            "模式不同即不等"
+        );
+    }
+
+    #[test]
+    fn dark_constant_matches_dark_mode_and_accent() {
+        assert_eq!(Theme::DARK.mode, ThemeMode::Dark);
+        assert_eq!(Theme::DARK.accent, 0x00_78_D4);
+        assert_eq!(
+            Theme::DARK,
+            Theme::new(ThemeMode::Dark, 0x00_78_D4),
+            "DARK 常量应与同参数构造一致"
+        );
+    }
+}

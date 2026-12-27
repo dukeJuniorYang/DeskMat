@@ -60,3 +60,54 @@ pub enum ThemeMode {
     #[default]
     Dark,
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rect_area_multiplies_dimensions() {
+        let rect = Rect::new(0, 0, 10, 20);
+        assert_eq!(rect.area(), 200, "面积应为宽高之积");
+    }
+
+    #[test]
+    fn rect_area_zero_when_side_is_zero() {
+        assert_eq!(Rect::new(3, 4, 0, 20).area(), 0, "宽为零面积为零");
+        assert_eq!(Rect::new(3, 4, 10, 0).area(), 0, "高为零面积为零");
+    }
+
+    #[test]
+    fn rect_area_fits_max_i32_dimensions() {
+        // 两个 i32 极值相乘仍落在 i64 范围内（(2^31-1)^2 < i64::MAX），不应溢出。
+        let rect = Rect::new(0, 0, i32::MAX, i32::MAX);
+        assert_eq!(
+            rect.area(),
+            i64::from(i32::MAX) * i64::from(i32::MAX),
+            "极值宽高乘积应可由 i64 承载"
+        );
+    }
+
+    #[test]
+    fn rect_area_arithmetic_with_negative_sides() {
+        // 记录当前算术行为：负负得正、负号随单边负宽/高；合法性由上层矩形校验负责。
+        assert_eq!(Rect::new(0, 0, -1, -1).area(), 1, "负负相乘为正");
+        assert_eq!(Rect::new(0, 0, -5, 4).area(), -20, "单边负值面积带负号");
+    }
+
+    #[test]
+    fn edge_variants_are_distinct() {
+        let edges = [Edge::Left, Edge::Top, Edge::Right, Edge::Bottom];
+        for (i, a) in edges.iter().enumerate() {
+            for b in edges.iter().skip(i + 1) {
+                assert_ne!(a, b, "四条边必须两两不等");
+            }
+        }
+    }
+
+    #[test]
+    fn theme_mode_defaults_to_dark_and_is_distinct() {
+        assert_eq!(ThemeMode::default(), ThemeMode::Dark, "默认主题为深色");
+        assert_ne!(ThemeMode::Light, ThemeMode::Dark);
+    }
+}
