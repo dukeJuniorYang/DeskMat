@@ -58,17 +58,22 @@ Store；宿主函数只经该转发器调用上下文，不直接持有上层借
   计量（调用计数、燃料）与 owned 转发器。
 - **挂载接缝**：`WasmPlugin::attach_context(Box<dyn PluginContext>)` 把转发器装入实例 Store；
   重复装配覆盖上一个转发器。
-- **宿主转发**：宿主函数 `env.request_capability(ptr, len)` 经 `HostState.context` 转发到
-  `PluginContext::request_capability`；转发器缺失、内存不可读、长度或编码非法时返回未授予。
-- **最小入参读取**：本轮只落地能力名 / 通知标题 / 正文的入参读取（guest 内存指针 + 字节长度，UTF-8 有损转码）；出参字符串、所有权与编码校验随 WIT 协议统一落地（见 ADR-0004 §6）。
+- **宿主转发**：`env.request_capability(ptr, len)`、`env.notify(title_ptr, title_len, body_ptr, body_len)`、
+  `env.set_badge(has_value, value)`、`env.set_progress(has_value, value)`、`env.set_preview_actions(ptr)`
+  经 `HostState.context` 转发到对应 `PluginContext` 方法；转发器缺失、内存不可读、长度或编码非法时
+  按未授予 / 不投递处理。
+- **最小入参读取**：能力名 / 通知标题 / 正文为指针 + 字节长度（UTF-8 有损转码）；预览按钮向量在
+  guest 内存中按 `len: u32 LE + UTF-8` 记录、`u32::MAX` 哨兵结束（骨架编码，WIT 落地后替换）；
+  出参字符串、所有权与严格编码校验随 WIT 协议统一落地（见 ADR-0004 §6）。
 
 ## 5. 待装配层对齐的遗留点
 
 - core `Plugin::activate` 当前仍接收 `&mut dyn PluginContext` 借用参数；骨架阶段宿主函数走
   `attach_context` 装入的转发器，该借用参数暂未使用。待注册表按插件持有 owned 上下文后，再
   决定是收敛 trait 签名还是让转发器与借用参数指向同一实例。
-- 徽标 / 进度 / 预览按钮、私有存储等其余 `PluginContext` 方法的宿主转发，随 WIT 接口
-  与权限检查点接线逐片补齐（`request_capability`、`notify` 已转发）。
+- 私有存储（`storage` 的 get / set / remove）等剩余 `PluginContext` 方法的宿主转发，随 WIT 接口
+  与权限检查点接线逐片补齐（`request_capability`、`notify`、`set_badge`、`set_progress`、
+  `set_preview_actions` 已转发）。
 
 ## 后果
 

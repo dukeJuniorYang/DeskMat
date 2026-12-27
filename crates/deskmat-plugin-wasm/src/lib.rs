@@ -108,6 +108,92 @@ fn forward_notify(
     i32::from(forwarded)
 }
 
+/// 宿主函数：转发 `set_badge(Option<u32>)` 到上下文转发器。
+///
+/// `has_value` 为 `0` 表示清除徽标（`None`）；非 0 时 `value` 视为徽标数字，负值或非法
+/// 数值按未转发处理（返回 `0`）。转发成功返回 `1`。
+fn forward_badge(mut caller: Caller<'_, HostState>, has_value: i32, value: i32) -> i32 {
+    let count = match has_value {
+        0 => None,
+        _ => match u32::try_from(value) {
+            Ok(number) => Some(number),
+            Err(_) => return 0,
+        },
+    };
+    let forwarded = caller
+        .data_mut()
+        .context
+        .as_mut()
+        .map(|context| context.set_badge(count))
+        .is_some();
+    i32::from(forwarded)
+}
+
+/// 宿主函数：转发 `set_progress(Option<f32>)` 到上下文转发器。
+///
+/// `has_value` 为 `0` 表示清除进度（`None`）；非 0 时 `value` 为进度值。转发成功返回 `1`。
+fn forward_progress(mut caller: Caller<'_, HostState>, has_value: i32, value: f32) -> i32 {
+    let progress = match has_value {
+        0 => None,
+        _ => Some(value),
+    };
+    let forwarded = caller
+        .data_mut()
+        .context
+        .as_mut()
+        .map(|context| context.set_progress(progress))
+        .is_some();
+    i32::from(forwarded)
+}
+
+/// 预览按钮向量在 guest 内存中的编码：连续记录，每条记录为
+/// `len: u32 LE`（4 字节）+ `len` 字节 UTF-8 文本；以一条 `len = u32::MAX` 的哨兵记录结束。
+///
+/// 这是 WIT 落地前的骨架编码，只入参、不出参；严格编码校验与所有权随组件模型统一替换。
+const ACTIONS_SENTINEL: u32 = u32::MAX;
+
+/// 宿主函数：按 [`ACTIONS_SENTINEL`] 编码读取按钮向量，转发 `set_preview_actions`。
+///
+/// 内存缺失 / 越界 / 记录长度非法时整批不转发（返回 `0`）；转发成功返回 `1`。
+fn forward_actions(mut caller: Caller<'_, HostState>, ptr: i32) -> i32 {
+    let Some(memory) = caller.get_export("memory").and_then(Extern::into_memory) else {
+        return 0;
+    };
+    let Ok(mut cursor) = usize::try_from(ptr) else {
+        return 0;
+    };
+
+    let mut actions = Vec::new();
+    loop {
+        let mut length_buffer = [0u8; 4];
+        if memory.read(&caller, cursor, &mut length_buffer).is_err() {
+            return 0;
+        }
+        let length = u32::from_le_bytes(length_buffer);
+        if length == ACTIONS_SENTINEL {
+            break;
+        }
+        let Ok(length) = usize::try_from(length) else {
+            return 0;
+        };
+        cursor += 4;
+        let mut bytes = vec![0u8; length];
+        if memory.read(&caller, cursor, &mut bytes).is_err() {
+            return 0;
+        }
+        actions.push(String::from_utf8_lossy(&bytes).into_owned());
+        cursor += length;
+    }
+
+    let forwarded = caller
+        .data_mut()
+        .context
+        .as_mut()
+        .map(|context| context.set_preview_actions(actions))
+        .is_some();
+    i32::from(forwarded)
+}
+
 /// WASM 实例导出的激活函数名。
 const ACTIVATE_EXPORT: &str = "activate";
 /// WASM 实例导出的停用函数名。
@@ -145,6 +231,11 @@ impl WasmRuntime {
 
         // 通知转发：guest 传标题 / 正文两段字符串指针与长度，宿主经转发器投递通知。
         linker.func_wrap("env", "notify", forward_notify)?;
+
+        // 徽标 / 进度 / 预览按钮转发：数值与向量经转发器落到上下文。
+        linker.func_wrap("env", "set_badge", forward_badge)?;
+        linker.func_wrap("env", "set_progress", forward_progress)?;
+        linker.func_wrap("env", "set_preview_actions", forward_actions)?;
 
         Ok(Self { engine, linker })
     }
@@ -276,24 +367,50 @@ mod tests {
         fn remove(&mut self, _key: &str) {}
     }
 
-    /// 测试用录制上下文：把收到的通知追加到共享向量，供激活后断言。
+    /// 测试录制状态：记录上下文收到的徽标 / 进度 / 按钮 / 通知。
+    #[derive(Default)]
+    struct RecordingState {
+        badge: Option<u32>,
+        progress: Option<f32>,
+        actions: Vec<String>,
+        notifications: Vec<(String, String)>,
+    }
+
+    /// 测试用录制上下文：把收到的写入追加到共享状态，供激活后断言。
     struct RecordingContext {
-        notifications: Arc<Mutex<Vec<(String, String)>>>,
+        state: Arc<Mutex<RecordingState>>,
         storage: RecordingStorage,
     }
 
     impl PluginContext for RecordingContext {
-        fn set_badge(&mut self, _count: Option<u32>) {}
-
-        fn set_progress(&mut self, _progress: Option<f32>) {}
-
-        fn set_preview_actions(&mut self, _actions: Vec<String>) {}
-
-        fn notify(&mut self, title: &str, body: &str) {
-            let Ok(mut notifications) = self.notifications.lock() else {
+        fn set_badge(&mut self, count: Option<u32>) {
+            let Ok(mut state) = self.state.lock() else {
                 return;
             };
-            notifications.push((title.to_owned(), body.to_owned()));
+            state.badge = count;
+        }
+
+        fn set_progress(&mut self, progress: Option<f32>) {
+            let Ok(mut state) = self.state.lock() else {
+                return;
+            };
+            state.progress = progress;
+        }
+
+        fn set_preview_actions(&mut self, actions: Vec<String>) {
+            let Ok(mut state) = self.state.lock() else {
+                return;
+            };
+            state.actions = actions;
+        }
+
+        fn notify(&mut self, title: &str, body: &str) {
+            let Ok(mut state) = self.state.lock() else {
+                return;
+            };
+            state
+                .notifications
+                .push((title.to_owned(), body.to_owned()));
         }
 
         fn request_capability(&mut self, _name: &str) -> bool {
@@ -483,11 +600,11 @@ mod tests {
         let runtime = WasmRuntime::new()?;
         let bytes = wat::parse_str(NOTIFY_WAT)?;
 
-        let notifications = Arc::new(Mutex::new(Vec::new()));
+        let state = Arc::new(Mutex::new(RecordingState::default()));
         let mut recorder =
             runtime.load(Manifest::new("hello", "通知", "1.0.0", "icon.png"), &bytes)?;
         recorder.attach_context(Box::new(RecordingContext {
-            notifications: notifications.clone(),
+            state: state.clone(),
             storage: RecordingStorage,
         }));
         let mut unattached =
@@ -497,11 +614,11 @@ mod tests {
         recorder.activate(&mut activation_ctx)?;
         unattached.activate(&mut activation_ctx)?;
 
-        let Ok(guard) = notifications.lock() else {
+        let Ok(guard) = state.lock() else {
             return Ok(());
         };
         assert_eq!(
-            &*guard,
+            &guard.notifications,
             &[("Hello".to_owned(), "World".to_owned())],
             "通知标题与正文必须原样到达转发器"
         );
@@ -511,6 +628,127 @@ mod tests {
             0,
             "未装配转发器不应投递通知"
         );
+        Ok(())
+    }
+
+    /// 徽标写入：调用 `env.set_badge(has_value, value)`，结果回写到偏移 32。
+    const BADGE_WAT: &str = r#"
+        (module
+            (import "env" "set_badge" (func $badge (param i32 i32) (result i32)))
+            (memory (export "memory") 1)
+            (func $activate (export "activate")
+                (i32.const 32)
+                (i32.const 1)
+                (i32.const 7)
+                (call $badge)
+                (i32.store8))
+            (func $deactivate (export "deactivate"))
+        )"#;
+
+    #[test]
+    fn badge_forwards_to_attached_context() -> wasmtime::Result<()> {
+        let runtime = WasmRuntime::new()?;
+        let bytes = wat::parse_str(BADGE_WAT)?;
+
+        let state = Arc::new(Mutex::new(RecordingState::default()));
+        let mut recorder =
+            runtime.load(Manifest::new("badge", "徽标", "1.0.0", "icon.png"), &bytes)?;
+        recorder.attach_context(Box::new(RecordingContext {
+            state: state.clone(),
+            storage: RecordingStorage,
+        }));
+
+        let mut activation_ctx = FakePluginContext::new();
+        recorder.activate(&mut activation_ctx)?;
+
+        let Ok(guard) = state.lock() else {
+            return Ok(());
+        };
+        assert_eq!(guard.badge, Some(7), "徽标数字必须原样到达转发器");
+        assert_eq!(recorder.read_memory_byte(32), 1, "转发成功应回写 1");
+        Ok(())
+    }
+
+    /// 进度写入：调用 `env.set_progress(has_value, value)`，结果回写到偏移 32。
+    const PROGRESS_WAT: &str = r#"
+        (module
+            (import "env" "set_progress" (func $prog (param i32 f32) (result i32)))
+            (memory (export "memory") 1)
+            (func $activate (export "activate")
+                (i32.const 32)
+                (i32.const 1)
+                (f32.const 0.5)
+                (call $prog)
+                (i32.store8))
+            (func $deactivate (export "deactivate"))
+        )"#;
+
+    #[test]
+    fn progress_forwards_to_attached_context() -> wasmtime::Result<()> {
+        let runtime = WasmRuntime::new()?;
+        let bytes = wat::parse_str(PROGRESS_WAT)?;
+
+        let state = Arc::new(Mutex::new(RecordingState::default()));
+        let mut recorder =
+            runtime.load(Manifest::new("prog", "进度", "1.0.0", "icon.png"), &bytes)?;
+        recorder.attach_context(Box::new(RecordingContext {
+            state: state.clone(),
+            storage: RecordingStorage,
+        }));
+
+        let mut activation_ctx = FakePluginContext::new();
+        recorder.activate(&mut activation_ctx)?;
+
+        let Ok(guard) = state.lock() else {
+            return Ok(());
+        };
+        assert_eq!(guard.progress, Some(0.5), "进度值必须原样到达转发器");
+        assert_eq!(recorder.read_memory_byte(32), 1, "转发成功应回写 1");
+        Ok(())
+    }
+
+    /// 预览按钮向量：内存按 `len: u32 LE + UTF-8` 记录、`u32::MAX` 哨兵结束；调用
+    /// `env.set_preview_actions(ptr)`，结果回写到偏移 32。
+    const ACTIONS_WAT: &str = r#"
+        (module
+            (import "env" "set_preview_actions" (func $actions (param i32) (result i32)))
+            (memory (export "memory") 1)
+            (data (i32.const 0) "\03\00\00\00Run\FF\FF\FF\FF")
+            (func $activate (export "activate")
+                (i32.const 32)
+                (i32.const 0)
+                (call $actions)
+                (i32.store8))
+            (func $deactivate (export "deactivate"))
+        )"#;
+
+    #[test]
+    fn preview_actions_forwards_to_attached_context() -> wasmtime::Result<()> {
+        let runtime = WasmRuntime::new()?;
+        let bytes = wat::parse_str(ACTIONS_WAT)?;
+
+        let state = Arc::new(Mutex::new(RecordingState::default()));
+        let mut recorder = runtime.load(
+            Manifest::new("actions", "按钮", "1.0.0", "icon.png"),
+            &bytes,
+        )?;
+        recorder.attach_context(Box::new(RecordingContext {
+            state: state.clone(),
+            storage: RecordingStorage,
+        }));
+
+        let mut activation_ctx = FakePluginContext::new();
+        recorder.activate(&mut activation_ctx)?;
+
+        let Ok(guard) = state.lock() else {
+            return Ok(());
+        };
+        assert_eq!(
+            guard.actions,
+            &["Run".to_owned()],
+            "按钮向量必须按编码解析后到达转发器"
+        );
+        assert_eq!(recorder.read_memory_byte(32), 1, "转发成功应回写 1");
         Ok(())
     }
 }
