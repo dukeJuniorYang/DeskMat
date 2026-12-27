@@ -131,6 +131,6 @@ cargo deny check
 - 治理约定（废弃 / 变更日志 / 所有权与边界）：`docs/governance.md`
 - 更新日志：`CHANGELOG.md`
 - 线程模型：`docs/threading.md`
-- 插件 ADR（待决策）：`docs/adr/0001-plugin-abi.md`
+- 插件 ABI 决策：ADR-0001（混合分层 L0~L3，已采纳）
 - 框架清单与验收：`docs/checklists/framework-checklist.md`
 - 本地环境记录：`docs/dev-environment.md`

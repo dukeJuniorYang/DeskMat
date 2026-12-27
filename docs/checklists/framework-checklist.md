@@ -320,10 +320,12 @@ E1 日志 ──> E3 结构化字段 ──> E4 性能埋点
 
 - [x] **F3.1** 已选型
   - 验收：ADR 记录选择 `tokio` / 纯线程 + channel 的理由（ADR-0003 采纳 std 线程 + channel，不引入运行时）
-- [ ] **F3.2** 与消息循环共存
+- [~] **F3.2** 与消息循环共存
   - 验收：Win32 消息循环与异步运行时同时运行，UI 不卡顿，异步任务不饿死（模型见 ADR-0003，实现待 P4）
-- [ ] **F3.3** 关闭时异步任务被清理
+  - 落地：core `background.rs` 立后台任务登记契约与线程归属规则（非 UI 线程、落界面经 `UiDispatcher` 投递）；真实 worker 派生与消息循环共存在 shell / 平台层（P4）接线。
+- [~] **F3.3** 关闭时异步任务被清理
   - 验收：退出时无未完成的异步任务导致进程挂起（模型见 ADR-0003，实现待 P4）
+  - 落地：core 立 `CancellationToken`、生命周期状态、带预算回收报告与 `BackgroundRegistry` 端口（`cancel_all` → `collect(budget)`，超时项记 Abandoned）；真实 join + 超时回收随 P4 接线。
 
 ### F4 事件总线背压（P6）
 
