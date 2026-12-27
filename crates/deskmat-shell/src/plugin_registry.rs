@@ -128,15 +128,58 @@ impl PluginRegistry {
         }
         failures
     }
+
+    /// 按 id 激活单个已挂载适配器（对齐 `PluginActivated` 事件的单目标语义）。
+    ///
+    /// 返回 [`Some`] 仅当适配器存在且 `activate` 报错；未登记 id、未挂载适配器或激活成功
+    /// 均返回 [`None`]。上下文装配（权限 / UI 委托）由上层提供。
+    #[allow(dead_code)] // 运行时注册表与插件事件接线后启用
+    pub fn activate_one(&mut self, id: &str, ctx: &mut dyn PluginContext) -> Option<HookFailure> {
+        let entry = self.entries.iter_mut().find(|entry| entry.id() == id)?;
+        let adapter = entry.adapter.as_mut()?;
+        match adapter.activate(ctx) {
+            Ok(()) => None,
+            Err(err) => Some(HookFailure::new(
+                entry.id().to_string(),
+                PluginHook::Activate,
+                err.to_string(),
+            )),
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use deskmat_core::plugin::{LoadOutcome, Manifest};
-    use deskmat_core::testing::FakePlugin;
+    use deskmat_core::error::Error;
+    use deskmat_core::plugin::{LoadOutcome, Manifest, Plugin, PluginContext};
+    use deskmat_core::testing::{FakePlugin, FakePluginContext};
+    use std::any::Any;
     use std::fs;
     use std::time::SystemTime;
+
+    /// 固定激活即报错的测试适配器，用于覆盖 `activate_one` 的失败路径。
+    struct FailingPlugin {
+        manifest: Manifest,
+    }
+
+    impl Plugin for FailingPlugin {
+        fn manifest(&self) -> &Manifest {
+            &self.manifest
+        }
+
+        fn activate(&mut self, _ctx: &mut dyn PluginContext) -> deskmat_core::Result<()> {
+            Err(Error::InvalidArgument("模拟激活失败".into()))
+        }
+
+        fn deactivate(&mut self) -> deskmat_core::Result<()> {
+            Ok(())
+        }
+
+        fn as_any(&mut self) -> &mut dyn Any {
+            self
+        }
+    }
 
     fn test_dir(tag: &str) -> std::path::PathBuf {
         let stamp = SystemTime::now()
@@ -214,6 +257,44 @@ mod tests {
         let duplicate =
             registry.attach_adapter("clock", Box::new(FakePlugin::new(manifest("clock"))));
         assert!(duplicate.is_err(), "重复挂载必须拒绝");
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn activate_one_covers_success_unknown_unattached_and_failure() {
+        let root = test_dir("activate-one");
+        let mut report = LoadReport::new();
+        report.push(LoadOutcome::Loaded(manifest("clock")));
+        report.push(LoadOutcome::Loaded(manifest("weather")));
+        let mut registry = PluginRegistry::from_report(report, &root);
+
+        let attach_clock =
+            registry.attach_adapter("clock", Box::new(FakePlugin::new(manifest("clock"))));
+        assert!(attach_clock.is_ok());
+        let mut ctx = FakePluginContext::new();
+
+        // 已挂载且激活成功：无失败记录。
+        assert!(registry.activate_one("clock", &mut ctx).is_none());
+        // 未登记 id：无失败记录。
+        assert!(registry.activate_one("missing", &mut ctx).is_none());
+        // 已登记但未挂载适配器：无失败记录。
+        assert!(registry.activate_one("weather", &mut ctx).is_none());
+
+        let attach_weather = registry.attach_adapter(
+            "weather",
+            Box::new(FailingPlugin {
+                manifest: manifest("weather"),
+            }),
+        );
+        assert!(attach_weather.is_ok());
+
+        let failure = registry.activate_one("weather", &mut ctx);
+        assert!(failure.is_some());
+        if let Some(failure) = failure {
+            assert_eq!(failure.plugin_id, "weather");
+            assert!(failure.error.contains("模拟激活失败"));
+        }
 
         let _ = fs::remove_dir_all(&root);
     }
