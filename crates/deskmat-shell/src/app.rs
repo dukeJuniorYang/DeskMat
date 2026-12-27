@@ -28,6 +28,7 @@ use deskmat_core::dispatch::{
     AppBarHandle, AppBarId, SurfaceHandle, SurfaceId, UiDispatcher, UiHost,
 };
 use deskmat_core::error::{Error, Result};
+use deskmat_core::single_instance::SingleInstanceGuard;
 use deskmat_core::surface::Surface;
 use deskmat_core::theme::ThemeSource;
 use deskmat_core::types::{Edge, Rect};
@@ -102,6 +103,9 @@ pub struct App {
     last_dropped: usize,
     /// 进程入口时刻，用于冷启动耗时统计（E4.1）。
     started_at: Instant,
+    /// 单实例守卫：随 App 持有，生命周期结束时释放互斥量（B4.1）。
+    #[allow(dead_code)] // 仅持有到退出以释放互斥量，无读取消费方
+    instance_guard: Box<dyn SingleInstanceGuard>,
 }
 
 impl App {
@@ -109,7 +113,12 @@ impl App {
     ///
     /// `started_at` 为进程入口时刻，用于在界面可见后计算冷启动耗时（E4.1）。
     /// `config` 为生产用配置存储，业务代码只依赖 [`ConfigStore`] 端口。
-    pub fn build(started_at: Instant, config: Box<dyn ConfigStore>) -> Result<Self> {
+    /// `instance_guard` 为已抢占成功的单实例守卫，随本对象持有到退出（B4.1）。
+    pub fn build(
+        started_at: Instant,
+        config: Box<dyn ConfigStore>,
+        instance_guard: Box<dyn SingleInstanceGuard>,
+    ) -> Result<Self> {
         // 1. 先建表面（appbar 注册需要窗口句柄）
         let initial = Rect::new(0, 0, BAR_THICKNESS, 100);
         let window = Win32Window::create("DeskMat", initial)?;
@@ -154,6 +163,7 @@ impl App {
             bus: Arc::new(EventBus::new()),
             last_dropped: 0,
             started_at,
+            instance_guard,
         })
     }
 

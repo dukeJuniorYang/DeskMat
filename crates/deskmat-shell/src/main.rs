@@ -18,6 +18,10 @@ mod plugin_storage;
 
 use deskmat_core::config::{ConfigStore, ValidatingConfigStore};
 use deskmat_core::crash::CrashTracker;
+use deskmat_core::single_instance::{
+    decide, AppIntent, HandshakeOutcome, InstanceLock, IntentForwarder, SingleInstanceGuard,
+};
+use deskmat_platform_win32::{Win32IntentForwarder, Win32SingleInstanceGuard};
 use std::time::Instant;
 
 fn main() {
@@ -28,6 +32,28 @@ fn main() {
 }
 
 fn run() -> deskmat_core::error::Result<()> {
+    // B4.1：启动早期先抢占单实例锁，第二实例不做配置 / 插件扫描等后续工作。
+    let intent = AppIntent::from_args(&std::env::args().collect::<Vec<_>>());
+    let mut guard = Win32SingleInstanceGuard::new()?;
+    let lock = guard.acquire()?;
+    if let InstanceLock::AlreadyRunning = lock {
+        // 第二实例：把启动意图转发给主实例后退出；主实例无响应时给出提示（B4.2 / B4.3）。
+        let forwarder = Win32IntentForwarder::new();
+        let result = forwarder.forward(&intent)?;
+        match decide(lock, Some(result)) {
+            HandshakeOutcome::Forwarded => std::process::exit(0),
+            HandshakeOutcome::PrimaryUnresponsive => {
+                let _ = deskmat_platform_win32::message_box(
+                    "DeskMat",
+                    "已有实例运行但无响应，未能转发启动意图。",
+                    deskmat_platform_win32::DialogIcon::Warning,
+                );
+                std::process::exit(1);
+            }
+            HandshakeOutcome::BecomePrimary => unreachable!("第二实例不可能成为主实例"),
+        }
+    }
+
     let started = Instant::now();
     log::init_logging()
         .map_err(|e| deskmat_core::error::Error::InvalidState(format!("初始化日志失败: {e}")))?;
@@ -103,7 +129,7 @@ fn run() -> deskmat_core::error::Result<()> {
         }
     }
 
-    let mut app = app::App::build(started, config)?;
+    let mut app = app::App::build(started, config, Box::new(guard))?;
     app.run()?;
 
     // 正常完成一个会话后清零连续崩溃计数（B5.2 恢复判定）。
