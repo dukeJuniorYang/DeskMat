@@ -12,6 +12,22 @@
   宿主 API 版本下界）。
 - **宿主版本**：加载时传入 `Manifest::validate` 的当前宿主 API 版本。
 
+### 清单 JSON 字段（`manifest.json`，UTF-8）
+
+| JSON 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `id` | string | 是 | 插件标识，字符集 `[a-z0-9-]`，须与目录名一致 |
+| `displayName` | string | 是 | 显示名称 |
+| `version` | string | 是 | 插件自身语义化版本 |
+| `icon` | string | 否 | 图标资源路径，相对插件根 |
+| `capabilities` | string[] | 否 | 声明的能力（权限）列表 |
+| `kind` | string | 否 | `declarative` / `wasm` / `panel` / `native-process`，默认 `wasm` |
+| `preview` | string | 否 | `none` / `buttons` / `live` |
+| `engines.deskmat` | string | 否 | 要求的宿主 API 版本下界，默认当前 `PLUGIN_API_VERSION` |
+
+> shell 读取清单后映射为 core `Manifest`；字段缺失 / 非法记入 `LoadFailure.issues`。
+> 目录布局与安装格式见 [ADR-0005](adr/0005-plugin-directory-layout.md)。
+
 ## 2. 兼容规则（SemVer 判定）
 
 判定函数：`SemVer::satisfied_by(host)`，规则与 core 实现一致：

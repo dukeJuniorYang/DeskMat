@@ -118,8 +118,9 @@ ADR-0001 拍板了 L0~L3 混合分层 ABI，但**插件在磁盘上怎么放、�
 
 ## 7. 后续实现清单
 
-- [ ] shell 插件目录解析：内置根 / 用户根、`data`、`cache` 路径函数
-- [ ] 扫描器：逐目录读取 `manifest.json` → 校验 → 归集 `LoadReport`，失败不中断（C6.1 / C6.2）
-- [ ] 命名空间化文件存储：按 `StorageNamespace` 落 `data\<id>\`，键穿越校验（D5.1）
+- [x] shell 插件目录解析：内置根 / 用户根、`data`、`cache` 路径函数
+- [x] 扫描器：逐目录读取 `manifest.json` → 校验 → 归集 `LoadReport`，失败不中断（C6.1 / C6.2）
+- [x] 命名空间化文件存储：按 `StorageNamespace` 落 `data\<id>\`，键穿越校验（D5.1）
+- [ ] 扫描结果接入插件注册表：实例化、权限绑定、`PluginContext` 装配（待运行时）
 - [ ] 卸载清理：删除 `plugins\<id>`、`data\<id>`、`cache\<id>`（D5.3）
 - [ ] 单文件包 / 签名 / 市场安装格式（暂缓，另立决策）
