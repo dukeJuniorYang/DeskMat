@@ -480,8 +480,8 @@ E1 日志 ──> E3 结构化字段 ──> E4 性能埋点
 
 ### J2 模块 README（P7）
 
-- [ ] **J2.1** 每个 crate 有说明
-  - 验收：每个 crate 有 README，写明职责边界与禁止事项
+- [x] **J2.1** 每个 crate 有说明
+  - 验收：每个 crate 有 README，写明职责边界与禁止事项。四个 crate（`deskmat-core` / `deskmat-platform-win32` / `deskmat-plugin-wasm` / `deskmat-shell`）根目录各有 `README.md`，覆盖职责边界、依赖方向、禁止事项、测试方式与相关 ADR。
 
 ### J3 废弃流程（P7）
 
