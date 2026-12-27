@@ -135,7 +135,7 @@ pub enum PreviewKind {
 ///
 /// 标记 `#[non_exhaustive]`：后续字段还会随 schema 演进补充。
 /// 插件作者用 [`Manifest::new`] 加链式方法构造，不要写字面量。
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Manifest {
     /// 插件唯一标识。
@@ -316,6 +316,99 @@ pub fn compatibility(host: &SemVer, manifest: &Manifest) -> CompatibilityStatus 
     }
 }
 
+/// 单个插件来源的定位标识（清单尚未解析时也能指出是哪个目录 / 文件）。
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub struct PluginSource {
+    /// 来源标识：扫描时确定的相对目录名或文件名。
+    pub label: String,
+}
+
+impl PluginSource {
+    /// 用来源标识构造。
+    pub fn new(label: impl Into<String>) -> Self {
+        Self {
+            label: label.into(),
+        }
+    }
+}
+
+/// 单插件加载失败记录（C6.2）。
+///
+/// 纯决策定位字段：来源、可解析出的插件 id（清单非法或缺 id 时为 `None`）、问题明细。
+/// 隔离执行（单个失败不拖垮其余插件）由运行时接线；本结构不接触 IO 与序列化。
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct LoadFailure {
+    /// 失败来源（目录名 / 文件名）。
+    pub source: String,
+    /// 清单解析出的插件 id；清单缺 id 时为 `None`。
+    pub plugin_id: Option<String>,
+    /// 问题明细（字段 + 原因），来自清单校验或加载错误。
+    pub issues: Vec<String>,
+}
+
+impl LoadFailure {
+    /// 构造一条加载失败记录。
+    pub fn new(source: impl Into<String>, plugin_id: Option<String>, issues: Vec<String>) -> Self {
+        Self {
+            source: source.into(),
+            plugin_id,
+            issues,
+        }
+    }
+}
+
+/// 单插件加载结果（C6.1 批量隔离决策）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum LoadOutcome {
+    /// 加载成功，携带清单。
+    Loaded(Manifest),
+    /// 加载失败，携带定位记录。
+    Failed(LoadFailure),
+}
+
+/// 一批插件加载结果汇总（C6.1）：成功与失败分开归集，单个失败不中断批次。
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub struct LoadReport {
+    /// 加载成功的插件清单。
+    pub loaded: Vec<Manifest>,
+    /// 加载失败的定位记录。
+    pub failed: Vec<LoadFailure>,
+}
+
+impl LoadReport {
+    /// 空汇总。
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// 追加一条结果：失败计入 `failed`，成功计入 `loaded`，不中断批次。
+    pub fn push(&mut self, outcome: LoadOutcome) {
+        match outcome {
+            LoadOutcome::Loaded(manifest) => self.loaded.push(manifest),
+            LoadOutcome::Failed(failure) => self.failed.push(failure),
+        }
+    }
+
+    /// 成功条目数。
+    pub fn loaded_count(&self) -> usize {
+        self.loaded.len()
+    }
+
+    /// 失败条目数。
+    pub fn failed_count(&self) -> usize {
+        self.failed.len()
+    }
+
+    /// 本批次是否存在失败；存在失败也允许其余插件进入运行（C6.1）。
+    pub fn has_failures(&self) -> bool {
+        !self.failed.is_empty()
+    }
+}
+
 /// 宿主提供给插件的上下文。
 ///
 /// 插件想影响任务栏图标状态，只能通过这里的方法，不能自己画。
@@ -381,6 +474,37 @@ pub fn check_storage_quota(current: u64, incoming: u64, quota: u64) -> StorageWr
     match current.checked_add(incoming) {
         Some(total) if total <= quota => StorageWriteDecision::Allowed,
         _ => StorageWriteDecision::QuotaExceeded,
+    }
+}
+
+/// 插件私有存储的命名空间（D5.1 决策层）。
+///
+/// 同一插件的键都归在自己的命名空间下；跨插件键名在命名层不相交。物理目录隔离与
+/// 读取限制由 shell/IO 层强制，core 只给出命名隔离规则；键内的路径穿越字符（如 `..`）
+/// 由 IO 层在落盘前过滤。
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub struct StorageNamespace {
+    /// 归属插件的唯一标识（清单 `id`）。
+    pub plugin_id: String,
+}
+
+impl StorageNamespace {
+    /// 用插件标识构造命名空间。
+    pub fn new(plugin_id: impl Into<String>) -> Self {
+        Self {
+            plugin_id: plugin_id.into(),
+        }
+    }
+
+    /// 把私有键加上插件命名空间前缀，形成存储层的完整键。
+    pub fn scoped_key(&self, key: &str) -> String {
+        format!("{}/{}", self.plugin_id, key)
+    }
+
+    /// 判断另一命名空间是否与本命名空间不同（跨插件隔离的命名层前提）。
+    pub fn is_distinct(&self, other: &StorageNamespace) -> bool {
+        self.plugin_id != other.plugin_id
     }
 }
 
@@ -661,5 +785,39 @@ mod tests {
     fn quota_rejects_on_overflow() {
         let decision = check_storage_quota(u64::MAX, 1, STORAGE_QUOTA_BYTES);
         assert_eq!(decision, StorageWriteDecision::QuotaExceeded);
+    }
+
+    #[test]
+    fn namespace_scopes_keys_per_plugin() {
+        let clock = StorageNamespace::new("clock");
+        let weather = StorageNamespace::new("weather");
+        assert_eq!(clock.scoped_key("city"), "clock/city");
+        assert!(clock.is_distinct(&weather));
+        assert!(!clock.is_distinct(&clock));
+        assert_ne!(clock.scoped_key("data"), weather.scoped_key("data"));
+    }
+
+    #[test]
+    fn load_report_separates_success_and_failure_without_abort() {
+        let ok = Manifest::new("clock", "时钟", "1.0.0", "icon.png");
+        let failure = LoadFailure::new("weather-dir", None, vec!["缺少必填字段: id".to_string()]);
+        let mut report = LoadReport::new();
+        report.push(LoadOutcome::Loaded(ok));
+        report.push(LoadOutcome::Failed(failure));
+
+        assert_eq!(report.loaded_count(), 1);
+        assert_eq!(report.failed_count(), 1);
+        assert!(report.has_failures());
+        assert_eq!(report.failed[0].source, "weather-dir");
+        assert_eq!(report.failed[0].plugin_id, None);
+        assert!(report.failed[0].issues.iter().any(|i| i.contains("id")));
+    }
+
+    #[test]
+    fn empty_report_has_no_failures() {
+        let report = LoadReport::new();
+        assert!(!report.has_failures());
+        assert_eq!(report.loaded_count(), 0);
+        assert_eq!(report.failed_count(), 0);
     }
 }

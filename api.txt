@@ -14,6 +14,7 @@
 #[non_exhaustive] pub enum deskmat_core::log::FieldValue
 #[non_exhaustive] pub enum deskmat_core::log::Level
 #[non_exhaustive] pub enum deskmat_core::plugin::CompatibilityStatus
+#[non_exhaustive] pub enum deskmat_core::plugin::LoadOutcome
 #[non_exhaustive] pub enum deskmat_core::plugin::PluginHook
 #[non_exhaustive] pub enum deskmat_core::plugin::PluginLayer
 #[non_exhaustive] pub enum deskmat_core::plugin::PreviewKind
@@ -28,7 +29,11 @@
 #[non_exhaustive] pub struct deskmat_core::dispatch::AppBarId(pub u64)
 #[non_exhaustive] pub struct deskmat_core::dispatch::SurfaceId(pub u64)
 #[non_exhaustive] pub struct deskmat_core::plugin::HookFailure
+#[non_exhaustive] pub struct deskmat_core::plugin::LoadFailure
+#[non_exhaustive] pub struct deskmat_core::plugin::LoadReport
 #[non_exhaustive] pub struct deskmat_core::plugin::Manifest
+#[non_exhaustive] pub struct deskmat_core::plugin::PluginSource
+#[non_exhaustive] pub struct deskmat_core::plugin::StorageNamespace
 #[non_exhaustive] pub struct deskmat_core::scheduler::TaskId(pub u64)
 #[non_exhaustive] pub struct deskmat_core::theme::Theme
 #[non_exhaustive] pub struct deskmat_core::types::Rect
@@ -109,9 +114,13 @@ impl deskmat_core::permission::PermissionDecision
 impl deskmat_core::plugin::CompatibilityStatus
 impl deskmat_core::plugin::EngineRequirement
 impl deskmat_core::plugin::HookFailure
+impl deskmat_core::plugin::LoadFailure
+impl deskmat_core::plugin::LoadReport
 impl deskmat_core::plugin::Manifest
 impl deskmat_core::plugin::PluginHook
+impl deskmat_core::plugin::PluginSource
 impl deskmat_core::plugin::SemVer
+impl deskmat_core::plugin::StorageNamespace
 impl deskmat_core::plugin::StorageWriteDecision
 impl deskmat_core::request::RequestCode
 impl deskmat_core::request::RequestCode
@@ -412,6 +421,13 @@ pub deskmat_core::plugin::EngineRequirement::deskmat: alloc::string::String
 pub deskmat_core::plugin::HookFailure::error: alloc::string::String
 pub deskmat_core::plugin::HookFailure::hook: deskmat_core::plugin::PluginHook
 pub deskmat_core::plugin::HookFailure::plugin_id: alloc::string::String
+pub deskmat_core::plugin::LoadFailure::issues: alloc::vec::Vec<alloc::string::String>
+pub deskmat_core::plugin::LoadFailure::plugin_id: core::option::Option<alloc::string::String>
+pub deskmat_core::plugin::LoadFailure::source: alloc::string::String
+pub deskmat_core::plugin::LoadOutcome::Failed(deskmat_core::plugin::LoadFailure)
+pub deskmat_core::plugin::LoadOutcome::Loaded(deskmat_core::plugin::Manifest)
+pub deskmat_core::plugin::LoadReport::failed: alloc::vec::Vec<deskmat_core::plugin::LoadFailure>
+pub deskmat_core::plugin::LoadReport::loaded: alloc::vec::Vec<deskmat_core::plugin::Manifest>
 pub deskmat_core::plugin::Manifest::capabilities: alloc::vec::Vec<alloc::string::String>
 pub deskmat_core::plugin::Manifest::display_name: alloc::string::String
 pub deskmat_core::plugin::Manifest::engines: deskmat_core::plugin::EngineRequirement
@@ -434,12 +450,14 @@ pub deskmat_core::plugin::PluginLayer::Declarative
 pub deskmat_core::plugin::PluginLayer::NativeProcess
 pub deskmat_core::plugin::PluginLayer::Panel
 pub deskmat_core::plugin::PluginLayer::Wasm
+pub deskmat_core::plugin::PluginSource::label: alloc::string::String
 pub deskmat_core::plugin::PreviewKind::Buttons
 pub deskmat_core::plugin::PreviewKind::Live
 pub deskmat_core::plugin::PreviewKind::None
 pub deskmat_core::plugin::SemVer::major: u64
 pub deskmat_core::plugin::SemVer::minor: u64
 pub deskmat_core::plugin::SemVer::patch: u64
+pub deskmat_core::plugin::StorageNamespace::plugin_id: alloc::string::String
 pub deskmat_core::plugin::StorageWriteDecision::Allowed
 pub deskmat_core::plugin::StorageWriteDecision::QuotaExceeded
 pub deskmat_core::request::Request::id: deskmat_core::request::RequestId
@@ -776,6 +794,12 @@ pub fn deskmat_core::plugin::CompatibilityStatus::reason(self) -> &'static str
 pub fn deskmat_core::plugin::CompatibilityStatus::usable(self) -> bool
 pub fn deskmat_core::plugin::EngineRequirement::new(impl core::convert::Into<alloc::string::String>) -> Self
 pub fn deskmat_core::plugin::HookFailure::new(impl core::convert::Into<alloc::string::String>, deskmat_core::plugin::PluginHook, impl core::convert::Into<alloc::string::String>) -> Self
+pub fn deskmat_core::plugin::LoadFailure::new(impl core::convert::Into<alloc::string::String>, core::option::Option<alloc::string::String>, alloc::vec::Vec<alloc::string::String>) -> Self
+pub fn deskmat_core::plugin::LoadReport::failed_count(&self) -> usize
+pub fn deskmat_core::plugin::LoadReport::has_failures(&self) -> bool
+pub fn deskmat_core::plugin::LoadReport::loaded_count(&self) -> usize
+pub fn deskmat_core::plugin::LoadReport::new() -> Self
+pub fn deskmat_core::plugin::LoadReport::push(&mut self, deskmat_core::plugin::LoadOutcome)
 pub fn deskmat_core::plugin::Manifest::new(impl core::convert::Into<alloc::string::String>, impl core::convert::Into<alloc::string::String>, impl core::convert::Into<alloc::string::String>, impl core::convert::Into<alloc::string::String>) -> Self
 pub fn deskmat_core::plugin::Manifest::validate(&self, &deskmat_core::plugin::SemVer) -> deskmat_core::plugin::ManifestCheck
 pub fn deskmat_core::plugin::Manifest::with_capabilities(self, alloc::vec::Vec<alloc::string::String>) -> Self
@@ -799,12 +823,16 @@ pub fn deskmat_core::plugin::PluginContext::set_preview_actions(&mut self, alloc
 pub fn deskmat_core::plugin::PluginContext::set_progress(&mut self, core::option::Option<f32>)
 pub fn deskmat_core::plugin::PluginContext::storage(&mut self) -> &mut dyn deskmat_core::plugin::PluginStorage
 pub fn deskmat_core::plugin::PluginHook::as_str(self) -> &'static str
+pub fn deskmat_core::plugin::PluginSource::new(impl core::convert::Into<alloc::string::String>) -> Self
 pub fn deskmat_core::plugin::PluginStorage::get(&self, &str) -> core::option::Option<alloc::string::String>
 pub fn deskmat_core::plugin::PluginStorage::remove(&mut self, &str)
 pub fn deskmat_core::plugin::PluginStorage::set(&mut self, &str, &str)
 pub fn deskmat_core::plugin::SemVer::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 pub fn deskmat_core::plugin::SemVer::parse(&str) -> deskmat_core::error::Result<Self>
 pub fn deskmat_core::plugin::SemVer::satisfied_by(&self, &deskmat_core::plugin::SemVer) -> bool
+pub fn deskmat_core::plugin::StorageNamespace::is_distinct(&self, &deskmat_core::plugin::StorageNamespace) -> bool
+pub fn deskmat_core::plugin::StorageNamespace::new(impl core::convert::Into<alloc::string::String>) -> Self
+pub fn deskmat_core::plugin::StorageNamespace::scoped_key(&self, &str) -> alloc::string::String
 pub fn deskmat_core::plugin::StorageWriteDecision::allowed(self) -> bool
 pub fn deskmat_core::plugin::check_storage_quota(u64, u64, u64) -> deskmat_core::plugin::StorageWriteDecision
 pub fn deskmat_core::plugin::compatibility(&deskmat_core::plugin::SemVer, &deskmat_core::plugin::Manifest) -> deskmat_core::plugin::CompatibilityStatus
