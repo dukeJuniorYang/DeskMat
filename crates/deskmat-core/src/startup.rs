@@ -279,4 +279,31 @@ mod tests {
         assert!(outcome.succeeded);
         assert_eq!(outcome.cleanups.len(), 1, "成功时清理动作应保留给关闭阶段");
     }
+
+    #[test]
+    fn empty_plan_succeeds_without_records() {
+        let outcome = run_plan(Vec::new());
+
+        assert!(outcome.succeeded, "空计划应视为成功");
+        assert!(outcome.records.is_empty());
+        assert!(outcome.completed.is_empty());
+        assert!(outcome.cleanups.is_empty());
+        assert!(outcome.failed_step.is_none());
+    }
+
+    #[test]
+    fn first_step_failure_leaves_no_completed_or_cleanup() {
+        let failing = StartupStep::new(
+            "init-bus",
+            Box::new(|| Err(Error::InvalidState("boom".into()))),
+        );
+
+        let outcome = run_plan(vec![failing]);
+
+        assert!(!outcome.succeeded);
+        assert_eq!(outcome.failed_step.as_deref(), Some("init-bus"));
+        assert!(outcome.completed.is_empty(), "首步失败无已完成步骤");
+        assert!(outcome.cleanups.is_empty(), "首步失败无清理动作可回滚");
+        assert_eq!(outcome.records.len(), 1);
+    }
 }

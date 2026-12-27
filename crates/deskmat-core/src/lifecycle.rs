@@ -168,4 +168,43 @@ mod tests {
         assert!(sm.transition(AppState::Running).is_ok(), "挂起到运行合法");
         assert_eq!(sm.state(), AppState::Running);
     }
+
+    #[test]
+    fn self_transition_is_rejected() {
+        let mut sm = StateMachine::new();
+        assert!(sm.transition(AppState::Running).is_ok(), "setup");
+        let res = sm.transition(AppState::Running);
+        assert!(res.is_err(), "同态转换应非法: {res:?}");
+        assert_eq!(sm.state(), AppState::Running);
+    }
+
+    #[test]
+    fn shutting_down_is_terminal() {
+        let mut sm = StateMachine::new();
+        assert!(sm.transition(AppState::Running).is_ok(), "setup");
+        assert!(
+            sm.transition(AppState::ShuttingDown).is_ok(),
+            "进入关闭态合法"
+        );
+        let res = sm.transition(AppState::Running);
+        assert!(res.is_err(), "关闭态不能回到运行态: {res:?}");
+        assert_eq!(sm.state(), AppState::ShuttingDown);
+    }
+
+    #[test]
+    fn starting_can_go_directly_to_crashed_or_safe_mode() {
+        let mut crashed = StateMachine::new();
+        assert!(
+            crashed.transition(AppState::Crashed).is_ok(),
+            "启动失败进入崩溃态合法"
+        );
+        assert_eq!(crashed.state(), AppState::Crashed);
+
+        let mut safe = StateMachine::new();
+        assert!(
+            safe.transition(AppState::SafeMode).is_ok(),
+            "启动降级进入安全模式合法"
+        );
+        assert_eq!(safe.state(), AppState::SafeMode);
+    }
 }

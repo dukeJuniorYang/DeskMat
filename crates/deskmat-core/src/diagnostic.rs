@@ -285,6 +285,12 @@ mod tests {
     }
 
     #[test]
+    fn sensitive_key_match_is_case_insensitive() {
+        assert!(is_sensitive_key("ACCESS_TOKEN"), "大写键名也应命中敏感类别");
+        assert!(is_sensitive_key("ApiKey"), "混合大小写键名应命中敏感类别");
+    }
+
+    #[test]
     fn sensitive_config_entry_value_redacted() {
         let entry = ConfigEntry::new("access_token", "ghp_abcdef123456", false);
         let sanitized = entry.sanitized(&[]);
@@ -320,6 +326,25 @@ mod tests {
         let redacted = redact_secrets(text);
         assert!(!redacted.contains("ghp_xyz"));
         assert!(redacted.contains(REDACTED));
+    }
+
+    #[test]
+    fn redacts_equals_form_secret() {
+        let redacted = redact_secrets("password=abc123");
+        assert!(!redacted.contains("abc123"));
+        assert!(redacted.contains(REDACTED));
+    }
+
+    #[test]
+    fn empty_text_redacts_to_empty() {
+        assert_eq!(redact_secrets(""), "");
+    }
+
+    #[test]
+    fn empty_literal_is_skipped() {
+        let text = "keep me";
+        let redacted = redact_literals(text, &[String::new()]);
+        assert_eq!(redacted, text, "空字面量不得触发替换");
     }
 
     #[test]
