@@ -405,10 +405,10 @@ E1 日志 ──> E3 结构化字段 ──> E4 性能埋点
 
 ### H3 xtask（P5）
 
-- [ ] **H3.1** 构建任务统一入口
-  - 验收：`cargo xtask` 支持 `dist` / `installer` / `sign` 子命令
+- [~] **H3.1** 构建任务统一入口
+  - 验收：`cargo xtask` 入口就位（`xtask/` crate + `.cargo/config.toml` 别名）；`gate` 编排 fmt / clippy / test / doc / deny / API / 依赖 / 特性门禁，本地全量通过；`help` 分发正确，未知命令非零退出；子进程剥离 `cargo run` 注入的清单 / 包元数据与活动工具链 PATH；`dist` / `installer` / `sign` 子命令为预留占位，待打包阶段接入。
 - [ ] **H3.2** 无散落脚本
-  - 验收：仓库中无游离的 `.ps1` / `.sh` 构建脚本，全部走 xtask
+  - 验收：仓库中无游离的 `.ps1` / `.sh` 构建脚本，全部走 xtask。当前门禁逻辑仍在 `scripts/` 脚本内，xtask 仅做编排，尚未把脚本内部逻辑迁入 Rust。
 
 ### H4 CI 门禁（P5）
 

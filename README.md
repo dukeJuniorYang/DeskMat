@@ -18,8 +18,9 @@ shell (deskmat-shell)            组装层：唯一知道所有具体实现的�
 | `crates/deskmat-core` | 领域端口、值对象、纯决策模型；不依赖 Windows / UI / 序列化库 |
 | `crates/deskmat-platform-win32` | Win32 适配器；所有 `unsafe` 集中在本 crate |
 | `crates/deskmat-shell` | 组装根；绑定订阅、消息循环与跨层接线 |
+| `xtask/` | 统一构建 / 门禁入口（`cargo xtask`），不进入发布二进制 |
 | `docs/` | 架构、线程模型、ADR、框架清单 |
-| `scripts/` | API 基线比对、本地 / CI 门禁脚本 |
+| `scripts/` | API 基线比对、本地 / CI 门禁脚本（xtask 编排调用） |
 
 ## 前置环境
 
@@ -66,20 +67,30 @@ cargo test --workspace
 
 ## 门禁
 
-本地提交前在仓库根目录依次执行：
+统一入口：在仓库根目录执行 `cargo xtask gate`，依次编排以下门禁（xtask 只做编排，底层命令仍由 cargo 与 `scripts/` 脚本完成）：
 
-```powers
+```powershell
+cargo xtask gate
+```
+
+等价的分步命令（排查单步失败时使用）：
+
+```powershell
 cargo fmt --check
 cargo clippy --all-targets --workspace -- -D warnings
 cargo test --workspace
 cargo doc --no-deps --workspace
 cargo deny check
 pwsh scripts/check-api.ps1
+pwsh scripts/check-deps.ps1
+pwsh scripts/check-features.ps1
 ```
 
-- API 基线在仓库根目录 `api.txt`（559 个符号，仅覆盖 `deskmat-core`）。
+- API 基线在仓库根目录 `api.txt`（808 个符号，仅覆盖 `deskmat-core`）。
 - 有意调整公开 API 后，用 `pwsh scripts/check-api.ps1 -Update` 刷新基线。
 - Linux 下等价脚本：`bash scripts/check-api.sh`、`bash scripts/ci-gate.sh`。
+
+> 说明：API 基线比对依赖 nightly 工具链与 `cargo-public-api`。xtask 派生子进程时会剥离 `cargo run` 注入的清单 / 包元数据与活动工具链 PATH，避免嵌套 cargo / rustdoc 落到稳定工具链；若单步仍异常，可直接在终端运行对应 `pwsh scripts/*.ps1` 复核。
 
 ### CI 分工
 
