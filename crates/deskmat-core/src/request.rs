@@ -198,4 +198,37 @@ mod tests {
             RequestCode::Internal
         );
     }
+
+    #[test]
+    fn every_error_variant_maps_to_expected_code() {
+        let cases: Vec<(Error, RequestCode)> = vec![
+            (
+                Error::InvalidArgument("x".into()),
+                RequestCode::InvalidArgument,
+            ),
+            (Error::Unsupported("x".into()), RequestCode::Unsupported),
+            (
+                Error::PermissionDenied("x".into()),
+                RequestCode::PermissionDenied,
+            ),
+            (Error::InvalidState("x".into()), RequestCode::InvalidState),
+            (Error::Timeout("x".into()), RequestCode::Timeout),
+            (Error::Platform("x".into()), RequestCode::Internal),
+            (Error::Plugin("x".into()), RequestCode::Internal),
+            (Error::Protocol("x".into()), RequestCode::Internal),
+            (Error::Config("x".into()), RequestCode::Internal),
+            (
+                Error::Io(std::io::Error::other("io")),
+                RequestCode::Internal,
+            ),
+        ];
+
+        for (err, expected) in cases {
+            assert_eq!(
+                RequestCode::from_error(&err),
+                expected,
+                "{err:?} 应映射到 {expected:?}"
+            );
+        }
+    }
 }

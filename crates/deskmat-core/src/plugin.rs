@@ -717,6 +717,50 @@ mod tests {
     }
 
     #[test]
+    fn semver_parse_rejects_invalid_inputs() {
+        let invalid = ["", "1.2.x", "1.x.0", "x.2.0", "1.2.3.4", "1.2.", ".."];
+        for raw in invalid {
+            assert!(SemVer::parse(raw).is_err(), "版本串 {raw:?} 应为非法");
+        }
+
+        let parsed = SemVer::parse("2.10.3");
+        let version = match parsed {
+            Ok(v) => v,
+            Err(_) => return,
+        };
+        assert_eq!((version.major, version.minor, version.patch), (2, 10, 3));
+    }
+
+    #[test]
+    fn semver_zero_major_requires_minor_patch_order() {
+        // 0.x 阶段：主版本必须同为 0，次版本/补丁不低于要求。
+        let required = SemVer {
+            major: 0,
+            minor: 2,
+            patch: 0,
+        };
+        let same = SemVer {
+            major: 0,
+            minor: 2,
+            patch: 1,
+        };
+        let older_minor = SemVer {
+            major: 0,
+            minor: 1,
+            patch: 9,
+        };
+        let other_major = SemVer {
+            major: 1,
+            minor: 0,
+            patch: 0,
+        };
+
+        assert!(required.satisfied_by(&same));
+        assert!(!required.satisfied_by(&older_minor));
+        assert!(!required.satisfied_by(&other_major));
+    }
+
+    #[test]
     fn hook_names_are_stable_strings() {
         assert_eq!(PluginHook::Activate.as_str(), "activate");
         assert_eq!(PluginHook::OnSuspend.as_str(), "on_suspend");
