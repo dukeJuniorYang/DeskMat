@@ -624,6 +624,24 @@ mod tests {
     }
 
     #[test]
+    fn fake_background_cancel_all_records_every_task() {
+        let mut registry = FakeBackgroundRegistry::new();
+        let first = registry.spawn("a".to_string(), Box::new(|_| {}));
+        let second = registry.spawn("b".to_string(), Box::new(|_| {}));
+        let (first_id, second_id) = match (first, second) {
+            (Ok(a), Ok(b)) => (a, b),
+            _ => return,
+        };
+
+        registry.cancel_all();
+
+        assert_eq!(registry.cancelled_ids(), &[first_id, second_id]);
+        let report = registry.collect(Duration::from_secs(1));
+        assert_eq!(report.records.len(), 2);
+        assert_eq!(registry.active_count(), 0);
+    }
+
+    #[test]
     fn memory_authorizer_satisfies_contract() {
         let mut authorizer = MemoryAuthorizer::new(vec!["clipboard.read".to_string()]);
         permission_authorizer_contract(&mut authorizer);

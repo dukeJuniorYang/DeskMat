@@ -150,6 +150,43 @@ mod tests {
     }
 
     #[test]
+    fn decide_acquired_ignores_forward_result() {
+        // 已抢占锁即为本地主实例，转发结果（送达 / 超时）不影响处置决策。
+        assert_eq!(
+            decide(InstanceLock::Acquired, Some(ForwardResult::Delivered)),
+            HandshakeOutcome::BecomePrimary
+        );
+        assert_eq!(
+            decide(InstanceLock::Acquired, Some(ForwardResult::TimedOut)),
+            HandshakeOutcome::BecomePrimary
+        );
+    }
+
+    #[test]
+    fn open_target_looking_like_a_flag_is_rejected() {
+        let args = vec![
+            "deskmat".to_string(),
+            "--open".to_string(),
+            "--other".to_string(),
+        ];
+        let intent = AppIntent::from_args(&args);
+        assert_eq!(intent.target, None, "标志位形式的后续参数不得作为目标");
+    }
+
+    #[test]
+    fn repeated_open_uses_last_target() {
+        let args = vec![
+            "deskmat".to_string(),
+            "--open".to_string(),
+            "first".to_string(),
+            "--open".to_string(),
+            "second".to_string(),
+        ];
+        let intent = AppIntent::from_args(&args);
+        assert_eq!(intent.target, Some("second".to_string()));
+    }
+
+    #[test]
     fn decide_forwarded_on_delivered() {
         let outcome = decide(InstanceLock::AlreadyRunning, Some(ForwardResult::Delivered));
         assert_eq!(outcome, HandshakeOutcome::Forwarded);

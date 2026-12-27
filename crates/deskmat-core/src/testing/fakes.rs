@@ -1029,6 +1029,11 @@ impl BackgroundRegistry for FakeBackgroundRegistry {
             entry.token.cancel();
             entry.state = BackgroundState::Cancelling;
         }
+        for id in self.tasks.keys().copied() {
+            if !self.cancelled.contains(&id) {
+                self.cancelled.push(id);
+            }
+        }
     }
 
     fn collect(&mut self, _budget: Duration) -> BackgroundCloseReport {
