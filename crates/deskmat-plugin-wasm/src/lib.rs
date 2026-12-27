@@ -9,6 +9,7 @@
 //! > 跨边界字符串全集编解码、epoch 中断与配额计量随后续迭代补齐，见 ADR-0001 §11、
 //! > ADR-0004 §6、ADR-0006。
 
+use deskmat_core::bus::AppEvent;
 use deskmat_core::error::Error as CoreError;
 use deskmat_core::plugin::{Manifest, Plugin, PluginContext};
 use std::any::Any;
@@ -63,6 +64,32 @@ fn read_guest_string(caller: &mut Caller<'_, HostState>, ptr: i32, len: i32) -> 
     let mut buffer = vec![0u8; len];
     memory.read(caller, ptr, &mut buffer).ok()?;
     Some(String::from_utf8_lossy(&buffer).into_owned())
+}
+
+/// 事件名在 guest 线性内存中的固定槽位偏移（骨架编码；WIT 落地后替换为参数化缓冲区，
+/// 见 ADR-0004 §6）。
+const EVENT_NAME_SLOT: usize = 0;
+/// 事件负载在 guest 线性内存中的固定槽位偏移。
+const EVENT_PAYLOAD_SLOT: usize = 32;
+
+/// 把类型化事件映射为骨架事件名与负载字符串。
+///
+/// 这是跨边界事件编码的最小决策：unit 变体负载为空；定向事件负载为目标插件 id；
+/// `Custom` 事件取其 `name` / `body`。严格 UTF-8 校验、负载结构与 WIT 类型桥接仍推迟。
+fn event_parts(event: &AppEvent) -> (&str, &str) {
+    match event {
+        AppEvent::ThemeChanged => ("theme_changed", ""),
+        AppEvent::DisplayChanged => ("display_changed", ""),
+        AppEvent::QuitRequested => ("quit_requested", ""),
+        AppEvent::PluginActivated(target) => ("plugin_activated", target.plugin_id.as_str()),
+        AppEvent::PluginPreviewRequested(target) => {
+            ("plugin_preview_requested", target.plugin_id.as_str())
+        }
+        AppEvent::Custom(custom) => (custom.name.as_str(), custom.body.as_str()),
+        // `#[non_exhaustive]`：core 后续新增变体在边界层先按空事件名 / 空负载透传，
+        // 待事件目录扩展时补上映射。
+        &_ => ("", ""),
+    }
 }
 
 /// 宿主函数：转发 `request_capability` 到本实例已装配的上下文转发器。
@@ -311,6 +338,8 @@ fn forward_storage_get(
 const ACTIVATE_EXPORT: &str = "activate";
 /// WASM 实例导出的停用函数名。
 const DEACTIVATE_EXPORT: &str = "deactivate";
+/// WASM 实例导出的事件处理函数名；模块未导出时按"不处理事件"处理。
+const ON_EVENT_EXPORT: &str = "on_event";
 
 /// 持有 wasmtime 引擎与宿主函数链接器的运行时。
 ///
@@ -371,6 +400,10 @@ impl WasmRuntime {
         let instance = self.linker.instantiate(&mut store, &module)?;
         let activate = instance.get_typed_func::<(), ()>(&mut store, ACTIVATE_EXPORT)?;
         let deactivate = instance.get_typed_func::<(), ()>(&mut store, DEACTIVATE_EXPORT)?;
+        // 事件处理为可选导出：旧模块未提供时留空，收到事件按空操作处理。
+        let on_event = instance
+            .get_typed_func::<(i32, i32, i32, i32), ()>(&mut store, ON_EVENT_EXPORT)
+            .ok();
 
         Ok(WasmPlugin {
             manifest,
@@ -378,6 +411,7 @@ impl WasmRuntime {
             instance,
             activate,
             deactivate,
+            on_event,
         })
     }
 }
@@ -389,6 +423,8 @@ pub struct WasmPlugin {
     instance: Instance,
     activate: TypedFunc<(), ()>,
     deactivate: TypedFunc<(), ()>,
+    /// guest 导出的事件处理函数；未提供时为 [`None`]。
+    on_event: Option<TypedFunc<(i32, i32, i32, i32), ()>>,
 }
 
 impl WasmPlugin {
@@ -472,6 +508,50 @@ impl Plugin for WasmPlugin {
         Self::call_with_fuel(&mut self.store, &self.deactivate)
     }
 
+    /// 把宿主事件经骨架编码转发到 guest 导出的 `on_event` 处理函数。
+    ///
+    /// 事件名与负载写入固定槽位后，以（指针 / 长度）元组调用处理函数；模块未导出处理函数、
+    /// 缺内存或写出越界时按空操作处理。处理函数陷阱 / 超时仍按 [`classify_call`] 归类。
+    fn on_app_event(&mut self, event: &AppEvent) -> deskmat_core::Result<()> {
+        let Some(handler) = self.on_event.as_ref() else {
+            return Ok(());
+        };
+        let (name, payload) = event_parts(event);
+        let Some(memory) = self
+            .instance
+            .get_export(&mut self.store, "memory")
+            .and_then(Extern::into_memory)
+        else {
+            return Ok(());
+        };
+        if memory
+            .write(&mut self.store, EVENT_NAME_SLOT, name.as_bytes())
+            .is_err()
+        {
+            return Ok(());
+        }
+        if memory
+            .write(&mut self.store, EVENT_PAYLOAD_SLOT, payload.as_bytes())
+            .is_err()
+        {
+            return Ok(());
+        }
+        self.store
+            .set_fuel(FUEL_BUDGET)
+            .map_err(|e| CoreError::InvalidState(format!("燃料预算设置失败: {e}")))?;
+        handler
+            .call(
+                &mut self.store,
+                (
+                    EVENT_NAME_SLOT as i32,
+                    name.len() as i32,
+                    EVENT_PAYLOAD_SLOT as i32,
+                    payload.len() as i32,
+                ),
+            )
+            .map_err(classify_call)
+    }
+
     /// 满足 core 挂载接缝：把转发器装入实例 Store（委托给固有方法）。
     fn attach_context(&mut self, context: Box<dyn PluginContext>) {
         WasmPlugin::attach_context(self, context);
@@ -485,6 +565,7 @@ impl Plugin for WasmPlugin {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use deskmat_core::bus::{CustomEvent, PluginActivated};
     use deskmat_core::plugin::PluginStorage;
     use deskmat_core::testing::FakePluginContext;
     use std::sync::{Arc, Mutex};
@@ -596,6 +677,66 @@ mod tests {
         let mut ctx = FakePluginContext::new();
         plugin.activate(&mut ctx)?;
         plugin.deactivate()?;
+        Ok(())
+    }
+
+    /// 事件转发模块：导出 `on_event`，把事件名长度写到偏移 48、负载长度写到偏移 52。
+    const EVENT_WAT: &str = r#"
+        (module
+            (memory (export "memory") 1)
+            (func $on_event (export "on_event") (param i32 i32 i32 i32)
+                (i32.const 48)
+                (local.get 1)
+                (i32.store8)
+                (i32.const 52)
+                (local.get 3)
+                (i32.store8))
+            (func $activate (export "activate"))
+            (func $deactivate (export "deactivate"))
+        )"#;
+
+    #[test]
+    fn on_app_event_forwards_parts_to_guest_handler() -> wasmtime::Result<()> {
+        let runtime = WasmRuntime::new()?;
+        let bytes = wat::parse_str(EVENT_WAT)?;
+        let mut plugin = runtime.load(Manifest::new("evt", "事件", "1.0.0", "icon.png"), &bytes)?;
+
+        // 无负载变体：负载长度为 0。
+        plugin.on_app_event(&AppEvent::ThemeChanged)?;
+        assert_eq!(
+            plugin.read_memory_byte(48),
+            "theme_changed".len() as u8,
+            "无负载事件的事件名必须到达 guest 处理函数"
+        );
+        assert_eq!(plugin.read_memory_byte(52), 0, "无负载变体负载长度应为 0");
+
+        // 定向事件：负载为目标插件 id。
+        plugin.on_app_event(&AppEvent::PluginActivated(PluginActivated::new("clock")))?;
+        assert_eq!(
+            plugin.read_memory_byte(48),
+            "plugin_activated".len() as u8,
+            "定向事件事件名必须到达 guest 处理函数"
+        );
+        assert_eq!(plugin.read_memory_byte(52), "clock".len() as u8);
+
+        // 自定义事件：name / body 原样到达。
+        plugin.on_app_event(&AppEvent::Custom(CustomEvent::new("tick", "payload")))?;
+        assert_eq!(plugin.read_memory_byte(48), "tick".len() as u8);
+        assert_eq!(plugin.read_memory_byte(52), "payload".len() as u8);
+        Ok(())
+    }
+
+    /// 未导出 `on_event` 的模块：收到事件必须按空操作处理，不报错。
+    #[test]
+    fn on_app_event_without_handler_export_is_noop() -> wasmtime::Result<()> {
+        let runtime = WasmRuntime::new()?;
+        let bytes = wat::parse_str(MINIMAL_WAT)?;
+        let mut plugin = runtime.load(
+            Manifest::new("raw", "无处理函数", "1.0.0", "icon.png"),
+            &bytes,
+        )?;
+        plugin.on_app_event(&AppEvent::ThemeChanged)?;
+        plugin.on_app_event(&AppEvent::Custom(CustomEvent::new("tick", "body")))?;
         Ok(())
     }
 

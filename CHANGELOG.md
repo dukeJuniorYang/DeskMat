@@ -9,6 +9,7 @@
 
 - **core（领域层）**：`Plugin::attach_context(Box<dyn PluginContext>)` 附加式默认接缝，供装配层把按插件持有的 owned 上下文转发器装入适配器；`Plugin::on_app_event(&AppEvent)` 类型化事件入口，对齐 A3.1 事件目录。
 - **shell（组装层）**：注册表条目按插件装配 `HostPluginContext`（命名空间私有存储 + 权限检查点），挂载适配器时经 `attach_context` 接缝交付；`PluginRegistry::dispatch_event` 按广播 / 定向单目标派发事件，单条失败归集为 `OnEvent` 钩子记录且不中断其余条目；App 持有总线订阅队列，在 UI 线程消息循环内设事件泵调用点排空到注册表（后台泵线程与跨线程投递随 F3 调度模型接线）。
+- **plugin-wasm（插件引擎）**：事件跨边界骨架转发——`AppEvent` 映射为事件名 / 负载字符串，写入 guest 线性内存固定槽位后调用 guest 可选导出 `on_event(name_ptr, name_len, payload_ptr, payload_len)`；模块未提供处理函数时按空操作处理，无负载 / 定向 / 自定义事件均有 WAT 单测覆盖。
 
 ### 变更
 

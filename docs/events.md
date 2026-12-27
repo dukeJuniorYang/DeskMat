@@ -11,6 +11,12 @@
 - **core 不做序列化**：负载是纯 Rust 数据模型；落盘 / 跨进程 / 跨 WASM 边界的
   传输格式由 shell 或插件边界负责（见 ADR-0002）。适配器侧事件入口为 core
   `Plugin::on_app_event(&AppEvent)`；跨边界的事件名与负载编码由各层适配器负责。
+- **WASM 边界骨架编码**：`deskmat-plugin-wasm` 把变体映射为事件名
+  （`theme_changed` / `display_changed` / `quit_requested` / `plugin_activated` /
+  `plugin_preview_requested`；`Custom` 取其 `name`），负载为目标 `plugin_id` 或
+  `Custom.body`，写入 guest 线性内存固定槽位后调用 guest 可选导出
+  `on_event(name_ptr, name_len, payload_ptr, payload_len)`；严格 UTF-8 校验、
+  负载结构与 WIT 类型桥接仍推迟。
 - **单向通知走总线**：需要"发出去并等结果"的调用不走事件，走
   [`Request`] / [`Response`] 信封（见文末「请求-响应」）。
 - 订阅方匹配 [`AppEvent`] 必须保留 `_` 分支：枚举标记 `#[non_exhaustive]`，
