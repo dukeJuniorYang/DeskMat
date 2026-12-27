@@ -11,8 +11,9 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use deskmat_core::config::ConfigStore;
 use deskmat_core::diagnostic::{
-    DiagnosticSnapshot, FailedPlugin, LoadedPlugin, LogExcerpt, SystemInfo,
+    ConfigEntry, DiagnosticSnapshot, FailedPlugin, LoadedPlugin, LogExcerpt, SystemInfo,
 };
 use serde_json::Value;
 
@@ -90,11 +91,14 @@ pub fn collect_sensitive_literals() -> Vec<String> {
     literals
 }
 
-/// 组装脱敏前快照：版本 + 系统信息 + 插件已加载/未加载概要 + 最近日志。
+/// 组装脱敏前快照：版本 + 系统信息 + 插件已加载/未加载概要 + 当前配置 + 最近日志。
 ///
-/// 配置汇总待配置存储子系统导出后填充；快照触发动作尚未接线。
+/// 配置条目在脱敏副本阶段按敏感键名 / 已知字面量过滤；快照触发动作尚未接线。
 #[allow(dead_code)] // 快照触发动作接入后由诊断导出流程调用
-pub fn build_snapshot(registry: &PluginRegistry) -> io::Result<DiagnosticSnapshot> {
+pub fn build_snapshot(
+    registry: &PluginRegistry,
+    config: &dyn ConfigStore,
+) -> io::Result<DiagnosticSnapshot> {
     let system = system_info();
     let mut snapshot = DiagnosticSnapshot::new(env!("CARGO_PKG_VERSION"), system);
 
@@ -120,14 +124,23 @@ pub fn build_snapshot(registry: &PluginRegistry) -> io::Result<DiagnosticSnapsho
         })
         .collect();
 
+    snapshot.config = config
+        .entries()
+        .into_iter()
+        .map(|(key, value)| ConfigEntry::new(key, value, false))
+        .collect();
+
     snapshot.logs = collect_recent_logs()?;
     Ok(snapshot)
 }
 
 /// 组装脱敏后的快照：收集敏感字面量后调用 core 脱敏决策，返回可安全导出的副本。
 #[allow(dead_code)] // 快照触发动作接入后由诊断导出流程调用
-pub fn build_sanitized_snapshot(registry: &PluginRegistry) -> io::Result<DiagnosticSnapshot> {
-    let snapshot = build_snapshot(registry)?;
+pub fn build_sanitized_snapshot(
+    registry: &PluginRegistry,
+    config: &dyn ConfigStore,
+) -> io::Result<DiagnosticSnapshot> {
+    let snapshot = build_snapshot(registry, config)?;
     let literals = collect_sensitive_literals();
     Ok(snapshot.sanitized(&literals))
 }
@@ -231,8 +244,11 @@ pub fn export_snapshot_zip(snapshot: &DiagnosticSnapshot, dest: &Path) -> io::Re
 
 /// 组装脱敏快照并导出到默认诊断目录，返回生成的 ZIP 路径。
 #[allow(dead_code)] // 快照触发动作接入后由诊断导出流程调用
-pub fn export_diagnostic_zip(registry: &PluginRegistry) -> io::Result<PathBuf> {
-    let snapshot = build_sanitized_snapshot(registry)?;
+pub fn export_diagnostic_zip(
+    registry: &PluginRegistry,
+    config: &dyn ConfigStore,
+) -> io::Result<PathBuf> {
+    let snapshot = build_sanitized_snapshot(registry, config)?;
     let dir = resolve_diag_dir()?;
     fs::create_dir_all(&dir)?;
 

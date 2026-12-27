@@ -106,6 +106,15 @@ impl ConfigStore for FileConfigStore {
             .cloned()
     }
 
+    fn entries(&self) -> Vec<(String, String)> {
+        self.entries
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .iter()
+            .map(|(key, value)| (key.clone(), value.clone()))
+            .collect()
+    }
+
     fn set(&mut self, key: &str, value: String) -> Result<()> {
         let old_value = {
             let guard = self
