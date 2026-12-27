@@ -1,0 +1,17 @@
+# 代码所有权（J5.1）。修改下列路径需所列 reviewer 审批；目录归属与边界规则见 docs/governance.md。
+# 单一维护者阶段 owner 统一为仓库账号；多人协作时再按 crate / 层拆分 reviewer 组。
+
+# 顶层配置与文档默认归属
+* @futbyte
+
+# 分层 crate：跨层引用 / core 依赖变更需对应 owner 批准（J5.2）
+/crates/deskmat-core/ @futbyte
+/crates/deskmat-platform-win32/ @futbyte
+/crates/deskmat-plugin-wasm/ @futbyte
+/crates/deskmat-shell/ @futbyte
+
+# 工程化与文档
+/xtask/ @futbyte
+/docs/ @futbyte
+/.gitee/ @futbyte
+/.github/ @futbyte

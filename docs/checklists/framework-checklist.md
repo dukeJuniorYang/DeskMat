@@ -485,24 +485,30 @@ E1 日志 ──> E3 结构化字段 ──> E4 性能埋点
 
 ### J3 废弃流程（P7）
 
-- [ ] **J3.1** 废弃有标记
+- [x] **J3.1** 废弃有标记
   - 验收：待移除的公开 API 带 `#[deprecated]` 与替代方案说明
-- [ ] **J3.2** 有移除周期
+  - 落地：标记约定与 `note` 替代路径要求见 `docs/governance.md` 一；当前扫描无已废弃公开项（2026-12-27）。
+- [x] **J3.2** 有移除周期
   - 验收：文档规定 deprecated 项至少保留 N 个版本后才移除
+  - 落地：保留周期见 `docs/governance.md` 一（≥2 个次要版本；0.x 阶段 ≥1 个次要版本，移除需同步 CHANGELOG 与 api.txt 基线）。
 
 ### J4 变更日志（P7）
 
-- [ ] **J4.1** 按版本记录
+- [x] **J4.1** 按版本记录
   - 验收：每次发布在 `CHANGELOG.md` 中记录，格式遵循 Keep a Changelog
-- [ ] **J4.2** 破坏性变更显著标注
+  - 落地：根目录 `CHANGELOG.md`，Unreleased + 0.1.0 分区，标准分类见 `docs/governance.md` 二。
+- [x] **J4.2** 破坏性变更显著标注
   - 验收：破坏性变更单独分区，并附迁移说明
+  - 落地：版本分区内置 `### 破坏性变更` 小节，要求受影响范围 / 新旧差异 / 迁移步骤，见 `docs/governance.md` 二。
 
 ### J5 代码所有权（P7）
 
-- [ ] **J5.1** 目录有归属
+- [x] **J5.1** 目录有归属
   - 验收：`CODEOWNERS` 或等价机制明确各目录负责人
-- [ ] **J5.2** 架构边界有守卫
+  - 落地：`.github/CODEOWNERS` 按 crate / 工程化 / 文档目录声明 reviewer。
+- [x] **J5.2** 架构边界有守卫
   - 验收：修改 `core` 依赖或跨层引用时需要指定 reviewer 批准
+  - 落地：xtask `cargo xtask boundary` 固化内部依赖边矩阵（自动拦截反向 / 越层依赖），CODEOWNERS 评审把关，规则见 `docs/governance.md` 三。
 
 ---
 

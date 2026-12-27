@@ -83,6 +83,7 @@ cargo xtask gate-core
 ```powershell
 cargo xtask api         # 公开 API 基线比对；--update 刷新 api.txt
 cargo xtask deps        # 依赖白名单与数量门禁
+cargo xtask boundary   # 分层内部依赖方向门禁
 cargo xtask features    # 特性组合编译门禁
 ```
 
@@ -127,6 +128,8 @@ cargo deny check
 ## 文档索引
 
 - 架构分层与硬性规则：`docs/architecture.md`
+- 治理约定（废弃 / 变更日志 / 所有权与边界）：`docs/governance.md`
+- 更新日志：`CHANGELOG.md`
 - 线程模型：`docs/threading.md`
 - 插件 ADR（待决策）：`docs/adr/0001-plugin-abi.md`
 - 框架清单与验收：`docs/checklists/framework-checklist.md`
