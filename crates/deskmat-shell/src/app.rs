@@ -98,6 +98,8 @@ pub struct App {
     config: Box<dyn ConfigStore>,
     /// 事件总线。
     bus: Arc<EventBus>,
+    /// 已上报过的总线丢弃计数，避免就同一增量重复刷日志（F4.1）。
+    last_dropped: usize,
     /// 进程入口时刻，用于冷启动耗时统计（E4.1）。
     started_at: Instant,
 }
@@ -150,6 +152,7 @@ impl App {
             theme_source: Box::new(RegistryThemeSource::new()),
             config,
             bus: Arc::new(EventBus::new()),
+            last_dropped: 0,
             started_at,
         })
     }
@@ -179,7 +182,7 @@ impl App {
             .ok_or_else(|| Error::InvalidState("surface 不存在".into()))?
             .show()?;
 
-        self.bus.publish(AppEvent::ThemeChanged);
+        self.publish(AppEvent::ThemeChanged);
 
         let cold_start_ms = self.started_at.elapsed().as_millis() as u64;
         let theme = self.theme_source.current();
@@ -196,6 +199,25 @@ impl App {
         // 克隆一份投递器，避免在循环里同时借用 self.host 与 self.dispatcher
         let dispatcher = Arc::clone(&self.dispatcher);
         pump_messages(dispatcher.as_ref(), &mut self.host)
+    }
+
+    /// 发布事件并顺带核对总线丢弃计数（F4.1）。
+    fn publish(&mut self, event: AppEvent) {
+        self.bus.publish(event);
+        self.note_bus_drops();
+    }
+
+    /// 比对总线累计丢弃计数，出现增量时落一条警告日志。
+    fn note_bus_drops(&mut self) {
+        let dropped = self.bus.dropped_count();
+        if let Some(delta) = drop_delta(dropped, self.last_dropped) {
+            tracing::warn!(
+                dropped,
+                dropped_delta = delta,
+                "事件队列超过上限，已按丢弃最旧策略淘汰事件"
+            );
+            self.last_dropped = dropped;
+        }
     }
 
     /// 当前主题快照，供 UI 层使用。
@@ -263,5 +285,23 @@ fn screen_height() -> i32 {
         windows::Win32::UI::WindowsAndMessaging::GetSystemMetrics(
             windows::Win32::UI::WindowsAndMessaging::SM_CYSCREEN,
         )
+    }
+}
+
+/// 计算当前计数相较上次记录的增量；未增长时返回 [`None`]（F4.1）。
+fn drop_delta(current: usize, last: usize) -> Option<usize> {
+    (current > last).then(|| current - last)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn drop_delta_reports_growth_only() {
+        assert_eq!(drop_delta(0, 0), None);
+        assert_eq!(drop_delta(3, 0), Some(3));
+        assert_eq!(drop_delta(3, 3), None);
+        assert_eq!(drop_delta(5, 3), Some(2));
     }
 }
