@@ -33,5 +33,5 @@ deskmat-shell → deskmat-plugin-wasm → deskmat-core
 
 ## 相关文档
 
-- ADR-0001 插件 ABI 策略、ADR-0004 WASM 运行时引擎选型与 crate 归属
+- ADR-0001 插件 ABI 策略、ADR-0004 WASM 运行时引擎选型与 crate 归属、ADR-0006 L1 宿主上下文挂载模型
 - 架构分层与硬性规则：`docs/architecture.md`

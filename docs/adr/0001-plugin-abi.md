@@ -262,5 +262,6 @@ pub trait Plugin: Send {
 - [ ] WIT 接口初稿（`deskmat:host` / `deskmat:plugin`）
 - [ ] JSON-RPC 方法清单与错误码表
 - [x] 插件目录结构与安装包格式（见 [ADR-0005](0005-plugin-directory-layout.md)）
+- [x] L1 宿主上下文挂载模型（见 [ADR-0006](0006-l1-host-context-mount.md)）
 - [ ] `manifestVersion` 字段与插件 API 兼容性拒绝加载逻辑
 - [ ] 独立 `deskmat-plugin-api` crate 拆分（SDK 版本与宿主解耦）

@@ -1,0 +1,91 @@
+# ADR-0006：L1 宿主上下文挂载模型（PluginContext 如何到达 WASM 宿主函数）
+
+| 项目 | 内容 |
+|---|---|
+| **状态** | 已采纳（2026-12-27 决策） |
+| **日期** | 2026-12-27 |
+| **相关检查项** | A1.3、C2、C3.1、A4 |
+| **影响范围** | `deskmat-plugin-wasm` 实例状态与宿主函数转发；core `Plugin` / `PluginContext` 契约后续在装配层对齐 |
+
+---
+
+## 1. 背景
+
+ADR-0001 确定 L1 插件跑在宿主进程内 WASM 沙箱，插件只能经 `PluginContext` 影响宿主。
+core 契约当前以 `Plugin::activate(&mut self, ctx: &mut dyn PluginContext)` 的**借用**形式按激活
+批次传入上下文。wasmtime 的宿主函数（host function）在 guest 调用时由 `Linker` 闭包触发，
+闭包只能经 `Caller<'_, HostState>` 访问 Store 状态——这带来一个归属问题：**钩子窗口内的
+`&mut dyn PluginContext` 借用，如何安全到达宿主函数**。
+
+## 2. 不可协商的约束
+
+| 编号 | 约束 | 来源 / 核实 |
+|---|---|---|
+| S-1 | wasmtime `Linker<T>` / `Store<T>` 的状态 `T: 'static`，不能保存非静态借用 | `wasmtime-52.0.1` `linker.rs` / `store.rs` 已核实 |
+| S-2 | core `Plugin: Send`，因此 `WasmPlugin` 与其 Store 状态必须可跨线程传递 | `deskmat-core` `plugin.rs` |
+| S-3 | `PluginContext` 归上层装配拥有；L1 适配器不跨钩子持有上下文引用 | 分层铁律 / ADR-0001 |
+| S-4 | 不在本 crate 引入原始指针 `unsafe`；unsafe 收口在 `deskmat-platform-win32` | 分层铁律（ADR-0004 S-4） |
+| S-5 | 上下文未装配、跨边界读取失败或能力名非法时，能力查询一律按**拒绝**处理（deny-by-default） | C2 权限检查点 |
+
+## 3. 候选方案
+
+### 方案 A：Store 持有 owned 上下文转发器（采纳）
+
+`HostState` 内放一个 `Option<Box<dyn PluginContext>>`（owned、`'static`、`Send`）。注册表为
+每个插件装配好上下文（委托权限检查点 / UI 委托 / 私有存储）后，经适配器接缝把转发器装入实例
+Store；宿主函数只经该转发器调用上下文，不直接持有上层借用。
+
+- 优点：满足 `T: 'static` 与 `Send`；无 `unsafe`；转发器生命周期与实例一致，天然支持实例间隔离。
+- 代价：需要装配层在激活前完成上下文挂载；core trait 上的借用参数与 owned 转发器需在装配层对齐。
+
+### 方案 B：线程局部当前钩子槽（拒绝）
+
+在钩子开始时把上下文绑到 thread-local，结束时解绑；宿主函数从线程局部读取。
+
+- 拒绝原因：绑定关系隐式；F3 运行时可能发生线程迁移，thread-local 跨线程不可靠；与 ADR-0003
+  的 std 线程 + channel 模型难以对齐。
+
+### 方案 C：Store 保存原始指针借用（拒绝）
+
+把 `&mut dyn PluginContext` 擦成原始指针存入 Store 状态。
+
+- 拒绝原因：违反 S-1（非 `'static`）；引入原始指针 `unsafe`，违反 S-4；借用生命周期与 Store
+  生命周期不一致，存在悬垂风险。
+
+## 4. 采纳决策
+
+- **归属**：上下文由上层装配拥有；L1 适配器不跨钩子保存上下文借用。Store 状态只承载运行时
+  计量（调用计数、燃料）与 owned 转发器。
+- **挂载接缝**：`WasmPlugin::attach_context(Box<dyn PluginContext>)` 把转发器装入实例 Store；
+  重复装配覆盖上一个转发器。
+- **宿主转发**：宿主函数 `env.request_capability(ptr, len)` 经 `HostState.context` 转发到
+  `PluginContext::request_capability`；转发器缺失、内存不可读、长度或编码非法时返回未授予。
+- **最小入参读取**：本轮只落地能力名的入参读取（guest 内存指针 + 字节长度，UTF-8 有损转码）；
+  出参字符串、所有权与编码校验随 WIT 协议统一落地（见 ADR-0004 §6）。
+
+## 5. 待装配层对齐的遗留点
+
+- core `Plugin::activate` 当前仍接收 `&mut dyn PluginContext` 借用参数；骨架阶段宿主函数走
+  `attach_context` 装入的转发器，该借用参数暂未使用。待注册表按插件持有 owned 上下文后，再
+  决定是收敛 trait 签名还是让转发器与借用参数指向同一实例。
+- 通知、徽标 / 进度 / 预览按钮、私有存储等其余 `PluginContext` 方法的宿主转发，随 WIT 接口
+  与权限检查点接线逐片补齐。
+
+## 后果
+
+**正面**
+
+- 宿主函数访问上下文的通路在满足 `T: 'static` / `Send` / 无 `unsafe` 的前提下打通；能力查询
+  具备实例隔离与 deny-by-default 兜底。
+- 转发器与引擎、实例同处 `deskmat-plugin-wasm`，core 与 shell 不被 wasmtime 状态污染。
+
+**代价 / 负面**
+
+- 装配层必须在激活前完成上下文挂载；缺少该装配时能力查询全部拒绝，行为上等价于"未授权"。
+- 当前入参字符串为有损 UTF-8 读取；严格编码校验与 WIT 类型对齐推迟到组件模型落地阶段。
+
+## 6. 何时重新评估
+
+- 装配层确定按插件持有 owned 上下文后，回看 §5 的 trait 签名收敛；
+- WIT 组件模型落地时，复核转发器接口与 WIT 方法集的一一对应；
+- 运行时线程模型调整（线程迁移 / 工作窃取）时，复核方案 B 被拒绝的前提是否仍然成立。

@@ -3,15 +3,16 @@
 //! 本 crate 承载 wasmtime 引擎、链接器与实例封装，并提供把 core 侧 [`Plugin`] 适配器
 //! 转发到 WASM 实例的宿主侧实现。core 保持零第三方依赖，引擎与运行时只放在本 crate（ADR-0004）。
 //!
-//! > 当前为最小骨架：完成引擎 / 模块 / 实例加载、生命周期函数往返，以及首个宿主函数
-//! > 经 Linker → Caller → Store 状态的注册通路。WIT 组件模型绑定、`PluginContext` 全集
-//! > 转发（能力 / 通知 / 存储）、跨边界字符串与内存编解码、epoch 中断与配额计量
-//! > 随后续迭代补齐，见 ADR-0001 §11、ADR-0004 §6。
+//! > 当前为最小骨架：完成引擎 / 模块 / 实例加载、生命周期函数往返，宿主函数经
+//! > Linker → Caller → Store 状态注册，首个能力查询 `request_capability` 经已装配的
+//! > 上下文转发器接通。WIT 组件模型绑定、通知 / 存储等其余上下文方法转发、跨边界字符串
+//! > 全集编解码、epoch 中断与配额计量随后续迭代补齐，见 ADR-0001 §11、ADR-0004 §6、
+//! > ADR-0006。
 
 use deskmat_core::error::Error as CoreError;
 use deskmat_core::plugin::{Manifest, Plugin, PluginContext};
 use std::any::Any;
-use wasmtime::{Caller, Config, Engine, Instance, Linker, Store, Trap, TypedFunc};
+use wasmtime::{Caller, Config, Engine, Extern, Instance, Linker, Store, Trap, TypedFunc};
 
 /// 每次钩子调用允许消耗的燃料上限（A1.3 隔离）。
 ///
@@ -21,13 +22,19 @@ const FUEL_BUDGET: u64 = 100_000;
 
 /// 单个插件实例的宿主侧状态，随 [`Store`] 隔离。
 ///
-/// 后续在此挂载 `PluginContext`（能力查询 / 通知 / 私有存储转发）；当前先打通
-/// Store 状态 → host 闭包的通路。跨边界字符串与 guest 内存编解码随 WIT 协议落地
-/// （见 ADR-0001 §11、ADR-0004 §6），本结构不持有 guest 句柄。
+/// wasmtime 要求 Store 状态 `T: 'static`（见 ADR-0006 §3），因此本结构不能保存钩子窗口内
+/// 由上层传入的 `&mut dyn PluginContext` 借用；需要转发给宿主函数的上下文，以** owned
+/// 转发器**形式在此挂载（[`HostState::context`]）。跨边界字符串与 guest 内存编解码随
+/// WIT 协议落地（ADR-0001 §11、ADR-0004 §6），本结构不持有 guest 句柄。
 #[derive(Default)]
 struct HostState {
     /// guest 调用宿主函数的次数（机制验证用，真实上下文接入后替换）。
     host_calls: u32,
+    /// 本实例的上下文转发器；未装配时宿主能力查询按"拒绝"处理（deny-by-default）。
+    ///
+    /// 归属模型见 ADR-0006：注册表为每个插件装配一个 owned `PluginContext`，适配器在激活前
+    /// 把它装入实例 Store；宿主函数只经此转发器调用上下文，不直接持有上层借用。
+    context: Option<Box<dyn PluginContext>>,
 }
 
 /// 把 wasmtime 调用错误归类为 core 统一错误。
@@ -43,6 +50,36 @@ fn classify_call(err: wasmtime::Error) -> CoreError {
         Some(_) => CoreError::Plugin(format!("wasm 陷阱: {err}")),
         None => CoreError::Plugin(err.to_string()),
     }
+}
+
+/// 从 guest 线性内存读取一段 UTF-8 能力名；内存缺失 / 越界 / 长度非法时返回 [`None`]。
+///
+/// 这是跨边界字符串读取的最小路径（只入参、不出参）；回写字符串、所有权与编码校验随 WIT
+/// 协议统一落地，见 ADR-0004 §6。
+fn read_capability_name(caller: &mut Caller<'_, HostState>, ptr: i32, len: i32) -> Option<String> {
+    let memory = caller.get_export("memory").and_then(Extern::into_memory)?;
+    let ptr = usize::try_from(ptr).ok()?;
+    let len = usize::try_from(len).ok()?;
+    let mut buffer = vec![0u8; len];
+    memory.read(caller, ptr, &mut buffer).ok()?;
+    Some(String::from_utf8_lossy(&buffer).into_owned())
+}
+
+/// 宿主函数：转发 `request_capability` 到本实例已装配的上下文转发器。
+///
+/// 未装配转发器、内存不可读或能力名非法时一律按未授予（`0`）处理，deny-by-default。
+/// 参数为 guest 内存中的能力名指针与字节长度；返回 `1` 表示已授予，`0` 表示未授予。
+fn forward_capability(mut caller: Caller<'_, HostState>, ptr: i32, len: i32) -> i32 {
+    let Some(name) = read_capability_name(&mut caller, ptr, len) else {
+        return 0;
+    };
+    let granted = caller
+        .data_mut()
+        .context
+        .as_mut()
+        .map(|context| context.request_capability(&name))
+        .unwrap_or(false);
+    i32::from(granted)
 }
 
 /// WASM 实例导出的激活函数名。
@@ -67,7 +104,7 @@ impl WasmRuntime {
         let mut linker: Linker<HostState> = Linker::new(&engine);
 
         // 首个宿主函数：guest 调用一次，宿主在本实例状态内计数并回传最新次数。
-        // 用于打通 Linker → Caller → Store 状态的通路；真实能力/通知/存储转发在此扩展。
+        // 用于打通 Linker → Caller → Store 状态的通路。
         linker.func_wrap(
             "env",
             "bump_host_call",
@@ -76,6 +113,9 @@ impl WasmRuntime {
                 caller.data().host_calls as i32
             },
         )?;
+
+        // 能力查询转发：guest 传能力名指针 / 长度，宿主经已装配的上下文转发器判定是否授予。
+        linker.func_wrap("env", "request_capability", forward_capability)?;
 
         Ok(Self { engine, linker })
     }
@@ -86,6 +126,10 @@ impl WasmRuntime {
     pub fn load(&self, manifest: Manifest, bytes: &[u8]) -> Result<WasmPlugin, wasmtime::Error> {
         let module = wasmtime::Module::new(&self.engine, bytes)?;
         let mut store = Store::new(&self.engine, HostState::default());
+        // 实例化（含 active data 段初始化）也会消耗燃料；先注入一份预算，避免默认燃料为零。
+        store
+            .set_fuel(FUEL_BUDGET)
+            .map_err(|e| CoreError::InvalidState(format!("燃料预算设置失败: {e}")))?;
         let instance = self.linker.instantiate(&mut store, &module)?;
         let activate = instance.get_typed_func::<(), ()>(&mut store, ACTIVATE_EXPORT)?;
         let deactivate = instance.get_typed_func::<(), ()>(&mut store, DEACTIVATE_EXPORT)?;
@@ -110,6 +154,14 @@ pub struct WasmPlugin {
 }
 
 impl WasmPlugin {
+    /// 把已装配的上下文转发器装入本实例 Store（ADR-0006 挂载接缝）。
+    ///
+    /// 宿主函数只经该转发器访问权限 / 通知 / 私有存储；注册表完成权限与 UI 委托装配后调用。
+    /// 重复装配会覆盖上一个转发器。
+    pub fn attach_context(&mut self, context: Box<dyn PluginContext>) {
+        self.store.data_mut().context = Some(context);
+    }
+
     /// 底层实例（后续读取导出状态 / 宿主句柄用）。
     pub fn instance(&self) -> &Instance {
         &self.instance
@@ -119,6 +171,23 @@ impl WasmPlugin {
     #[cfg(test)]
     fn host_calls(&self) -> u32 {
         self.store.data().host_calls
+    }
+
+    /// 读取 guest 线性内存指定偏移处的单字节（仅测试断言能力查询回写结果用）。
+    #[cfg(test)]
+    fn read_memory_byte(&mut self, offset: usize) -> u8 {
+        let Some(memory) = self
+            .instance
+            .get_export(&mut self.store, "memory")
+            .and_then(Extern::into_memory)
+        else {
+            return 0;
+        };
+        let mut buffer = [0u8; 1];
+        match memory.read(&self.store, offset, &mut buffer) {
+            Ok(()) => buffer[0],
+            Err(_) => 0,
+        }
     }
 
     /// 重置单次调用燃料预算并执行 guest 导出函数，错误按 [`classify_call`] 归类。
@@ -139,6 +208,8 @@ impl Plugin for WasmPlugin {
     }
 
     fn activate(&mut self, _ctx: &mut dyn PluginContext) -> deskmat_core::Result<()> {
+        // 宿主函数经 `attach_context` 装入 Store 的转发器访问上下文；`_ctx` 为上层激活上下文，
+        // 待注册表按插件持有 owned 上下文后与转发器对齐（ADR-0006 §5）。骨架阶段暂不使用。
         Self::call_with_fuel(&mut self.store, &self.activate)
     }
 
@@ -263,6 +334,55 @@ mod tests {
         first.activate(&mut ctx)?;
         assert_eq!(first.host_calls(), 1, "首个实例应记一次宿主调用");
         assert_eq!(second.host_calls(), 0, "另一实例状态不得串扰");
+        Ok(())
+    }
+
+    /// 能力名写入 guest 内存，激活时调用 `env.request_capability(ptr, len)`，把授予结果
+    /// 回写到偏移 16 处的单字节。验证转发器命中授予 / 拒绝两条路径，以及未装配转发器时
+    /// deny-by-default。
+    const CAPABILITY_WAT: &str = r#"
+        (module
+            (import "env" "request_capability" (func $req (param i32 i32) (result i32)))
+            (memory (export "memory") 1)
+            (data (i32.const 0) "clipboard")
+            (func $activate (export "activate")
+                (i32.const 16)
+                (i32.const 0)
+                (i32.const 9)
+                (call $req)
+                (i32.store8))
+            (func $deactivate (export "deactivate"))
+        )"#;
+
+    #[test]
+    fn request_capability_forwards_to_attached_context() -> wasmtime::Result<()> {
+        let runtime = WasmRuntime::new()?;
+        let bytes = wat::parse_str(CAPABILITY_WAT)?;
+
+        let mut granted =
+            runtime.load(Manifest::new("clip", "剪贴板", "1.0.0", "icon.png"), &bytes)?;
+        let mut denied =
+            runtime.load(Manifest::new("note", "笔记", "1.0.0", "icon.png"), &bytes)?;
+        let mut unattached =
+            runtime.load(Manifest::new("raw", "未装配", "1.0.0", "icon.png"), &bytes)?;
+
+        granted.attach_context(Box::new(
+            FakePluginContext::new().with_granted(&["clipboard"]),
+        ));
+        denied.attach_context(Box::new(FakePluginContext::new()));
+
+        let mut activation_ctx = FakePluginContext::new();
+        granted.activate(&mut activation_ctx)?;
+        denied.activate(&mut activation_ctx)?;
+        unattached.activate(&mut activation_ctx)?;
+
+        assert_eq!(granted.read_memory_byte(16), 1, "已授予能力应回写 1");
+        assert_eq!(denied.read_memory_byte(16), 0, "未授予能力应回写 0");
+        assert_eq!(
+            unattached.read_memory_byte(16),
+            0,
+            "未装配转发器必须按拒绝处理"
+        );
         Ok(())
     }
 }
