@@ -74,7 +74,7 @@ stages:
           script: |
             set -euo pipefail
             . "$HOME/.cargo/env"
-            bash scripts/ci-gate.sh
+            cargo xtask gate-core
 
   # 全量工作区构建与 Win32 集成测试依赖 MSVC + Windows SDK，无法在 Linux 公共 runner 上运行。
   # 本阶段当前保持注释，启用前必须先在 Gitee Go 控制台完成以下前置（均需网页登录态，headless
@@ -109,6 +109,6 @@ stages:
   #   cargo test --workspace
   #   cargo doc --no-deps --workspace
   #   cargo deny check
-  #   pwsh scripts/check-api.ps1
-  #   pwsh scripts/check-deps.ps1
-  #   pwsh scripts/check-features.ps1
+  #   cargo xtask api
+  #   cargo xtask deps
+  #   cargo xtask features

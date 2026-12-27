@@ -49,8 +49,7 @@ jobs:
         run: cargo install cargo-public-api --locked
 
       - name: Public API baseline check
-        shell: pwsh
-        run: pwsh scripts/check-api.ps1
+        run: cargo xtask api
 
       - name: Install cargo-deny
         run: cargo install cargo-deny --locked
@@ -59,9 +58,7 @@ jobs:
         run: cargo deny check
 
       - name: Dependency gate (core whitelist + third-party cap)
-        shell: pwsh
-        run: pwsh scripts/check-deps.ps1
+        run: cargo xtask deps
 
       - name: Feature matrix build (A5)
-        shell: pwsh
-        run: pwsh scripts/check-features.ps1
+        run: cargo xtask features

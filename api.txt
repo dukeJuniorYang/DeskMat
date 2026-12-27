@@ -1,29 +1,29 @@
 # DeskMat 公开 API 基线（deskmat-core）
 # 生成命令: cargo +nightly public-api -p deskmat-core -sss
 # 说明: 仅记录生产默认特征集（不含 testing feature 的测试替身与契约函数）。
-# 比对: scripts/check-api.ps1 重新生成清单并与本文件比对；CI 中意外新增/删除公开符号即失败。
+# 比对: cargo xtask api 重新生成清单并与本文件比对；CI 中意外新增/删除公开符号即失败。
 #
 #[non_exhaustive] pub enum deskmat_core::AppState
-#[non_exhaustive] pub enum deskmat_core::bus::AppEvent
 #[non_exhaustive] pub enum deskmat_core::Error
-#[non_exhaustive] pub enum deskmat_core::error::Error
 #[non_exhaustive] pub enum deskmat_core::FieldValue
 #[non_exhaustive] pub enum deskmat_core::Level
+#[non_exhaustive] pub enum deskmat_core::RequestCode
+#[non_exhaustive] pub enum deskmat_core::bus::AppEvent
+#[non_exhaustive] pub enum deskmat_core::error::Error
 #[non_exhaustive] pub enum deskmat_core::lifecycle::AppState
 #[non_exhaustive] pub enum deskmat_core::log::FieldValue
 #[non_exhaustive] pub enum deskmat_core::log::Level
 #[non_exhaustive] pub enum deskmat_core::plugin::PluginLayer
 #[non_exhaustive] pub enum deskmat_core::plugin::PreviewKind
 #[non_exhaustive] pub enum deskmat_core::request::RequestCode
-#[non_exhaustive] pub enum deskmat_core::RequestCode
-#[non_exhaustive] pub struct deskmat_core::config::ConfigChange
 #[non_exhaustive] pub struct deskmat_core::ConfigChange
+#[non_exhaustive] pub struct deskmat_core::Rect
+#[non_exhaustive] pub struct deskmat_core::TaskId(pub u64)
+#[non_exhaustive] pub struct deskmat_core::config::ConfigChange
 #[non_exhaustive] pub struct deskmat_core::dispatch::AppBarId(pub u64)
 #[non_exhaustive] pub struct deskmat_core::dispatch::SurfaceId(pub u64)
 #[non_exhaustive] pub struct deskmat_core::plugin::Manifest
-#[non_exhaustive] pub struct deskmat_core::Rect
 #[non_exhaustive] pub struct deskmat_core::scheduler::TaskId(pub u64)
-#[non_exhaustive] pub struct deskmat_core::TaskId(pub u64)
 #[non_exhaustive] pub struct deskmat_core::theme::Theme
 #[non_exhaustive] pub struct deskmat_core::types::Rect
 impl core::default::Default for deskmat_core::bus::EventBus
@@ -117,15 +117,15 @@ impl<S: deskmat_core::config::ConfigStore> deskmat_core::config::ConfigStore for
 impl<S: deskmat_core::config::ConfigStore> deskmat_core::config::ConfigStore for deskmat_core::config::ValidatingConfigStore<S>
 impl<S: deskmat_core::config::ConfigStore> deskmat_core::config::ValidatingConfigStore<S>
 impl<S: deskmat_core::config::ConfigStore> deskmat_core::config::ValidatingConfigStore<S>
+pub const deskmat_core::FORWARD_TIMEOUT: core::time::Duration
+pub const deskmat_core::REDACTED: &str
+pub const deskmat_core::SAFE_MODE_THRESHOLD: u32
+pub const deskmat_core::SHUTDOWN_ACTION_TIMEOUT: core::time::Duration
 pub const deskmat_core::bus::EVENT_QUEUE_CAPACITY: usize
 pub const deskmat_core::crash::SAFE_MODE_THRESHOLD: u32
 pub const deskmat_core::diagnostic::REDACTED: &str
 pub const deskmat_core::dispatch::UI_CALL_TIMEOUT: core::time::Duration
-pub const deskmat_core::FORWARD_TIMEOUT: core::time::Duration
 pub const deskmat_core::plugin::PLUGIN_API_VERSION: &str
-pub const deskmat_core::REDACTED: &str
-pub const deskmat_core::SAFE_MODE_THRESHOLD: u32
-pub const deskmat_core::SHUTDOWN_ACTION_TIMEOUT: core::time::Duration
 pub const deskmat_core::shutdown::SHUTDOWN_ACTION_TIMEOUT: core::time::Duration
 pub const deskmat_core::single_instance::FORWARD_TIMEOUT: core::time::Duration
 pub const deskmat_core::theme::Theme::DARK: Self
@@ -140,6 +140,120 @@ pub deskmat_core::AppState::SafeMode
 pub deskmat_core::AppState::ShuttingDown
 pub deskmat_core::AppState::Starting
 pub deskmat_core::AppState::Suspended
+pub deskmat_core::ConfigChange::key: alloc::string::String
+pub deskmat_core::ConfigChange::new_value: core::option::Option<alloc::string::String>
+pub deskmat_core::ConfigChange::old_value: core::option::Option<alloc::string::String>
+pub deskmat_core::ConfigEntry::key: alloc::string::String
+pub deskmat_core::ConfigEntry::sensitive: bool
+pub deskmat_core::ConfigEntry::value: alloc::string::String
+pub deskmat_core::ConfigSchemaEntry::default_value: core::option::Option<alloc::string::String>
+pub deskmat_core::ConfigSchemaEntry::description: alloc::string::String
+pub deskmat_core::ConfigSchemaEntry::key: alloc::string::String
+pub deskmat_core::ConfigSchemaEntry::range: deskmat_core::config::ValueRange
+pub deskmat_core::ConfigSchemaEntry::value_type: deskmat_core::config::ConfigType
+pub deskmat_core::ConfigType::Bool
+pub deskmat_core::ConfigType::Enum
+pub deskmat_core::ConfigType::Float
+pub deskmat_core::ConfigType::Integer
+pub deskmat_core::ConfigType::String
+pub deskmat_core::CrashRecord::detail: alloc::string::String
+pub deskmat_core::CrashRecord::state: core::option::Option<deskmat_core::lifecycle::AppState>
+pub deskmat_core::CrashRecord::timestamp: std::time::SystemTime
+pub deskmat_core::DiagnosticSnapshot::app_version: alloc::string::String
+pub deskmat_core::DiagnosticSnapshot::config: alloc::vec::Vec<deskmat_core::diagnostic::ConfigEntry>
+pub deskmat_core::DiagnosticSnapshot::logs: alloc::vec::Vec<deskmat_core::diagnostic::LogExcerpt>
+pub deskmat_core::DiagnosticSnapshot::plugins: alloc::vec::Vec<deskmat_core::diagnostic::LoadedPlugin>
+pub deskmat_core::DiagnosticSnapshot::system: deskmat_core::diagnostic::SystemInfo
+pub deskmat_core::Edge::Bottom
+pub deskmat_core::Edge::Left
+pub deskmat_core::Edge::Right
+pub deskmat_core::Edge::Top
+pub deskmat_core::Error::Config(alloc::string::String)
+pub deskmat_core::Error::InvalidArgument(alloc::string::String)
+pub deskmat_core::Error::InvalidState(alloc::string::String)
+pub deskmat_core::Error::Io(core::io::error::Error)
+pub deskmat_core::Error::PermissionDenied(alloc::string::String)
+pub deskmat_core::Error::Platform(alloc::string::String)
+pub deskmat_core::Error::Plugin(alloc::string::String)
+pub deskmat_core::Error::Protocol(alloc::string::String)
+pub deskmat_core::Error::Timeout(alloc::string::String)
+pub deskmat_core::Error::Unsupported(alloc::string::String)
+pub deskmat_core::FieldValue::Boolean(bool)
+pub deskmat_core::FieldValue::Number(i64)
+pub deskmat_core::FieldValue::Text(alloc::string::String)
+pub deskmat_core::ForwardResult::Delivered
+pub deskmat_core::ForwardResult::TimedOut
+pub deskmat_core::HandshakeOutcome::BecomePrimary
+pub deskmat_core::HandshakeOutcome::Forwarded
+pub deskmat_core::HandshakeOutcome::PrimaryUnresponsive
+pub deskmat_core::InstanceLock::Acquired
+pub deskmat_core::InstanceLock::AlreadyRunning
+pub deskmat_core::Level::Debug
+pub deskmat_core::Level::Error
+pub deskmat_core::Level::Info
+pub deskmat_core::Level::Trace
+pub deskmat_core::Level::Warn
+pub deskmat_core::LoadedPlugin::id: alloc::string::String
+pub deskmat_core::LoadedPlugin::name: alloc::string::String
+pub deskmat_core::LoadedPlugin::version: alloc::string::String
+pub deskmat_core::LogExcerpt::file_name: alloc::string::String
+pub deskmat_core::LogExcerpt::text: alloc::string::String
+pub deskmat_core::LogField::key: alloc::string::String
+pub deskmat_core::LogField::value: deskmat_core::log::FieldValue
+pub deskmat_core::LogFileStat::last_modified: std::time::SystemTime
+pub deskmat_core::LogFileStat::name: alloc::string::String
+pub deskmat_core::LogFileStat::size: u64
+pub deskmat_core::Rect::h: i32
+pub deskmat_core::Rect::w: i32
+pub deskmat_core::Rect::x: i32
+pub deskmat_core::Rect::y: i32
+pub deskmat_core::Request::id: deskmat_core::request::RequestId
+pub deskmat_core::Request::payload: Req
+pub deskmat_core::Request::timeout: core::time::Duration
+pub deskmat_core::RequestCode::Internal
+pub deskmat_core::RequestCode::InvalidArgument
+pub deskmat_core::RequestCode::InvalidState
+pub deskmat_core::RequestCode::Ok
+pub deskmat_core::RequestCode::PermissionDenied
+pub deskmat_core::RequestCode::Timeout
+pub deskmat_core::RequestCode::Unsupported
+pub deskmat_core::Response::code: deskmat_core::request::RequestCode
+pub deskmat_core::Response::id: deskmat_core::request::RequestId
+pub deskmat_core::Response::payload: core::option::Option<Resp>
+pub deskmat_core::RetentionPolicy::max_total_bytes: u64
+pub deskmat_core::RetentionPolicy::retain_days: u64
+pub deskmat_core::ShutdownOutcome::already_closed: bool
+pub deskmat_core::ShutdownOutcome::records: alloc::vec::Vec<deskmat_core::shutdown::ShutdownRecord>
+pub deskmat_core::ShutdownOutcome::succeeded: bool
+pub deskmat_core::ShutdownOutcome::timed_out: alloc::vec::Vec<alloc::string::String>
+pub deskmat_core::ShutdownRecord::elapsed: core::time::Duration
+pub deskmat_core::ShutdownRecord::name: alloc::string::String
+pub deskmat_core::ShutdownRecord::status: deskmat_core::shutdown::ShutdownStatus
+pub deskmat_core::ShutdownStatus::Succeeded
+pub deskmat_core::ShutdownStatus::TimedOut
+pub deskmat_core::StartupOutcome::cleanups: alloc::vec::Vec<alloc::boxed::Box<(dyn core::ops::function::FnOnce() + core::marker::Send)>>
+pub deskmat_core::StartupOutcome::completed: alloc::vec::Vec<alloc::string::String>
+pub deskmat_core::StartupOutcome::failed_step: core::option::Option<alloc::string::String>
+pub deskmat_core::StartupOutcome::records: alloc::vec::Vec<deskmat_core::startup::StepRecord>
+pub deskmat_core::StartupOutcome::succeeded: bool
+pub deskmat_core::StepRecord::elapsed: core::option::Option<core::time::Duration>
+pub deskmat_core::StepRecord::error: core::option::Option<deskmat_core::error::Error>
+pub deskmat_core::StepRecord::name: alloc::string::String
+pub deskmat_core::StepRecord::status: deskmat_core::startup::StepStatus
+pub deskmat_core::StepStatus::Failed
+pub deskmat_core::StepStatus::Pending
+pub deskmat_core::StepStatus::Succeeded
+pub deskmat_core::SystemInfo::arch: alloc::string::String
+pub deskmat_core::SystemInfo::os: alloc::string::String
+pub deskmat_core::ThemeMode::Dark
+pub deskmat_core::ThemeMode::Light
+pub deskmat_core::ValueRange::Free
+pub deskmat_core::ValueRange::MinMax
+pub deskmat_core::ValueRange::MinMax::max: f64
+pub deskmat_core::ValueRange::MinMax::min: f64
+pub deskmat_core::ValueRange::Variants(alloc::vec::Vec<alloc::string::String>)
+pub deskmat_core::VersionedConfig::entries: alloc::collections::btree::map::BTreeMap<alloc::string::String, alloc::string::String>
+pub deskmat_core::VersionedConfig::version: u32
 pub deskmat_core::bus::AppEvent::Custom(deskmat_core::bus::CustomEvent)
 pub deskmat_core::bus::AppEvent::DisplayChanged
 pub deskmat_core::bus::AppEvent::PluginActivated(deskmat_core::bus::PluginActivated)
@@ -170,28 +284,9 @@ pub deskmat_core::config::ValueRange::MinMax::min: f64
 pub deskmat_core::config::ValueRange::Variants(alloc::vec::Vec<alloc::string::String>)
 pub deskmat_core::config::VersionedConfig::entries: alloc::collections::btree::map::BTreeMap<alloc::string::String, alloc::string::String>
 pub deskmat_core::config::VersionedConfig::version: u32
-pub deskmat_core::ConfigChange::key: alloc::string::String
-pub deskmat_core::ConfigChange::new_value: core::option::Option<alloc::string::String>
-pub deskmat_core::ConfigChange::old_value: core::option::Option<alloc::string::String>
-pub deskmat_core::ConfigEntry::key: alloc::string::String
-pub deskmat_core::ConfigEntry::sensitive: bool
-pub deskmat_core::ConfigEntry::value: alloc::string::String
-pub deskmat_core::ConfigSchemaEntry::default_value: core::option::Option<alloc::string::String>
-pub deskmat_core::ConfigSchemaEntry::description: alloc::string::String
-pub deskmat_core::ConfigSchemaEntry::key: alloc::string::String
-pub deskmat_core::ConfigSchemaEntry::range: deskmat_core::config::ValueRange
-pub deskmat_core::ConfigSchemaEntry::value_type: deskmat_core::config::ConfigType
-pub deskmat_core::ConfigType::Bool
-pub deskmat_core::ConfigType::Enum
-pub deskmat_core::ConfigType::Float
-pub deskmat_core::ConfigType::Integer
-pub deskmat_core::ConfigType::String
 pub deskmat_core::crash::CrashRecord::detail: alloc::string::String
 pub deskmat_core::crash::CrashRecord::state: core::option::Option<deskmat_core::lifecycle::AppState>
 pub deskmat_core::crash::CrashRecord::timestamp: std::time::SystemTime
-pub deskmat_core::CrashRecord::detail: alloc::string::String
-pub deskmat_core::CrashRecord::state: core::option::Option<deskmat_core::lifecycle::AppState>
-pub deskmat_core::CrashRecord::timestamp: std::time::SystemTime
 pub deskmat_core::diagnostic::ConfigEntry::key: alloc::string::String
 pub deskmat_core::diagnostic::ConfigEntry::sensitive: bool
 pub deskmat_core::diagnostic::ConfigEntry::value: alloc::string::String
@@ -207,16 +302,6 @@ pub deskmat_core::diagnostic::LogExcerpt::file_name: alloc::string::String
 pub deskmat_core::diagnostic::LogExcerpt::text: alloc::string::String
 pub deskmat_core::diagnostic::SystemInfo::arch: alloc::string::String
 pub deskmat_core::diagnostic::SystemInfo::os: alloc::string::String
-pub deskmat_core::DiagnosticSnapshot::app_version: alloc::string::String
-pub deskmat_core::DiagnosticSnapshot::config: alloc::vec::Vec<deskmat_core::diagnostic::ConfigEntry>
-pub deskmat_core::DiagnosticSnapshot::logs: alloc::vec::Vec<deskmat_core::diagnostic::LogExcerpt>
-pub deskmat_core::DiagnosticSnapshot::plugins: alloc::vec::Vec<deskmat_core::diagnostic::LoadedPlugin>
-pub deskmat_core::DiagnosticSnapshot::system: deskmat_core::diagnostic::SystemInfo
-pub deskmat_core::Edge::Bottom
-pub deskmat_core::Edge::Left
-pub deskmat_core::Edge::Right
-pub deskmat_core::Edge::Top
-pub deskmat_core::Error::Config(alloc::string::String)
 pub deskmat_core::error::Error::Config(alloc::string::String)
 pub deskmat_core::error::Error::InvalidArgument(alloc::string::String)
 pub deskmat_core::error::Error::InvalidState(alloc::string::String)
@@ -227,39 +312,12 @@ pub deskmat_core::error::Error::Plugin(alloc::string::String)
 pub deskmat_core::error::Error::Protocol(alloc::string::String)
 pub deskmat_core::error::Error::Timeout(alloc::string::String)
 pub deskmat_core::error::Error::Unsupported(alloc::string::String)
-pub deskmat_core::Error::InvalidArgument(alloc::string::String)
-pub deskmat_core::Error::InvalidState(alloc::string::String)
-pub deskmat_core::Error::Io(core::io::error::Error)
-pub deskmat_core::Error::PermissionDenied(alloc::string::String)
-pub deskmat_core::Error::Platform(alloc::string::String)
-pub deskmat_core::Error::Plugin(alloc::string::String)
-pub deskmat_core::Error::Protocol(alloc::string::String)
-pub deskmat_core::Error::Timeout(alloc::string::String)
-pub deskmat_core::Error::Unsupported(alloc::string::String)
-pub deskmat_core::FieldValue::Boolean(bool)
-pub deskmat_core::FieldValue::Number(i64)
-pub deskmat_core::FieldValue::Text(alloc::string::String)
-pub deskmat_core::ForwardResult::Delivered
-pub deskmat_core::ForwardResult::TimedOut
-pub deskmat_core::HandshakeOutcome::BecomePrimary
-pub deskmat_core::HandshakeOutcome::Forwarded
-pub deskmat_core::HandshakeOutcome::PrimaryUnresponsive
-pub deskmat_core::InstanceLock::Acquired
-pub deskmat_core::InstanceLock::AlreadyRunning
-pub deskmat_core::Level::Debug
-pub deskmat_core::Level::Error
-pub deskmat_core::Level::Info
-pub deskmat_core::Level::Trace
-pub deskmat_core::Level::Warn
 pub deskmat_core::lifecycle::AppState::Crashed
 pub deskmat_core::lifecycle::AppState::Running
 pub deskmat_core::lifecycle::AppState::SafeMode
 pub deskmat_core::lifecycle::AppState::ShuttingDown
 pub deskmat_core::lifecycle::AppState::Starting
 pub deskmat_core::lifecycle::AppState::Suspended
-pub deskmat_core::LoadedPlugin::id: alloc::string::String
-pub deskmat_core::LoadedPlugin::name: alloc::string::String
-pub deskmat_core::LoadedPlugin::version: alloc::string::String
 pub deskmat_core::log::FieldValue::Boolean(bool)
 pub deskmat_core::log::FieldValue::Number(i64)
 pub deskmat_core::log::FieldValue::Text(alloc::string::String)
@@ -275,13 +333,6 @@ pub deskmat_core::log::LogFileStat::name: alloc::string::String
 pub deskmat_core::log::LogFileStat::size: u64
 pub deskmat_core::log::RetentionPolicy::max_total_bytes: u64
 pub deskmat_core::log::RetentionPolicy::retain_days: u64
-pub deskmat_core::LogExcerpt::file_name: alloc::string::String
-pub deskmat_core::LogExcerpt::text: alloc::string::String
-pub deskmat_core::LogField::key: alloc::string::String
-pub deskmat_core::LogField::value: deskmat_core::log::FieldValue
-pub deskmat_core::LogFileStat::last_modified: std::time::SystemTime
-pub deskmat_core::LogFileStat::name: alloc::string::String
-pub deskmat_core::LogFileStat::size: u64
 pub deskmat_core::plugin::Manifest::capabilities: alloc::vec::Vec<alloc::string::String>
 pub deskmat_core::plugin::Manifest::display_name: alloc::string::String
 pub deskmat_core::plugin::Manifest::icon: alloc::string::String
@@ -296,12 +347,6 @@ pub deskmat_core::plugin::PluginLayer::Wasm
 pub deskmat_core::plugin::PreviewKind::Buttons
 pub deskmat_core::plugin::PreviewKind::Live
 pub deskmat_core::plugin::PreviewKind::None
-pub deskmat_core::Rect::h: i32
-pub deskmat_core::Rect::w: i32
-pub deskmat_core::Rect::x: i32
-pub deskmat_core::Rect::y: i32
-pub deskmat_core::Request::id: deskmat_core::request::RequestId
-pub deskmat_core::Request::payload: Req
 pub deskmat_core::request::Request::id: deskmat_core::request::RequestId
 pub deskmat_core::request::Request::payload: Req
 pub deskmat_core::request::Request::timeout: core::time::Duration
@@ -315,19 +360,6 @@ pub deskmat_core::request::RequestCode::Unsupported
 pub deskmat_core::request::Response::code: deskmat_core::request::RequestCode
 pub deskmat_core::request::Response::id: deskmat_core::request::RequestId
 pub deskmat_core::request::Response::payload: core::option::Option<Resp>
-pub deskmat_core::Request::timeout: core::time::Duration
-pub deskmat_core::RequestCode::Internal
-pub deskmat_core::RequestCode::InvalidArgument
-pub deskmat_core::RequestCode::InvalidState
-pub deskmat_core::RequestCode::Ok
-pub deskmat_core::RequestCode::PermissionDenied
-pub deskmat_core::RequestCode::Timeout
-pub deskmat_core::RequestCode::Unsupported
-pub deskmat_core::Response::code: deskmat_core::request::RequestCode
-pub deskmat_core::Response::id: deskmat_core::request::RequestId
-pub deskmat_core::Response::payload: core::option::Option<Resp>
-pub deskmat_core::RetentionPolicy::max_total_bytes: u64
-pub deskmat_core::RetentionPolicy::retain_days: u64
 pub deskmat_core::shutdown::ShutdownOutcome::already_closed: bool
 pub deskmat_core::shutdown::ShutdownOutcome::records: alloc::vec::Vec<deskmat_core::shutdown::ShutdownRecord>
 pub deskmat_core::shutdown::ShutdownOutcome::succeeded: bool
@@ -337,15 +369,6 @@ pub deskmat_core::shutdown::ShutdownRecord::name: alloc::string::String
 pub deskmat_core::shutdown::ShutdownRecord::status: deskmat_core::shutdown::ShutdownStatus
 pub deskmat_core::shutdown::ShutdownStatus::Succeeded
 pub deskmat_core::shutdown::ShutdownStatus::TimedOut
-pub deskmat_core::ShutdownOutcome::already_closed: bool
-pub deskmat_core::ShutdownOutcome::records: alloc::vec::Vec<deskmat_core::shutdown::ShutdownRecord>
-pub deskmat_core::ShutdownOutcome::succeeded: bool
-pub deskmat_core::ShutdownOutcome::timed_out: alloc::vec::Vec<alloc::string::String>
-pub deskmat_core::ShutdownRecord::elapsed: core::time::Duration
-pub deskmat_core::ShutdownRecord::name: alloc::string::String
-pub deskmat_core::ShutdownRecord::status: deskmat_core::shutdown::ShutdownStatus
-pub deskmat_core::ShutdownStatus::Succeeded
-pub deskmat_core::ShutdownStatus::TimedOut
 pub deskmat_core::single_instance::AppIntent::target: core::option::Option<alloc::string::String>
 pub deskmat_core::single_instance::ForwardResult::Delivered
 pub deskmat_core::single_instance::ForwardResult::TimedOut
@@ -366,24 +389,8 @@ pub deskmat_core::startup::StepRecord::status: deskmat_core::startup::StepStatus
 pub deskmat_core::startup::StepStatus::Failed
 pub deskmat_core::startup::StepStatus::Pending
 pub deskmat_core::startup::StepStatus::Succeeded
-pub deskmat_core::StartupOutcome::cleanups: alloc::vec::Vec<alloc::boxed::Box<(dyn core::ops::function::FnOnce() + core::marker::Send)>>
-pub deskmat_core::StartupOutcome::completed: alloc::vec::Vec<alloc::string::String>
-pub deskmat_core::StartupOutcome::failed_step: core::option::Option<alloc::string::String>
-pub deskmat_core::StartupOutcome::records: alloc::vec::Vec<deskmat_core::startup::StepRecord>
-pub deskmat_core::StartupOutcome::succeeded: bool
-pub deskmat_core::StepRecord::elapsed: core::option::Option<core::time::Duration>
-pub deskmat_core::StepRecord::error: core::option::Option<deskmat_core::error::Error>
-pub deskmat_core::StepRecord::name: alloc::string::String
-pub deskmat_core::StepRecord::status: deskmat_core::startup::StepStatus
-pub deskmat_core::StepStatus::Failed
-pub deskmat_core::StepStatus::Pending
-pub deskmat_core::StepStatus::Succeeded
-pub deskmat_core::SystemInfo::arch: alloc::string::String
-pub deskmat_core::SystemInfo::os: alloc::string::String
 pub deskmat_core::theme::Theme::accent: u32
 pub deskmat_core::theme::Theme::mode: deskmat_core::types::ThemeMode
-pub deskmat_core::ThemeMode::Dark
-pub deskmat_core::ThemeMode::Light
 pub deskmat_core::types::Edge::Bottom
 pub deskmat_core::types::Edge::Left
 pub deskmat_core::types::Edge::Right
@@ -394,31 +401,41 @@ pub deskmat_core::types::Rect::x: i32
 pub deskmat_core::types::Rect::y: i32
 pub deskmat_core::types::ThemeMode::Dark
 pub deskmat_core::types::ThemeMode::Light
-pub deskmat_core::ValueRange::Free
-pub deskmat_core::ValueRange::MinMax
-pub deskmat_core::ValueRange::MinMax::max: f64
-pub deskmat_core::ValueRange::MinMax::min: f64
-pub deskmat_core::ValueRange::Variants(alloc::vec::Vec<alloc::string::String>)
-pub deskmat_core::VersionedConfig::entries: alloc::collections::btree::map::BTreeMap<alloc::string::String, alloc::string::String>
-pub deskmat_core::VersionedConfig::version: u32
-pub enum deskmat_core::config::ConfigType
-pub enum deskmat_core::config::ValueRange
 pub enum deskmat_core::ConfigType
 pub enum deskmat_core::Edge
 pub enum deskmat_core::ForwardResult
 pub enum deskmat_core::HandshakeOutcome
 pub enum deskmat_core::InstanceLock
-pub enum deskmat_core::shutdown::ShutdownStatus
 pub enum deskmat_core::ShutdownStatus
+pub enum deskmat_core::StepStatus
+pub enum deskmat_core::ThemeMode
+pub enum deskmat_core::ValueRange
+pub enum deskmat_core::config::ConfigType
+pub enum deskmat_core::config::ValueRange
+pub enum deskmat_core::shutdown::ShutdownStatus
 pub enum deskmat_core::single_instance::ForwardResult
 pub enum deskmat_core::single_instance::HandshakeOutcome
 pub enum deskmat_core::single_instance::InstanceLock
 pub enum deskmat_core::startup::StepStatus
-pub enum deskmat_core::StepStatus
-pub enum deskmat_core::ThemeMode
 pub enum deskmat_core::types::Edge
 pub enum deskmat_core::types::ThemeMode
-pub enum deskmat_core::ValueRange
+pub fn deskmat_core::ConfigChangeSubscriber::try_recv(&mut self) -> core::option::Option<deskmat_core::config::ConfigChange>
+pub fn deskmat_core::ConfigMigration::apply(&self, &mut alloc::collections::btree::map::BTreeMap<alloc::string::String, alloc::string::String>) -> deskmat_core::error::Result<()>
+pub fn deskmat_core::ConfigMigration::source_version(&self) -> u32
+pub fn deskmat_core::ConfigMigration::target_version(&self) -> u32
+pub fn deskmat_core::ConfigStore::get(&self, &str) -> core::option::Option<alloc::string::String>
+pub fn deskmat_core::ConfigStore::set(&mut self, &str, alloc::string::String) -> deskmat_core::error::Result<()>
+pub fn deskmat_core::ConfigStore::subscribe(&self) -> alloc::boxed::Box<dyn deskmat_core::config::ConfigChangeSubscriber>
+pub fn deskmat_core::IntentForwarder::forward(&self, &deskmat_core::single_instance::AppIntent) -> deskmat_core::error::Result<deskmat_core::single_instance::ForwardResult>
+pub fn deskmat_core::Scheduler::cancel(&mut self, deskmat_core::scheduler::TaskId) -> deskmat_core::error::Result<()>
+pub fn deskmat_core::Scheduler::register(&mut self, core::time::Duration, deskmat_core::scheduler::ScheduledJob) -> deskmat_core::error::Result<deskmat_core::scheduler::TaskId>
+pub fn deskmat_core::SingleInstanceGuard::acquire(&mut self) -> deskmat_core::error::Result<deskmat_core::single_instance::InstanceLock>
+pub fn deskmat_core::UiDispatcher::detach(&self)
+pub fn deskmat_core::UiDispatcher::drain(&self, &mut dyn deskmat_core::dispatch::UiHost) -> deskmat_core::error::Result<usize>
+pub fn deskmat_core::UiDispatcher::is_ui_thread(&self) -> bool
+pub fn deskmat_core::UiDispatcher::post(&self, deskmat_core::dispatch::UiJob) -> deskmat_core::error::Result<()>
+pub fn deskmat_core::UiHost::appbar_mut(&mut self, deskmat_core::dispatch::AppBarId) -> core::option::Option<&mut (dyn deskmat_core::appbar::AppBarHost + 'static)>
+pub fn deskmat_core::UiHost::surface_mut(&mut self, deskmat_core::dispatch::SurfaceId) -> core::option::Option<&mut (dyn deskmat_core::surface::Surface + 'static)>
 pub fn deskmat_core::appbar::AppBarHost::is_registered(&self) -> bool
 pub fn deskmat_core::appbar::AppBarHost::register(&mut self, deskmat_core::types::Edge, i32) -> deskmat_core::error::Result<()>
 pub fn deskmat_core::appbar::AppBarHost::set_auto_hide(&mut self, bool) -> deskmat_core::error::Result<()>
@@ -489,13 +506,6 @@ pub fn deskmat_core::config::ValidatingConfigStore<S>::subscribe(&self) -> alloc
 pub fn deskmat_core::config::ValidatingConfigStore<S>::subscribe(&self) -> alloc::boxed::Box<dyn deskmat_core::config::ConfigChangeSubscriber>
 pub fn deskmat_core::config::VersionedConfig::new(u32, alloc::collections::btree::map::BTreeMap<alloc::string::String, alloc::string::String>) -> Self
 pub fn deskmat_core::config::VersionedConfig::new(u32, alloc::collections::btree::map::BTreeMap<alloc::string::String, alloc::string::String>) -> Self
-pub fn deskmat_core::ConfigChangeSubscriber::try_recv(&mut self) -> core::option::Option<deskmat_core::config::ConfigChange>
-pub fn deskmat_core::ConfigMigration::apply(&self, &mut alloc::collections::btree::map::BTreeMap<alloc::string::String, alloc::string::String>) -> deskmat_core::error::Result<()>
-pub fn deskmat_core::ConfigMigration::source_version(&self) -> u32
-pub fn deskmat_core::ConfigMigration::target_version(&self) -> u32
-pub fn deskmat_core::ConfigStore::get(&self, &str) -> core::option::Option<alloc::string::String>
-pub fn deskmat_core::ConfigStore::set(&mut self, &str, alloc::string::String) -> deskmat_core::error::Result<()>
-pub fn deskmat_core::ConfigStore::subscribe(&self) -> alloc::boxed::Box<dyn deskmat_core::config::ConfigChangeSubscriber>
 pub fn deskmat_core::crash::CrashRecord::new(std::time::SystemTime, core::option::Option<deskmat_core::lifecycle::AppState>, alloc::string::String) -> Self
 pub fn deskmat_core::crash::CrashRecord::new(std::time::SystemTime, core::option::Option<deskmat_core::lifecycle::AppState>, alloc::string::String) -> Self
 pub fn deskmat_core::crash::CrashTracker::consecutive(&self) -> u32
@@ -563,7 +573,6 @@ pub fn deskmat_core::dispatch::UiDispatcher::is_ui_thread(&self) -> bool
 pub fn deskmat_core::dispatch::UiDispatcher::post(&self, deskmat_core::dispatch::UiJob) -> deskmat_core::error::Result<()>
 pub fn deskmat_core::dispatch::UiHost::appbar_mut(&mut self, deskmat_core::dispatch::AppBarId) -> core::option::Option<&mut (dyn deskmat_core::appbar::AppBarHost + 'static)>
 pub fn deskmat_core::dispatch::UiHost::surface_mut(&mut self, deskmat_core::dispatch::SurfaceId) -> core::option::Option<&mut (dyn deskmat_core::surface::Surface + 'static)>
-pub fn deskmat_core::IntentForwarder::forward(&self, &deskmat_core::single_instance::AppIntent) -> deskmat_core::error::Result<deskmat_core::single_instance::ForwardResult>
 pub fn deskmat_core::is_sensitive_key(&str) -> bool
 pub fn deskmat_core::lifecycle::AppState::can_transition(self, deskmat_core::lifecycle::AppState) -> bool
 pub fn deskmat_core::lifecycle::AppState::can_transition(self, deskmat_core::lifecycle::AppState) -> bool
@@ -625,12 +634,12 @@ pub fn deskmat_core::plugin::PluginStorage::remove(&mut self, &str)
 pub fn deskmat_core::plugin::PluginStorage::set(&mut self, &str, &str)
 pub fn deskmat_core::request::Request<Req, Resp>::new(deskmat_core::request::RequestId, core::time::Duration, Req) -> Self
 pub fn deskmat_core::request::Request<Req, Resp>::new(deskmat_core::request::RequestId, core::time::Duration, Req) -> Self
+pub fn deskmat_core::request::Request<Req, Resp>::respond(self, deskmat_core::request::RequestCode, core::option::Option<Resp>) -> deskmat_core::request::Response<Resp>
+pub fn deskmat_core::request::Request<Req, Resp>::respond(self, deskmat_core::request::RequestCode, core::option::Option<Resp>) -> deskmat_core::request::Response<Resp>
 pub fn deskmat_core::request::Request<Req, Resp>::respond_err(self, deskmat_core::request::RequestCode) -> deskmat_core::request::Response<Resp>
 pub fn deskmat_core::request::Request<Req, Resp>::respond_err(self, deskmat_core::request::RequestCode) -> deskmat_core::request::Response<Resp>
 pub fn deskmat_core::request::Request<Req, Resp>::respond_ok(self, Resp) -> deskmat_core::request::Response<Resp>
 pub fn deskmat_core::request::Request<Req, Resp>::respond_ok(self, Resp) -> deskmat_core::request::Response<Resp>
-pub fn deskmat_core::request::Request<Req, Resp>::respond(self, deskmat_core::request::RequestCode, core::option::Option<Resp>) -> deskmat_core::request::Response<Resp>
-pub fn deskmat_core::request::Request<Req, Resp>::respond(self, deskmat_core::request::RequestCode, core::option::Option<Resp>) -> deskmat_core::request::Response<Resp>
 pub fn deskmat_core::request::RequestCode::from_error(&deskmat_core::error::Error) -> Self
 pub fn deskmat_core::request::RequestCode::from_error(&deskmat_core::error::Error) -> Self
 pub fn deskmat_core::request::RequestCode::is_ok(self) -> bool
@@ -640,8 +649,6 @@ pub fn deskmat_core::request::Response<Resp>::into_payload(self) -> core::result
 pub fn deskmat_core::request::Response<Resp>::is_ok(&self) -> bool
 pub fn deskmat_core::request::Response<Resp>::is_ok(&self) -> bool
 pub fn deskmat_core::run_plan(alloc::vec::Vec<deskmat_core::startup::StartupStep>) -> deskmat_core::startup::StartupOutcome
-pub fn deskmat_core::Scheduler::cancel(&mut self, deskmat_core::scheduler::TaskId) -> deskmat_core::error::Result<()>
-pub fn deskmat_core::Scheduler::register(&mut self, core::time::Duration, deskmat_core::scheduler::ScheduledJob) -> deskmat_core::error::Result<deskmat_core::scheduler::TaskId>
 pub fn deskmat_core::scheduler::Scheduler::cancel(&mut self, deskmat_core::scheduler::TaskId) -> deskmat_core::error::Result<()>
 pub fn deskmat_core::scheduler::Scheduler::register(&mut self, core::time::Duration, deskmat_core::scheduler::ScheduledJob) -> deskmat_core::error::Result<deskmat_core::scheduler::TaskId>
 pub fn deskmat_core::scheduler::TaskId::new(u64) -> Self
@@ -660,22 +667,21 @@ pub fn deskmat_core::single_instance::AppIntent::from_args(&[alloc::string::Stri
 pub fn deskmat_core::single_instance::AppIntent::from_args(&[alloc::string::String]) -> Self
 pub fn deskmat_core::single_instance::AppIntent::new(core::option::Option<alloc::string::String>) -> Self
 pub fn deskmat_core::single_instance::AppIntent::new(core::option::Option<alloc::string::String>) -> Self
-pub fn deskmat_core::single_instance::decide(deskmat_core::single_instance::InstanceLock, core::option::Option<deskmat_core::single_instance::ForwardResult>) -> deskmat_core::single_instance::HandshakeOutcome
 pub fn deskmat_core::single_instance::IntentForwarder::forward(&self, &deskmat_core::single_instance::AppIntent) -> deskmat_core::error::Result<deskmat_core::single_instance::ForwardResult>
 pub fn deskmat_core::single_instance::SingleInstanceGuard::acquire(&mut self) -> deskmat_core::error::Result<deskmat_core::single_instance::InstanceLock>
-pub fn deskmat_core::SingleInstanceGuard::acquire(&mut self) -> deskmat_core::error::Result<deskmat_core::single_instance::InstanceLock>
-pub fn deskmat_core::startup_mode(u32) -> deskmat_core::lifecycle::AppState
+pub fn deskmat_core::single_instance::decide(deskmat_core::single_instance::InstanceLock, core::option::Option<deskmat_core::single_instance::ForwardResult>) -> deskmat_core::single_instance::HandshakeOutcome
+pub fn deskmat_core::startup::StartupOutcome::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+pub fn deskmat_core::startup::StartupOutcome::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+pub fn deskmat_core::startup::StartupStep::name(&self) -> &str
+pub fn deskmat_core::startup::StartupStep::name(&self) -> &str
+pub fn deskmat_core::startup::StartupStep::new(impl core::convert::Into<alloc::string::String>, alloc::boxed::Box<(dyn core::ops::function::FnOnce() -> deskmat_core::error::Result<deskmat_core::startup::StepResult> + core::marker::Send)>) -> Self
+pub fn deskmat_core::startup::StartupStep::new(impl core::convert::Into<alloc::string::String>, alloc::boxed::Box<(dyn core::ops::function::FnOnce() -> deskmat_core::error::Result<deskmat_core::startup::StepResult> + core::marker::Send)>) -> Self
+pub fn deskmat_core::startup::StepResult::ok() -> Self
+pub fn deskmat_core::startup::StepResult::ok() -> Self
+pub fn deskmat_core::startup::StepResult::with_cleanup(alloc::boxed::Box<(dyn core::ops::function::FnOnce() + core::marker::Send)>) -> Self
+pub fn deskmat_core::startup::StepResult::with_cleanup(alloc::boxed::Box<(dyn core::ops::function::FnOnce() + core::marker::Send)>) -> Self
 pub fn deskmat_core::startup::run_plan(alloc::vec::Vec<deskmat_core::startup::StartupStep>) -> deskmat_core::startup::StartupOutcome
-pub fn deskmat_core::startup::StartupOutcome::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-pub fn deskmat_core::startup::StartupOutcome::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-pub fn deskmat_core::startup::StartupStep::name(&self) -> &str
-pub fn deskmat_core::startup::StartupStep::name(&self) -> &str
-pub fn deskmat_core::startup::StartupStep::new(impl core::convert::Into<alloc::string::String>, alloc::boxed::Box<(dyn core::ops::function::FnOnce() -> deskmat_core::error::Result<deskmat_core::startup::StepResult> + core::marker::Send)>) -> Self
-pub fn deskmat_core::startup::StartupStep::new(impl core::convert::Into<alloc::string::String>, alloc::boxed::Box<(dyn core::ops::function::FnOnce() -> deskmat_core::error::Result<deskmat_core::startup::StepResult> + core::marker::Send)>) -> Self
-pub fn deskmat_core::startup::StepResult::ok() -> Self
-pub fn deskmat_core::startup::StepResult::ok() -> Self
-pub fn deskmat_core::startup::StepResult::with_cleanup(alloc::boxed::Box<(dyn core::ops::function::FnOnce() + core::marker::Send)>) -> Self
-pub fn deskmat_core::startup::StepResult::with_cleanup(alloc::boxed::Box<(dyn core::ops::function::FnOnce() + core::marker::Send)>) -> Self
+pub fn deskmat_core::startup_mode(u32) -> deskmat_core::lifecycle::AppState
 pub fn deskmat_core::surface::Surface::bounds(&self) -> deskmat_core::types::Rect
 pub fn deskmat_core::surface::Surface::hide(&self) -> deskmat_core::error::Result<()>
 pub fn deskmat_core::surface::Surface::is_topmost(&self) -> bool
@@ -689,12 +695,6 @@ pub fn deskmat_core::types::Rect::area(&self) -> i64
 pub fn deskmat_core::types::Rect::area(&self) -> i64
 pub fn deskmat_core::types::Rect::new(i32, i32, i32, i32) -> Self
 pub fn deskmat_core::types::Rect::new(i32, i32, i32, i32) -> Self
-pub fn deskmat_core::UiDispatcher::detach(&self)
-pub fn deskmat_core::UiDispatcher::drain(&self, &mut dyn deskmat_core::dispatch::UiHost) -> deskmat_core::error::Result<usize>
-pub fn deskmat_core::UiDispatcher::is_ui_thread(&self) -> bool
-pub fn deskmat_core::UiDispatcher::post(&self, deskmat_core::dispatch::UiJob) -> deskmat_core::error::Result<()>
-pub fn deskmat_core::UiHost::appbar_mut(&mut self, deskmat_core::dispatch::AppBarId) -> core::option::Option<&mut (dyn deskmat_core::appbar::AppBarHost + 'static)>
-pub fn deskmat_core::UiHost::surface_mut(&mut self, deskmat_core::dispatch::SurfaceId) -> core::option::Option<&mut (dyn deskmat_core::surface::Surface + 'static)>
 pub mod deskmat_core
 pub mod deskmat_core::appbar
 pub mod deskmat_core::bus
@@ -716,61 +716,26 @@ pub mod deskmat_core::theme
 pub mod deskmat_core::types
 pub struct deskmat_core::AppBarHandle
 pub struct deskmat_core::AppIntent
-pub struct deskmat_core::bus::CustomEvent
-pub struct deskmat_core::bus::EventBus
-pub struct deskmat_core::bus::PluginActivated
-pub struct deskmat_core::bus::PluginPreviewRequested
-pub struct deskmat_core::config::ConfigSchema
-pub struct deskmat_core::config::ConfigSchemaEntry
-pub struct deskmat_core::config::MigrationChain
-pub struct deskmat_core::config::ValidatingConfigStore<S>
-pub struct deskmat_core::config::VersionedConfig
 pub struct deskmat_core::ConfigEntry
 pub struct deskmat_core::ConfigSchema
 pub struct deskmat_core::ConfigSchemaEntry
-pub struct deskmat_core::crash::CrashRecord
-pub struct deskmat_core::crash::CrashTracker
 pub struct deskmat_core::CrashRecord
 pub struct deskmat_core::CrashTracker
-pub struct deskmat_core::diagnostic::ConfigEntry
-pub struct deskmat_core::diagnostic::DiagnosticSnapshot
-pub struct deskmat_core::diagnostic::LoadedPlugin
-pub struct deskmat_core::diagnostic::LogExcerpt
-pub struct deskmat_core::diagnostic::SystemInfo
 pub struct deskmat_core::DiagnosticSnapshot
-pub struct deskmat_core::dispatch::AppBarHandle
-pub struct deskmat_core::dispatch::SurfaceHandle
 pub struct deskmat_core::LevelFilter
-pub struct deskmat_core::lifecycle::StateMachine
 pub struct deskmat_core::LoadedPlugin
-pub struct deskmat_core::log::LevelFilter
-pub struct deskmat_core::log::LogField
-pub struct deskmat_core::log::LogFileStat
-pub struct deskmat_core::log::RetentionPolicy
 pub struct deskmat_core::LogExcerpt
 pub struct deskmat_core::LogField
 pub struct deskmat_core::LogFileStat
 pub struct deskmat_core::MigrationChain
-pub struct deskmat_core::request::Request<Req, Resp>
-pub struct deskmat_core::request::RequestId(_)
-pub struct deskmat_core::request::Response<Resp>
 pub struct deskmat_core::Request<Req, Resp>
 pub struct deskmat_core::RequestId(_)
 pub struct deskmat_core::Response<Resp>
 pub struct deskmat_core::RetentionPolicy
-pub struct deskmat_core::shutdown::ShutdownAction
-pub struct deskmat_core::shutdown::ShutdownController
-pub struct deskmat_core::shutdown::ShutdownOutcome
-pub struct deskmat_core::shutdown::ShutdownRecord
 pub struct deskmat_core::ShutdownAction
 pub struct deskmat_core::ShutdownController
 pub struct deskmat_core::ShutdownOutcome
 pub struct deskmat_core::ShutdownRecord
-pub struct deskmat_core::single_instance::AppIntent
-pub struct deskmat_core::startup::StartupOutcome
-pub struct deskmat_core::startup::StartupStep
-pub struct deskmat_core::startup::StepRecord
-pub struct deskmat_core::startup::StepResult
 pub struct deskmat_core::StartupOutcome
 pub struct deskmat_core::StartupStep
 pub struct deskmat_core::StateMachine
@@ -780,34 +745,69 @@ pub struct deskmat_core::SurfaceHandle
 pub struct deskmat_core::SystemInfo
 pub struct deskmat_core::ValidatingConfigStore<S>
 pub struct deskmat_core::VersionedConfig
+pub struct deskmat_core::bus::CustomEvent
+pub struct deskmat_core::bus::EventBus
+pub struct deskmat_core::bus::PluginActivated
+pub struct deskmat_core::bus::PluginPreviewRequested
+pub struct deskmat_core::config::ConfigSchema
+pub struct deskmat_core::config::ConfigSchemaEntry
+pub struct deskmat_core::config::MigrationChain
+pub struct deskmat_core::config::ValidatingConfigStore<S>
+pub struct deskmat_core::config::VersionedConfig
+pub struct deskmat_core::crash::CrashRecord
+pub struct deskmat_core::crash::CrashTracker
+pub struct deskmat_core::diagnostic::ConfigEntry
+pub struct deskmat_core::diagnostic::DiagnosticSnapshot
+pub struct deskmat_core::diagnostic::LoadedPlugin
+pub struct deskmat_core::diagnostic::LogExcerpt
+pub struct deskmat_core::diagnostic::SystemInfo
+pub struct deskmat_core::dispatch::AppBarHandle
+pub struct deskmat_core::dispatch::SurfaceHandle
+pub struct deskmat_core::lifecycle::StateMachine
+pub struct deskmat_core::log::LevelFilter
+pub struct deskmat_core::log::LogField
+pub struct deskmat_core::log::LogFileStat
+pub struct deskmat_core::log::RetentionPolicy
+pub struct deskmat_core::request::Request<Req, Resp>
+pub struct deskmat_core::request::RequestId(_)
+pub struct deskmat_core::request::Response<Resp>
+pub struct deskmat_core::shutdown::ShutdownAction
+pub struct deskmat_core::shutdown::ShutdownController
+pub struct deskmat_core::shutdown::ShutdownOutcome
+pub struct deskmat_core::shutdown::ShutdownRecord
+pub struct deskmat_core::single_instance::AppIntent
+pub struct deskmat_core::startup::StartupOutcome
+pub struct deskmat_core::startup::StartupStep
+pub struct deskmat_core::startup::StepRecord
+pub struct deskmat_core::startup::StepResult
+pub trait deskmat_core::ConfigChangeSubscriber: core::marker::Send
+pub trait deskmat_core::ConfigMigration: core::marker::Send
+pub trait deskmat_core::ConfigStore: core::marker::Send
+pub trait deskmat_core::IntentForwarder
+pub trait deskmat_core::Scheduler: core::marker::Send
+pub trait deskmat_core::SingleInstanceGuard
+pub trait deskmat_core::UiDispatcher: core::marker::Send + core::marker::Sync
+pub trait deskmat_core::UiHost
 pub trait deskmat_core::appbar::AppBarHost
 pub trait deskmat_core::bus::EventPublisher: core::marker::Send + core::marker::Sync
 pub trait deskmat_core::bus::EventSubscriber: core::marker::Send
 pub trait deskmat_core::config::ConfigChangeSubscriber: core::marker::Send
 pub trait deskmat_core::config::ConfigMigration: core::marker::Send
 pub trait deskmat_core::config::ConfigStore: core::marker::Send
-pub trait deskmat_core::ConfigChangeSubscriber: core::marker::Send
-pub trait deskmat_core::ConfigMigration: core::marker::Send
-pub trait deskmat_core::ConfigStore: core::marker::Send
 pub trait deskmat_core::dispatch::UiDispatcher: core::marker::Send + core::marker::Sync
 pub trait deskmat_core::dispatch::UiHost
-pub trait deskmat_core::IntentForwarder
 pub trait deskmat_core::plugin::Plugin: core::marker::Send
 pub trait deskmat_core::plugin::PluginContext: core::marker::Send
 pub trait deskmat_core::plugin::PluginStorage: core::marker::Send
-pub trait deskmat_core::Scheduler: core::marker::Send
 pub trait deskmat_core::scheduler::Scheduler: core::marker::Send
 pub trait deskmat_core::single_instance::IntentForwarder
 pub trait deskmat_core::single_instance::SingleInstanceGuard
-pub trait deskmat_core::SingleInstanceGuard
 pub trait deskmat_core::surface::Surface
 pub trait deskmat_core::theme::ThemeSource: core::marker::Send + core::marker::Sync
-pub trait deskmat_core::UiDispatcher: core::marker::Send + core::marker::Sync
-pub trait deskmat_core::UiHost
+pub type deskmat_core::Result<T> = core::result::Result<T, deskmat_core::error::Error>
+pub type deskmat_core::ScheduledJob = alloc::boxed::Box<(dyn core::ops::function::Fn() + core::marker::Send + 'static)>
 pub type deskmat_core::dispatch::UiJob = alloc::boxed::Box<(dyn core::ops::function::FnOnce(&mut dyn deskmat_core::dispatch::UiHost) + core::marker::Send + 'static)>
 pub type deskmat_core::error::Result<T> = core::result::Result<T, deskmat_core::error::Error>
 pub type deskmat_core::log::Level::Err = ()
 pub type deskmat_core::log::Level::Err = ()
-pub type deskmat_core::Result<T> = core::result::Result<T, deskmat_core::error::Error>
-pub type deskmat_core::ScheduledJob = alloc::boxed::Box<(dyn core::ops::function::Fn() + core::marker::Send + 'static)>
 pub type deskmat_core::scheduler::ScheduledJob = alloc::boxed::Box<(dyn core::ops::function::Fn() + core::marker::Send + 'static)>
