@@ -1,0 +1,266 @@
+# DeskMat 剩余项台账（复核快照 2026-12-27）
+
+> 来源：`docs/checklists/framework-checklist.md` 全量复核，对照源码、`xtask gate` 与流水线现状核对。
+> 状态图例：`[x]` 已收口 · `[~]` 进行中（core 决策/接缝就位或部分 shell 接线，待后续接线）· `[ ]` 未开工 · `[!]` 阻塞。
+
+## 一、总览
+
+| 指标 | 数值 / 现状 |
+|---|---|
+| 清单条目总数 | 130 |
+| 已收口 `[x]` | 63 |
+| 进行中 `[~]` | 46 |
+| 未开工 `[ ]` | 21 |
+| 阻塞 `[!]` | 0 |
+| 本地门禁 | `cargo xtask gate` 全绿（fmt / clippy / test / doc / deny / API / 依赖 / 边界 / features） |
+| API 基线 | `api.txt` 1047 个符号，与基线一致 |
+| 依赖上限 | core 1 / platform 2 / plugin-wasm 1 / shell 4（上限 6） |
+| 流水线 | Gitee Linux runner 仅跑 `gate-core`；Windows 全量构建阶段注释，待自托管 agent 注册（#28） |
+
+> 说明：`[~]` 不等于卡住——多数是 **core 纯决策 / 端口 / 替身已落地**，只差运行时、UI 或 CI 接线；真正被阻塞的条目按第五节归类。
+
+## 二、已收口（`[x]`，63 项）
+
+### A 组 · 架构边界
+- **A1.1** 插件边界形态已定（ADR-0001 混合分层 L0~L3，另两方否决理由记录）
+- **A1.4** 插件接口独立版本号（core `PLUGIN_API_VERSION`）
+- **A1.5** 决策代码化（无 dll 动态加载，注释指向 ADR-0001）
+- **A2.1** 公开类型 `#[non_exhaustive]`
+- **A2.2** 内部实现不可见（内部辅助类型私有 / `#[doc(hidden)]`）
+- **A2.4** 文档完整（`missing_docs = "deny"`）
+- **A6.1** core 依赖白名单（仅 `thiserror`）
+- **A6.2** CI 强制依赖白名单（`xtask deps`）
+- **A3.1** 事件目录定义（`docs/events.md`）
+- **A3.2** 事件负载类型化（无裸字符串，`CustomEvent.body` 为唯一信封）
+- **A3.3** 请求-响应规范（`Request/Response/RequestId/RequestCode`，超时与错误码映射）
+- **A4.2** 可替换实现（全部端口有 `Fake*` 替身）
+- **A5.1** 可选模块 feature（tray / auto-update / telemetry，no-default 可编译）
+- **A5.2** feature 组合 CI 覆盖（`xtask features`）
+
+### B 组 · 生命周期
+- **B1.1** 状态枚举类型化（`AppState`）
+- **B1.2** 非法转换拒绝（`StateMachine::transition` 校验 + 测试）
+- **B2.1** 启动步骤显式声明（`StartupStep` 有序列表）
+- **B2.2** 单步失败有后果（`StartupOutcome` + 逆序回滚 + 测试）
+- **B3.2** 关闭顺序可预期（`ShutdownController` 逆序 + 测试）
+- **B3.3** 关闭幂等（二次 no-op + 测试）
+- **B5.1** 崩溃可记录（panic 钩子写 `record-<毫秒>.json`）
+- **B5.2** 连续崩溃进安全模式（计数持久化 + 阈值提示 + 正常会话清零）
+
+### C 组 · 插件系统（已收口部分）
+- **C1.3** 兼容性检查（`engines.deskmat` 不兼容计入 `LoadFailure`，错误串携宿主/要求版本 + 回归测试）
+- **C7.1** 兼容规则文档化（`docs/plugin-spec.md` 矩阵）
+
+### D 组 · 配置与持久化
+- **D1.1** 配置存储接口（`ConfigStore` get/set/subscribe + `ConfigChange`）
+- **D1.2** 实现可替换（`FakeConfigStore` + shell `FileConfigStore`，`Box<dyn ConfigStore>` 注入）
+- **D2.1** 配置项元信息（`ConfigSchemaEntry` + `ConfigType`/`ValueRange`）
+- **D2.2** 非法值拒绝（`ValidatingConfigStore` 先校验后落库 + 合法/非法用例）
+- **D3.2** 迁移链可执行（`ConfigMigration`/`MigrationChain` + v0 legacy/高版本不降级 + shell 接线）
+- **D4.2** 变更可定位（`ConfigChange` 携带 key/old/new + 契约测试）
+- **D6.2** 原文件保留（损坏文件 rename `.bak` + 往返单测）
+
+### E 组 · 可观测性
+- **E1.1** 统一日志门面（tracing，仅入口 `eprintln!` 例外）
+- **E1.2** 模块标识（JSONL 携 `target`，`DESKMAT_LOG` 前缀过滤）
+- **E1.3** 级别可配置（环境变量级别，默认 Info）
+- **E2.1** 日志落盘（按天轮转，`%LOCALAPPDATA%\DeskMat\logs\`）
+- **E2.2** 总量上限（`RetentionPolicy::evict_list` 淘汰 + 删除 IO）
+- **E3.2** 可查询（JSONL 字段收纳于 `fields` 节点，可按名检索）
+
+### F 组 · 并发与线程
+- **F1.1** UI 线程规则文档化（`docs/threading.md`）
+- **F1.2** 违规可检测（Debug 断言 / 告警）
+- **F2.1** 移除裸 `unsafe impl Send`
+- **F2.2** 跨线程唯一入口（`run_on_ui_thread` 类投递接口）
+- **F2.3** 类型系统阻止误用（非 `Send` 编译期拦截）
+- **F3.1** 异步运行时选型（ADR-0003：std 线程 + channel，不引 tokio）
+- **F4.2** 慢消费者不拖垮宿主（有界队列封顶 + 测试）
+- **F5.1** 顺序保证定义（同订阅者 FIFO、跨订阅者独立）
+- **F5.2** 顺序测试覆盖（多事件 FIFO + 双订阅者独立副本）
+
+### G 组 · 测试
+- **G1.1** 每个 trait 有内存实现（16 个 `Fake*`，含 `FakeConfigMigration`）
+- **G1.2** 可脱离 Win32 运行（`cargo test -p deskmat-core` 无平台依赖）
+
+### H 组 · 工程
+- **H1.1** 缺文档即编译失败（`missing_docs = "deny"`）
+- **H1.2** `cargo doc` 无警告
+- **H2.1** API 基线文件（`api.txt`，`xtask api` 生成/比对）
+- **H3.2** 无散落脚本（依赖/API/特性门禁逻辑迁入 `xtask/src/checks/`，`scripts/` 已移除）
+- **H5.1** 依赖数量上限（每 crate 上限 6，`xtask deps`）
+- **H5.2** 许可证白名单（`cargo deny` bans/licenses/sources 绿）
+
+### J 组 · 治理
+- **J1.1** 重大决策有记录（ADR-0001~0005 五要素齐全）
+- **J1.2** 决策可追溯（代码注释指向 ADR 编号）
+- **J2.1** 每个 crate 有 README（四 crate 职责边界 / 禁止事项 / 测试方式）
+- **J3.1** 废弃标记约定（`#[deprecated]` + note 替代路径；当前无已废弃项）
+- **J3.2** 移除周期（≥2 个次要版本，0.x 阶段 ≥1 个次要版本）
+- **J4.1** 按版本记录（`CHANGELOG.md`，Keep a Changelog 分区）
+- **J4.2** 破坏性变更标注（独立小节 + 迁移说明）
+- **J5.1** 目录归属（CODEOWNERS）
+- **J5.2** 架构边界守卫（`xtask boundary` 固化依赖边矩阵）
+
+## 三、进行中（`[~]`，46 项）：core 就位、待接线
+
+> 下列条目决策模型 / 端口 / 替身已在 core 落地，或 shell 已部分接线；缺口集中在运行时、UI、CI 三类接线。
+
+### 3.1 core 决策 / 端口就位，待运行时或 shell 接线
+| 条目 | 已落地 | 剩余缺口 |
+|---|---|---|
+| A1.2 双版本互通 | ABI 定为 WIT/JSON-RPC，避开 Rust 稳定 ABI | 双 rustc 版本编译宿主/插件加载激活，待运行时落地 |
+| A1.3 崩溃隔离 | 隔离策略已定（L1 WASM trap 捕获、L2/L3 进程级隔离） | 故障注入（panic/abort/死循环/爆内存）验证待运行时 |
+| B1.3 状态可查询 | `StateMachine::state()` | 诊断快照纳入状态字段 |
+| B2.3 启动耗时可见 | `StepRecord.elapsed` 记录每步耗时 | 接入日志门面输出每步耗时 |
+| B3.1 关闭有超时 | `SHUTDOWN_ACTION_TIMEOUT` 2s 预算 | 看门狗与强制中断随 F3 / shell 接线 |
+| B4.1 第二实例单实例 | 命名互斥量 + 早期抢锁 + 守卫随 App 持有 | 双开 10 次手工进程数验证 |
+| B4.2 参数可转发 | 事件 + 共享段通道、意图映射、发布 `PluginActivated` | 适配器激活 / 界面打开随 UI + 运行时 |
+| B4.3 转发有超时 | `FORWARD_TIMEOUT` 3s 预算 + `decide` 决策 | 应答握手通道、等待计时、无响应提示 |
+| B5.3 安全模式恢复 | `mark_normal_run` 清零计数；启动判定就位 | 禁用问题插件动作属 C/D 层，阻塞 A1 / 运行时 |
+| C1.1 清单 schema 版本 | `manifest_version` + `MANIFEST_SCHEMA_VERSION`，拒绝未知版本 | shell 原始 JSON DTO 解析补全 |
+| C1.2 必填字段校验 | `validate` 汇总缺失字段逐项列出 | shell 缺字段解析补全 |
+| C2.1 权限集中检查点 | `PermissionAuthorizer::authorize` 唯一端口 | 运行时调用路径接入 |
+| C2.2 未授权拒绝 | `PermissionDecision::Denied`，映射 `PermissionDenied` | 运行时接入后验证不崩溃 |
+| C2.3 拒绝不重复弹窗 | `PermissionState::Denied` 粘性 | 弹窗触发随 UI 接入 |
+| C2.4 权限可撤销 | `revoke` 立即清除状态 | 撤销后即时生效联动随 UI / 运行时 |
+| C3.1 钩子齐全 | `Plugin` trait 含 activate/deactivate/on_suspend/on_resume/on_config_changed/on_theme_changed | 运行时生命周期接线 |
+| C3.2 钩子有超时 | `HOOK_TIMEOUT` 5s 常量 | 中断计时随运行时 |
+| C3.3 钩子失败可观测 | `HookFailure` 承载 id/钩子名/错误 | 日志挂载 plugin_id 随运行时 |
+| C6.1 单插件失败不阻塞 | 扫描器单目录失败入 `LoadReport::failed`，不中断批次 | 真实加载后 appbar 显示待 UI |
+| C6.2 失败可定位 | `LoadFailure` 携来源/id/原因 | 同上 |
+| C7.2 不兼容降级 | 兼容规则与拒绝状态模型就位 | 图标禁用态并说明原因随 UI 落地 |
+| D3.1 配置带版本号 | `VersionedConfig.version` + 文件信封 `configVersion` | 后续 v2 版本演进 |
+| D3.3 迁移失败可回退 | 工作副本迁移、失败不改原值；shell 回退空默认、不覆写原文件 | 损坏 JSON `.bak` 由 D6.2 兜底 |
+| D4.1 变更可订阅（1s SLA） | `ConfigStore::subscribe` 通道 + 同步推送 | 跨线程 / UI 派发后验证时效 |
+| D5.1 物理隔离 | 命名空间 + `FilePluginStorage` 目录隔离 | 真实跨目录读取验证随插件运行时 |
+| D5.2 有配额 | `check_storage_quota` 50MiB + shell 写入前统计拒绝超额 | 面板级提示待 UI |
+| D5.3 卸载清理 | `cleanup_plugin_dirs` 删 `data\<id>`/`cache\<id>`，缺目录容忍 | 卸载触发动作 / 安装源目录删除待卸载流程 |
+| D6.1 损坏不崩溃 | `load_with_recovery` 回退 + 原生 `message_box` 提示 | 设置面板级 UI 集成待界面层 |
+| E3.1 关键字段结构化 | `LogField` 类型化；冷启动日志携 `duration_ms` | `plugin_id` 待插件运行时挂载 |
+| E4.1 冷启动可测 | 入口计时 + 界面可见后 `duration_ms` | 接入 CI 基线后固化 |
+| E5.1 一键导出 | 快照模型 + 系统信息/日志/插件概要/配置汇总 + STORE-only ZIP 往返单测 | UI / 快捷键触发动作接线 |
+| E5.2 脱敏 | 敏感键 + Bearer/关键词 + 字面量脱敏，仅消费脱敏副本 | 触发导出后复核完整链路 |
+| E6.1 生成 minidump | dbghelp 写 `crash-<时间戳>.dmp` + panic 钩子 | SEH VEH 接入与单次去重待运行时 |
+| F3.2 与消息循环共存 | core 后台任务登记契约 + 线程归属规则 | 真实 worker 派生共存随 shell / P4 |
+| F3.3 关闭清理异步任务 | `CancellationToken` + 回收报告 + `BackgroundRegistry` 端口 | 真实 join + 超时回收随 P4 |
+| F4.1 队列上限与丢弃日志 | 1024 上限 + 丢弃最旧 + `dropped_count` 增量警告日志 | 真实慢消费者触发路径待运行时消息 |
+| F6.1 可注册周期任务 | `Scheduler` 端口 + `FakeScheduler` | 后台调度线程 + 插件注册接线 |
+| F6.2 任务可取消 | `cancel` 端口 + 幂等语义 | 任务与插件生命周期绑定待插件系统 |
+| G3.1 契约测试覆盖 | 16 个 trait 契约函数 + 替身全跑通 | 平台真实实现仅 Surface/AppBarHost/ThemeSource 三套接入，其余随平台/UI/shell |
+
+### 3.2 工程化 / CI 部分就位，待流水线实跑
+| 条目 | 已落地 | 剩余缺口 |
+|---|---|---|
+| A2.3 API 基线比对 | `api.txt` 基线 + `xtask api` 本地比对 | CI 自动比对待流水线实跑确认（H2.2） |
+| H2.2 CI 比对 | `xtask api` 已纳入 `ci.yml` | 待流水线实跑 |
+| H3.1 xtask 统一入口 | `gate`/`gate-core`/`api`/`deps`/`boundary`/`features` 就位，子进程环境剥离 | `dist`/`installer`/`sign` 为预留占位，待打包阶段 |
+| H4.1 必要步骤齐全 | 六项步骤定义齐备；Gitee Linux 跑 `gate-core` | Windows 全量构建阶段注释，待自托管 agent 注册（#28） |
+| H4.2 失败即阻断 | 各步骤非零退出码返回 | 待流水线实跑确认 |
+| E6.2 可符号化 | dump 类型 `MiniDumpWithDataSegs` 含栈与数据段 | PDB 随发布包分发 + 符号化流程待发布流水线 |
+
+### 3.3 低优先、可推迟
+| 条目 | 现状 | 处置 |
+|---|---|---|
+| A4.1 组装集中 | dispatcher/theme_source 已 trait 化；`main.rs`/`log.rs`/`crash.rs` 仍直调一次性平台函数（message_box/local_date/write_minidump） | 一次性 helper 非可替换模块，是否端口化视后续需要；不阻塞业务替身替换 |
+
+## 四、未开工（`[ ]`，21 项）
+
+### 4.1 测试 / 性能 / 体积工程化
+| 条目 | 验收目标 | 归属 |
+|---|---|---|
+| G2.1 覆盖率达标 | core 行覆盖 ≥80% + CI 覆盖率报告 | 工程化 |
+| G2.2 边界用例覆盖 | Rect 溢出 / Edge 全枚举 / Theme 比较等边界测试 | 测试 |
+| G3.2 新实现自动继承 | 平台实现即自动跑契约的注册机制 | 工程化 |
+| G5.1 真实启动验证 | appbar 注册/显示/注销全流程集成测试，断言边缘占位释放 | 端到端 / UI |
+| G5.2 失败路径覆盖 | 注册失败（同边缘已有 appbar）明确错误、无残留 | 端到端 |
+| G6.1 冷启动基线 | CI 冷启动 P90 超基线（如 500ms）即失败 | 性能工程化 |
+| G6.2 空闲内存基线 | CI 空闲内存超基线即失败 | 性能工程化 |
+| H6.1 体积基线 | CI 输出产物大小，超基线（+10%）警告/失败 | 工程化 / 发布 |
+
+### 4.2 UI 层
+| 条目 | 验收目标 | 归属 |
+|---|---|---|
+| B3.4 强杀无残留 | 强杀后窗口铺满、无边缘占位残留 | 平台 / UI |
+| D2.3 配置 UI 自动生成 | 按 schema 自动生成控件（enum→下拉，bool→开关） | UI |
+| E4.2 悬停延迟可测 | 鼠标移入到 flyout 可见耗时 | flyout UI |
+| I1.1 文案不硬编码 | 面向用户文案走资源文件 | 国际化 / UI |
+| I1.2 可切换语言 | 切换语言全界面跟随，无需重启 | 国际化 / UI |
+| I2.1 读屏可识别 | 讲述人读出图标名称与状态 | 无障碍 / UI |
+| I2.2 键盘可操作 | 仅键盘完成导航与激活 | 无障碍 / UI |
+| I3.1 主题令牌完整 | 间距/圆角/字号/动效令牌，无魔法数字 | UI |
+| I3.2 深浅色切换完整 | 切换后所有元素颜色正确，无残留旧色 | UI |
+| I4.1 高对比度令牌集 | 高对比度模式下文字可读 | UI |
+| I5.1 多分辨率图标 | 100%/150%/200% 无模糊 | UI |
+| I5.2 缩放变化不错乱 | 运行中改缩放布局自适应 | UI |
+
+### 4.3 插件运行时（未开工的运行时侧）
+| 条目 | 验收目标 | 归属 |
+|---|---|---|
+| E4.3 插件激活可测 | 每个插件加载到激活完成耗时 | 插件运行时 |
+
+## 五、阻塞面归类
+
+### 阻塞面 R1：插件运行时（WASM/IPC 实例化与生命周期）
+**缺口**：WIT 组件模型绑定、host function 全集、资产字节加载 → 适配器挂载、实例化、fuel/epoch 故障隔离与配额、`on_event` 桥接、插件生命周期与调度联动。
+**当前已有**：L1 wasmtime 引擎 / 模块 / 实例加载与 activate/deactivate 往返单测；core `Plugin` 适配器 trait、`Manifest`、权限/钩子/配额决策模型。
+**被阻塞条目**：
+- A1.2 双 rustc 版本互通验证
+- A1.3 插件崩溃隔离故障注入验证
+- B4.2 适配器激活（事件消费侧）
+- B5.3 安全模式禁用问题插件
+- C2.1~C2.4 权限执行与撤销联动
+- C3.2 钩子超时中断、C3.3 钩子失败日志挂载
+- C6.1/C6.2 真实加载隔离与定位
+- E3.1 `plugin_id` 字段、E4.3 激活耗时
+- F3.2/F3.3 worker 派生与回收、F4.1 慢消费者路径
+- F6.1/F6.2 周期任务调度与插件绑定
+- D5.1 跨目录隔离真实验证
+
+### 阻塞面 R2：UI 层（界面与交互委托）
+**缺口**：配置面板、悬停 flyout、图标禁用态、预览/通知/徽标委托、快捷键触发、控件自动生成、无障碍 / 国际化 / 主题令牌 / 高对比度 / DPI 缩放。
+**被阻塞条目**：
+- B4.2 插件界面打开、C7.2 禁用态图标
+- D2.3 配置控件自动生成、D5.2 面板提示、D6.1 面板级集成
+- E5.1 快照导出触发、E4.2 悬停延迟
+- I1.1/I1.2/I2.1/I2.2/I3.1/I3.2/I4.1/I5.1/I5.2
+- G5.1/G5.2 端到端界面流程
+
+### 阻塞面 R3：CI / 工程化流水线（含发布流水线）
+**缺口**：Gitee Go Windows 自托管 agent 注册与真实 `hostGroupID`；流水线实跑确认（API 比对、失败阻断、全量构建）；覆盖率 / 性能 / 体积基线；契约自动继承机制；PDB 分发与符号化。
+**被阻塞条目**：
+- A2.3 / H2.2 CI API 比对实跑
+- H4.1 Windows 全量构建（#28：agent 未注册，占位 `windows-self-hosted`）
+- H4.2 失败阻断实跑确认
+- G2.1/G2.2 覆盖率与边界用例、G3.2 契约自动继承
+- G6.1/G6.2 性能基线、H6.1 体积基线
+- E6.2 PDB 符号化流程
+- H3.1 `dist`/`installer`/`sign` 打包占位
+
+### 阻塞面 R4：平台 / 端到端残留
+- B3.4 强杀后边缘占位残留（平台 + UI，发布前不可豁免）
+- G5.1/G5.2 真实启动与失败路径集成测试
+
+### 阻塞面 R5：低优先推迟（不阻塞主链路）
+- A4.1 一次性平台 helper 端口化（非可替换模块）
+
+## 六、当前可安全推进（不被 R1/R2/R3 阻塞）的候选切口
+
+> 下列方向不依赖插件运行时 / UI / 流水线注册，可在现有 core / shell / 平台边界内落地或补接缝：
+
+1. **core 纯决策补全**：复核 `background.rs` / `scheduler.rs` / `shutdown.rs` 决策模型是否还有未立的边界规则与契约测试。
+2. **shell 接缝对齐**：为注册表补 `activate_one(id, ctx)` 单插件激活入口（对齐事件单目标语义，仍用现有 `PluginContext` trait，FakePlugin 可测）；不解除 R1 阻塞，但为运行时接线预留入口。
+3. **工程化补强**：补 G2.2 已存在核心类型的边界用例；为 xtask 补覆盖率 / 性能基线的预留命令骨架（不接 CI 前先落本地可跑）。
+4. **文档 / 台账维护**：回填 ADR 追溯、README 措辞、CHANGELOG 分区；核对清单条目状态与源码一致性。
+5. **B4.3 纯决策复核**：`decide` 与超时预算已就位；可补第二实例无响应路径的纯决策单测，应答握手通道本身仍归 R1/R3。
+
+## 七、发布判定对照（摘自框架清单）
+
+| 发布条件 | 现状 |
+|---|---|
+| P0（A1 A2 A6 F1 F2 H1 G1）全 `[x]` | 基本就位；A1.2/A1.3 验证项挂 R1，A2.3 CI 比对挂 R3 |
+| P1~P5 全 `[x]`，个别可 `[!]` 且有记录 | B/C/D/E/F 多为 core 就位待接线，R1/R2/R3 未解除 |
+| 性能与体积门禁（G6 H6）CI 通过 | 未开工（R3） |
+| 线程安全（F2）必须通过 | 已收口（F2.1~F2.3） |
+| 插件隔离（A1.3 C6）必须通过 | 决策就位，故障注入验证挂 R1 |
+| 不可豁免项 | A1.3 隔离、F2 线程安全、B3.4 无残留——前两项决策就位，实测验证挂 R1/R4 |
