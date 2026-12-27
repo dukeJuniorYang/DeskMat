@@ -10,8 +10,10 @@
 //! - 插件只通过 [`PluginContext`] 与宿主交互，不直接持有任何平台句柄。
 //! - 宿主通过 [`Plugin`] 适配器按层分发生命周期。
 
+use crate::config::ConfigChange;
 use crate::error::{Error, Result};
 use std::any::Any;
+use std::time::Duration;
 
 /// 插件独立 API 版本（语义化 `MAJOR.MINOR.PATCH`），与宿主版本解耦。
 ///
@@ -294,6 +296,75 @@ pub trait PluginStorage: Send {
     fn remove(&mut self, key: &str);
 }
 
+/// 生命周期钩子名（C3.1）。
+///
+/// 执行层用 [`PluginHook::as_str`] 在日志 / 失败记录中标注当前回调的是哪一个钩子；
+/// core 只固定枚举与命名，钩子的调度与超时中断由运行时执行层接线。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum PluginHook {
+    /// 激活。
+    Activate,
+    /// 停用。
+    Deactivate,
+    /// 进入后台 / 挂起。
+    OnSuspend,
+    /// 从后台 / 挂起恢复。
+    OnResume,
+    /// 配置项变更。
+    OnConfigChanged,
+    /// 主题切换。
+    OnThemeChanged,
+    /// 收到事件。
+    OnEvent,
+}
+
+impl PluginHook {
+    /// 钩子的稳定小写名称（用于日志与失败记录，不随展示文案改动）。
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Activate => "activate",
+            Self::Deactivate => "deactivate",
+            Self::OnSuspend => "on_suspend",
+            Self::OnResume => "on_resume",
+            Self::OnConfigChanged => "on_config_changed",
+            Self::OnThemeChanged => "on_theme_changed",
+            Self::OnEvent => "on_event",
+        }
+    }
+}
+
+/// 单个生命周期钩子的执行超时上限（C3.2）。
+///
+/// 决策值：5 秒。计时、中断与超时后的兜底由运行时执行层实现；core 不派生线程、不做等待。
+pub const HOOK_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// 钩子失败记录（C3.3）。
+///
+/// 纯决策：只携带定位所需字段——插件 id、钩子名、错误内容。执行层把本记录落到结构化日志；
+/// 本结构不接触 IO 与序列化。
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct HookFailure {
+    /// 出错插件的唯一标识（对应清单 `id`）。
+    pub plugin_id: String,
+    /// 出错的生命周期钩子。
+    pub hook: PluginHook,
+    /// 错误内容（已转成可读字符串）。
+    pub error: String,
+}
+
+impl HookFailure {
+    /// 构造一条钩子失败记录。
+    pub fn new(plugin_id: impl Into<String>, hook: PluginHook, error: impl Into<String>) -> Self {
+        Self {
+            plugin_id: plugin_id.into(),
+            hook,
+            error: error.into(),
+        }
+    }
+}
+
 /// 宿主侧插件适配器（内部生命周期接口，非第三方稳定 ABI）。
 ///
 /// 宿主按清单 [`Manifest::kind`] 把生命周期分发到对应层的运行时适配器：L1 转发到
@@ -311,6 +382,26 @@ pub trait Plugin: Send {
 
     /// 处理来自其他插件或宿主的事件。
     fn on_event(&mut self, _event: &str, _payload: &str) -> Result<()> {
+        Ok(())
+    }
+
+    /// 进入后台 / 挂起（宿主窗口被隐藏或失焦前调用）。默认空实现。
+    fn on_suspend(&mut self) -> Result<()> {
+        Ok(())
+    }
+
+    /// 从后台 / 挂起恢复。默认空实现。
+    fn on_resume(&mut self) -> Result<()> {
+        Ok(())
+    }
+
+    /// 配置项发生变更。默认空实现。
+    fn on_config_changed(&mut self, _change: &ConfigChange) -> Result<()> {
+        Ok(())
+    }
+
+    /// 主题发生切换。默认空实现。
+    fn on_theme_changed(&mut self) -> Result<()> {
         Ok(())
     }
 
@@ -411,5 +502,27 @@ mod tests {
         assert!(required.satisfied_by(&newer));
         assert!(!required.satisfied_by(&older));
         assert!(SemVer::parse("1.2").is_err(), "缺少补丁号应为非法");
+    }
+
+    #[test]
+    fn hook_names_are_stable_strings() {
+        assert_eq!(PluginHook::Activate.as_str(), "activate");
+        assert_eq!(PluginHook::OnSuspend.as_str(), "on_suspend");
+        assert_eq!(PluginHook::OnResume.as_str(), "on_resume");
+        assert_eq!(PluginHook::OnConfigChanged.as_str(), "on_config_changed");
+        assert_eq!(PluginHook::OnThemeChanged.as_str(), "on_theme_changed");
+    }
+
+    #[test]
+    fn hook_timeout_is_five_seconds() {
+        assert_eq!(HOOK_TIMEOUT, Duration::from_secs(5));
+    }
+
+    #[test]
+    fn hook_failure_carries_locator_fields() {
+        let failure = HookFailure::new("clock", PluginHook::OnResume, "deadlock");
+        assert_eq!(failure.plugin_id, "clock");
+        assert_eq!(failure.hook, PluginHook::OnResume);
+        assert_eq!(failure.error, "deadlock");
     }
 }

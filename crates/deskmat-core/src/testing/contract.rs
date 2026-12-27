@@ -8,7 +8,7 @@
 use crate::appbar::AppBarHost;
 use crate::background::{BackgroundId, BackgroundRegistry};
 use crate::bus::{AppEvent, CustomEvent, EventBus, EventPublisher, EventSubscriber};
-use crate::config::{ConfigChangeSubscriber, ConfigMigration, ConfigStore};
+use crate::config::{ConfigChange, ConfigChangeSubscriber, ConfigMigration, ConfigStore};
 use crate::dispatch::{AppBarId, SurfaceId, UiDispatcher, UiHost};
 use crate::permission::{PermissionAuthorizer, PermissionState};
 use crate::plugin::{Plugin, PluginContext, PluginStorage};
@@ -413,6 +413,18 @@ pub fn plugin_context_contract(ctx: &mut dyn PluginContext) {
 pub fn plugin_contract(plugin: &mut dyn Plugin, ctx: &mut dyn PluginContext) {
     assert!(!plugin.manifest().id.is_empty(), "插件清单 id 不得为空");
     assert!(plugin.activate(ctx).is_ok(), "激活必须成功");
+    assert!(plugin.on_suspend().is_ok(), "挂起钩子必须成功");
+    assert!(plugin.on_resume().is_ok(), "恢复钩子必须成功");
+    let change = ConfigChange {
+        key: "theme".to_string(),
+        old_value: Some("light".to_string()),
+        new_value: Some("dark".to_string()),
+    };
+    assert!(
+        plugin.on_config_changed(&change).is_ok(),
+        "配置变更钩子必须成功"
+    );
+    assert!(plugin.on_theme_changed().is_ok(), "主题变更钩子必须成功");
     assert!(
         plugin.on_event("tick", "payload").is_ok(),
         "事件投递必须成功"
