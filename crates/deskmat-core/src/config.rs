@@ -1,7 +1,9 @@
 //! 配置存储端口与 schema 校验（对应清单 D1 / D2）。
 //!
 //! 本模块只定义读、写、订阅的契约，以及类型 / 默认值 / 取值范围的纯决策校验；
-//! 文件持久化、热更新通知时效分别由后续阶段（D3 / D4）接入。core 不引入序列化或文件 IO 依赖。
+//! 文件持久化已在 shell 文件存储落地（D1.2 / D3）。配置变更的运行时派发
+//! （订阅方在事件循环里消费队列、1 秒内通知到位的 SLA 验证）待运行时接线（D4.1）。
+//! core 不引入序列化或文件 IO 依赖。
 
 use crate::error::{Error, Result};
 use std::collections::BTreeMap;
@@ -58,6 +60,9 @@ pub trait ConfigStore: Send {
     fn set(&mut self, key: &str, value: String) -> Result<()>;
 
     /// 订阅后续配置变更，返回独立的变更队列。
+    ///
+    /// 写入会同步把变更推送到各订阅者队列；订阅方在哪个线程 / 事件循环里消费、
+    /// 以及"1 秒内通知到位"的时效 SLA，待运行时事件派发接线后验证（D4.1）。
     fn subscribe(&self) -> Box<dyn ConfigChangeSubscriber>;
 }
 
