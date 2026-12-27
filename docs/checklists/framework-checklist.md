@@ -410,7 +410,7 @@ E1 日志 ──> E3 结构化字段 ──> E4 性能埋点
 ### H3 xtask（P5）
 
 - [~] **H3.1** 构建任务统一入口
-  - 验收：`cargo xtask` 入口就位（`xtask/` crate + `.cargo/config.toml` 别名）；`gate` / `gate-core` 编排 fmt / clippy / test / doc / deny / API / 依赖 / 特性门禁，本地全量通过；`help` 分发正确，未知命令非零退出；子进程剥离 `cargo run` 注入的清单 / 包元数据与活动工具链 PATH；`dist` / `installer` / `sign` 子命令为预留占位，待打包阶段接入。
+  - 验收：`cargo xtask` 入口就位（`xtask/` crate + `.cargo/config.toml` 别名）；`gate` / `gate-core` 编排 fmt / clippy / test / doc / deny / API / 依赖 / 特性门禁，本地全量通过；`help` 分发正确，未知命令非零退出；子进程剥离 `cargo run` 注入的清单 / 包元数据与活动工具链 PATH；`dist` / `installer` / `sign` 为打包预留占位；`coverage`（G2.1）/ `perf`（G6.1/G6.2）/ `size`（H6.1）为指标基线预留占位，本地可跑、未接 CI，待对应阶段接入。
 - [x] **H3.2** 无散落脚本
   - 验收：仓库中无游离的 `.ps1` / `.sh` 构建脚本，全部走 xtask。依赖白名单 / 数量门禁、API 基线比对、特性组合编译门禁的内部逻辑已迁入 `xtask/src/checks/`（Rust，std-only）；`scripts/` 目录已移除，两条流水线均改为调用 `cargo xtask` 子命令。
 
