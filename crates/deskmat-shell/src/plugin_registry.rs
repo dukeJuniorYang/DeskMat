@@ -16,6 +16,16 @@ use deskmat_core::plugin::{
 use crate::plugin_context::HostPluginContext;
 use crate::plugin_storage::FilePluginStorage;
 
+/// 模块字节 → 可挂载适配器 的装配端口（运行时接缝）。
+///
+/// 生产实现为持有复用 `WasmRuntime` 的 WASM 适配器工厂；测试替身返回录制适配器。注册表只
+/// 依赖本端口，不直接接触 wasmtime 与模块字节格式。
+#[allow(dead_code)] // 启动期资产加载管线接线后启用
+pub trait PluginAdapterFactory: Send {
+    /// 由清单与模块字节构造适配器；构造失败返回 core 统一错误。
+    fn build(&self, manifest: &Manifest, bytes: &[u8]) -> deskmat_core::Result<Box<dyn Plugin>>;
+}
+
 /// 单个已登记插件：清单、私有存储、owned 上下文转发器与可选适配器。
 struct RegistryEntry {
     manifest: Manifest,
@@ -120,6 +130,37 @@ impl PluginRegistry {
                 "插件 {id} 适配器已挂载"
             )));
         }
+        if let Some(context) = entry.context.take() {
+            adapter.attach_context(context);
+        }
+        entry.adapter = Some(adapter);
+        Ok(())
+    }
+
+    /// 由模块字节经工厂构造适配器并挂载到指定条目。
+    ///
+    /// 与 [`attach_adapter`] 共用同一挂载接缝：未知 id / 重复挂载拒绝；工厂构造失败时不挂载、
+    /// 错误原样返回。上下文转发器仍经 [`Plugin::attach_context`] 接缝交付。
+    #[allow(dead_code)] // 启动期资产加载管线接线后启用
+    pub fn attach_adapter_from_bytes(
+        &mut self,
+        id: &str,
+        factory: &dyn PluginAdapterFactory,
+        bytes: &[u8],
+    ) -> deskmat_core::Result<()> {
+        let entry = self
+            .entries
+            .iter_mut()
+            .find(|entry| entry.id() == id)
+            .ok_or_else(|| {
+                deskmat_core::error::Error::InvalidArgument(format!("未登记的插件 id: {id}"))
+            })?;
+        if entry.adapter.is_some() {
+            return Err(deskmat_core::error::Error::InvalidState(format!(
+                "插件 {id} 适配器已挂载"
+            )));
+        }
+        let mut adapter = factory.build(&entry.manifest, bytes)?;
         if let Some(context) = entry.context.take() {
             adapter.attach_context(context);
         }
@@ -315,6 +356,42 @@ mod tests {
             .map(|d| d.as_nanos())
             .unwrap_or(0);
         std::env::temp_dir().join(format!("deskmat-registry-{tag}-{stamp}"))
+    }
+
+    /// 录制工厂：记录收到的清单 id 与模块字节，返回录制适配器；可注入构造失败。
+    struct RecordingFactory {
+        calls: Mutex<Vec<(String, Vec<u8>)>>,
+        fail: bool,
+    }
+
+    impl RecordingFactory {
+        fn new() -> Self {
+            Self {
+                calls: Mutex::new(Vec::new()),
+                fail: false,
+            }
+        }
+
+        fn failing(mut self) -> Self {
+            self.fail = true;
+            self
+        }
+    }
+
+    impl PluginAdapterFactory for RecordingFactory {
+        fn build(
+            &self,
+            manifest: &Manifest,
+            bytes: &[u8],
+        ) -> deskmat_core::Result<Box<dyn Plugin>> {
+            if self.fail {
+                return Err(Error::InvalidArgument("模拟工厂构造失败".into()));
+            }
+            if let Ok(mut calls) = self.calls.lock() {
+                calls.push((manifest.id.clone(), bytes.to_vec()));
+            }
+            Ok(Box::new(FakePlugin::new(manifest.clone())))
+        }
     }
 
     fn manifest(id: &str) -> Manifest {
@@ -585,6 +662,69 @@ mod tests {
             assert_eq!(failure.plugin_id, "weather");
             assert!(failure.error.contains("模拟激活失败"));
         }
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn attach_from_bytes_forwards_manifest_and_bytes_to_factory() {
+        let root = test_dir("factory-ok");
+        let mut report = LoadReport::new();
+        report.push(LoadOutcome::Loaded(manifest("clock")));
+        let mut registry = PluginRegistry::from_report(report, &root);
+        let factory = RecordingFactory::new();
+
+        let attach = registry.attach_adapter_from_bytes("clock", &factory, b"wasm-bytes");
+        assert!(attach.is_ok(), "工厂构造成功应允许挂载");
+
+        let Ok(calls) = factory.calls.lock() else {
+            let _ = fs::remove_dir_all(&root);
+            return;
+        };
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].0, "clock");
+        assert_eq!(calls[0].1, b"wasm-bytes");
+        drop(calls);
+
+        let mounted = registry
+            .entries
+            .iter()
+            .find(|e| e.id() == "clock")
+            .and_then(|e| e.adapter.as_ref());
+        assert!(mounted.is_some(), "挂载后条目应持有适配器");
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn attach_from_bytes_rejects_unknown_duplicate_and_factory_failure() {
+        let root = test_dir("factory-reject");
+        let mut report = LoadReport::new();
+        report.push(LoadOutcome::Loaded(manifest("clock")));
+        let mut registry = PluginRegistry::from_report(report, &root);
+
+        // 未登记 id：拒绝且不调用工厂。
+        let unknown = registry.attach_adapter_from_bytes("weather", &RecordingFactory::new(), b"x");
+        assert!(unknown.is_err());
+
+        // 工厂构造失败：错误原样返回，条目仍未挂载。
+        let failing =
+            registry.attach_adapter_from_bytes("clock", &RecordingFactory::new().failing(), b"x");
+        assert!(failing.is_err());
+        let still_unmounted = registry
+            .entries
+            .iter()
+            .find(|e| e.id() == "clock")
+            .and_then(|e| e.adapter.as_ref());
+        assert!(still_unmounted.is_none());
+
+        // 首次成功挂载后，重复挂载拒绝。
+        let factory = RecordingFactory::new();
+        assert!(registry
+            .attach_adapter_from_bytes("clock", &factory, b"x")
+            .is_ok());
+        let duplicate = registry.attach_adapter_from_bytes("clock", &factory, b"x");
+        assert!(duplicate.is_err(), "重复挂载必须拒绝");
 
         let _ = fs::remove_dir_all(&root);
     }

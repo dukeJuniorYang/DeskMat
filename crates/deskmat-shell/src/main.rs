@@ -13,6 +13,7 @@ mod log;
 mod optional;
 mod plugin_context;
 mod plugin_dirs;
+mod plugin_factory;
 mod plugin_loader;
 mod plugin_registry;
 mod plugin_storage;

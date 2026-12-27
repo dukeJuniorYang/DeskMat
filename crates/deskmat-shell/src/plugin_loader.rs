@@ -13,7 +13,7 @@ use deskmat_core::plugin::{
 };
 use serde_json::Value;
 
-use crate::plugin_dirs::{is_valid_id, MANIFEST_FILE};
+use crate::plugin_dirs::{is_valid_id, wasm_asset_path, MANIFEST_FILE};
 
 /// 当前宿主 API 版本（解析失败时回退 0.1.0）。
 pub fn current_host_version() -> SemVer {
@@ -39,6 +39,16 @@ pub fn scan_plugins(plugins_root: &Path, host: &SemVer) -> LoadReport {
         scan_one(&path, &label, host, &mut report);
     }
     report
+}
+
+/// 读取 L1（WASM）插件模块字节；缺失 / 不可读时返回可读问题明细。
+///
+/// 只读文件并回传字节，不做编译 / 实例化；模块合法性由运行时适配器判定。
+/// 非 WASM 分层（L0 / L2 / L3）不调用本函数。
+#[allow(dead_code)] // 启动期资产加载管线接线后启用
+pub fn read_wasm_module(dir: &Path) -> Result<Vec<u8>, String> {
+    let path = wasm_asset_path(dir);
+    fs::read(&path).map_err(|err| format!("读取 WASM 模块失败 ({}): {err}", path.display()))
 }
 
 /// 处理单个插件目录：读清单 → 映射 → 校验，结果计入报告。
@@ -286,5 +296,30 @@ mod tests {
         let report = scan_plugins(&root, &host);
         assert_eq!(report.loaded_count(), 0);
         assert_eq!(report.failed_count(), 0);
+    }
+
+    #[test]
+    fn read_wasm_module_returns_bytes_and_reports_missing() -> std::io::Result<()> {
+        let root = test_dir("asset");
+        let dir = root.join("clock");
+        fs::create_dir_all(&dir)?;
+        let bytes: Vec<u8> = vec![0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00];
+        fs::write(wasm_asset_path(&dir), &bytes)?;
+
+        let loaded = match read_wasm_module(&dir) {
+            Ok(bytes) => bytes,
+            Err(err) => return Err(std::io::Error::other(err)),
+        };
+        assert_eq!(loaded, bytes);
+
+        let missing = root.join("nope");
+        let absent = read_wasm_module(&missing);
+        assert!(absent.is_err());
+        if let Err(msg) = absent {
+            assert!(msg.contains("读取 WASM 模块失败"));
+        }
+
+        let _ = fs::remove_dir_all(&root);
+        Ok(())
     }
 }

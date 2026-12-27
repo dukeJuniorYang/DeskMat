@@ -13,6 +13,7 @@ rust-version = "1.98"
 [workspace.dependencies]
 deskmat-core = { path = "crates/deskmat-core" }
 deskmat-platform-win32 = { path = "crates/deskmat-platform-win32" }
+deskmat-plugin-wasm = { path = "crates/deskmat-plugin-wasm" }
 thiserror = "2"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "time", "json"] }

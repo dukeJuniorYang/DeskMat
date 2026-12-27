@@ -10,6 +10,9 @@ use std::path::PathBuf;
 /// 插件清单固定文件名。
 pub const MANIFEST_FILE: &str = "manifest.json";
 
+/// L1（WASM）插件模块文件名（相对插件根目录）。
+pub const PLUGIN_WASM_FILE: &str = "plugin.wasm";
+
 /// 取宿主数据根：优先 `%LOCALAPPDATA%`，回退 `%USERPROFILE%`，都缺失时用当前目录。
 #[allow(dead_code)] // 运行时注册表接入后使用
 fn data_base() -> PathBuf {
@@ -51,6 +54,11 @@ pub fn resolve_cache_root() -> PathBuf {
 #[allow(dead_code)] // 文件存储接入后使用
 pub fn dir_for(root: &std::path::Path, id: &str) -> PathBuf {
     root.join(id)
+}
+
+/// 某插件目录下的 L1 模块资产路径：`<dir>\plugin.wasm`（不做存在性校验）。
+pub fn wasm_asset_path(dir: &std::path::Path) -> PathBuf {
+    dir.join(PLUGIN_WASM_FILE)
 }
 
 /// 卸载插件时清理其私有持久存储与缓存目录（D5.3）。
