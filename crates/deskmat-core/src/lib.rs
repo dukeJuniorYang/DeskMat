@@ -24,6 +24,7 @@
 //! | [`bus`] | 模块间事件总线 |
 //! | [`dispatch`] | UI 线程投递与跨线程句柄 |
 //! | [`background`] | 后台任务登记、取消与关闭清理 |
+//! | [`permission`] | 权限检查点与授权状态机 |
 //! | [`lifecycle`] | 应用生命周期状态机 |
 //! | [`crash`] | 崩溃记录与安全模式恢复 |
 //! | [`diagnostic`] | 诊断快照模型与脱敏决策 |
@@ -48,6 +49,7 @@ pub mod dispatch;
 pub mod error;
 pub mod lifecycle;
 pub mod log;
+pub mod permission;
 pub mod plugin;
 pub mod request;
 pub mod scheduler;
@@ -78,6 +80,7 @@ pub use dispatch::{AppBarHandle, SurfaceHandle, UiDispatcher, UiHost};
 pub use error::{Error, Result};
 pub use lifecycle::{AppState, StateMachine};
 pub use log::{FieldValue, Level, LevelFilter, LogField, LogFileStat, RetentionPolicy};
+pub use permission::{MemoryAuthorizer, PermissionAuthorizer, PermissionDecision, PermissionState};
 pub use request::{Request, RequestCode, RequestId, Response};
 pub use scheduler::{ScheduledJob, Scheduler, TaskId};
 pub use shutdown::{

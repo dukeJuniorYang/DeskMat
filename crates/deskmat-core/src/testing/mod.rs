@@ -25,9 +25,10 @@ mod fakes;
 pub use contract::{
     appbar_contract, background_registry_contract, config_migration_contract,
     config_store_contract, config_subscriber_contract, event_bus_contract,
-    event_subscriber_contract, intent_forwarder_contract, plugin_context_contract, plugin_contract,
-    plugin_storage_contract, scheduler_contract, single_instance_guard_contract, surface_contract,
-    theme_source_contract, ui_dispatcher_contract, ui_host_contract,
+    event_subscriber_contract, intent_forwarder_contract, permission_authorizer_contract,
+    plugin_context_contract, plugin_contract, plugin_storage_contract, scheduler_contract,
+    single_instance_guard_contract, surface_contract, theme_source_contract,
+    ui_dispatcher_contract, ui_host_contract,
 };
 pub use fakes::{
     FakeAppBar, FakeBackgroundRegistry, FakeConfigMigration, FakeConfigStore, FakeConfigSubscriber,

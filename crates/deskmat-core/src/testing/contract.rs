@@ -10,6 +10,7 @@ use crate::background::{BackgroundId, BackgroundRegistry};
 use crate::bus::{AppEvent, CustomEvent, EventBus, EventPublisher, EventSubscriber};
 use crate::config::{ConfigChangeSubscriber, ConfigMigration, ConfigStore};
 use crate::dispatch::{AppBarId, SurfaceId, UiDispatcher, UiHost};
+use crate::permission::{PermissionAuthorizer, PermissionState};
 use crate::plugin::{Plugin, PluginContext, PluginStorage};
 use crate::scheduler::{Scheduler, TaskId};
 use crate::single_instance::{AppIntent, ForwardResult, IntentForwarder, SingleInstanceGuard};
@@ -286,6 +287,29 @@ pub fn background_registry_contract(reg: &mut dyn BackgroundRegistry) {
     );
 }
 
+/// [`PermissionAuthorizer`] 契约。
+///
+/// 覆盖：未登记能力状态为 Unknown、授权判定为拒绝；撤销未知状态保持 Unknown。
+/// 授予 / 拒绝粘性 / 撤销后立即生效的转换由替身自身测试覆盖。
+pub fn permission_authorizer_contract(authorizer: &mut dyn PermissionAuthorizer) {
+    assert_eq!(
+        authorizer.state("clipboard.read"),
+        PermissionState::Unknown,
+        "未登记能力状态必须为 Unknown"
+    );
+    assert!(
+        !authorizer.authorize("clipboard.read").is_allowed(),
+        "未授予能力必须被拒绝"
+    );
+
+    authorizer.revoke("clipboard.read");
+    assert_eq!(
+        authorizer.state("clipboard.read"),
+        PermissionState::Unknown,
+        "撤销未知能力不应产生新状态"
+    );
+}
+
 /// [`EventSubscriber`] 契约。
 ///
 /// 只覆盖订阅者自身可观测的部分：空队列立即返回 `None`（非阻塞）；
@@ -427,6 +451,7 @@ pub fn intent_forwarder_contract(forwarder: &dyn IntentForwarder, expected: Forw
 mod tests {
     use super::*;
     use crate::bus::EVENT_QUEUE_CAPACITY;
+    use crate::permission::MemoryAuthorizer;
     use crate::plugin::Manifest;
     use crate::single_instance::{ForwardResult, InstanceLock};
     use crate::testing::{
@@ -565,6 +590,12 @@ mod tests {
         let mut registry = FakeBackgroundRegistry::new();
         background_registry_contract(&mut registry);
         assert_eq!(registry.active_count(), 0);
+    }
+
+    #[test]
+    fn memory_authorizer_satisfies_contract() {
+        let mut authorizer = MemoryAuthorizer::new(vec!["clipboard.read".to_string()]);
+        permission_authorizer_contract(&mut authorizer);
     }
 
     #[test]
