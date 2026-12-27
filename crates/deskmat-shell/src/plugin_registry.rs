@@ -197,7 +197,6 @@ impl PluginRegistry {
     /// 逐个激活已挂载适配器；任一钩子失败记入 [`HookFailure`]，不中断其余条目。
     ///
     /// 尚未挂载适配器的条目跳过。上下文装配（权限 / UI 委托）由上层提供。
-    #[allow(dead_code)] // 资产加载与上下文接线后启用
     pub fn activate(&mut self, ctx: &mut dyn PluginContext) -> Vec<HookFailure> {
         let mut failures = Vec::new();
         for entry in &mut self.entries {
@@ -231,6 +230,26 @@ impl PluginRegistry {
                 err.to_string(),
             )),
         }
+    }
+
+    /// 逐个停用已挂载适配器；任一钩子失败记入 [`HookFailure`]，不中断其余条目。
+    ///
+    /// 尚未挂载适配器的条目跳过。停用顺序与激活顺序相反（后进先出），贴近生命周期编排。
+    pub fn deactivate(&mut self) -> Vec<HookFailure> {
+        let mut failures = Vec::new();
+        for entry in self.entries.iter_mut().rev() {
+            let Some(adapter) = entry.adapter.as_mut() else {
+                continue;
+            };
+            if let Err(err) = adapter.deactivate() {
+                failures.push(HookFailure::new(
+                    entry.id().to_string(),
+                    PluginHook::Deactivate,
+                    err.to_string(),
+                ));
+            }
+        }
+        failures
     }
 
     /// 把类型化事件派发给已挂载适配器（A3.1 事件目录）。
@@ -290,7 +309,7 @@ mod tests {
     use deskmat_core::bus::{AppEvent, CustomEvent, PluginActivated, PluginPreviewRequested};
     use deskmat_core::error::Error;
     use deskmat_core::plugin::{
-        LoadFailure, LoadOutcome, Manifest, Plugin, PluginContext, PluginStorage,
+        LoadFailure, LoadOutcome, Manifest, Plugin, PluginContext, PluginHook, PluginStorage,
     };
     use deskmat_core::testing::{FakePlugin, FakePluginContext};
     use std::any::Any;
@@ -314,6 +333,29 @@ mod tests {
 
         fn deactivate(&mut self) -> deskmat_core::Result<()> {
             Ok(())
+        }
+
+        fn as_any(&mut self) -> &mut dyn Any {
+            self
+        }
+    }
+
+    /// 固定停用即报错的测试适配器，用于覆盖批量停用的失败归集路径。
+    struct DeactivateFailingPlugin {
+        manifest: Manifest,
+    }
+
+    impl Plugin for DeactivateFailingPlugin {
+        fn manifest(&self) -> &Manifest {
+            &self.manifest
+        }
+
+        fn activate(&mut self, _ctx: &mut dyn PluginContext) -> deskmat_core::Result<()> {
+            Ok(())
+        }
+
+        fn deactivate(&mut self) -> deskmat_core::Result<()> {
+            Err(Error::InvalidArgument("模拟停用失败".into()))
         }
 
         fn as_any(&mut self) -> &mut dyn Any {
@@ -789,6 +831,48 @@ mod tests {
         // 手动追加一条失败记录（资产读取失败归集路径）。
         registry.record_failure(LoadFailure::new("notes", None, vec!["缺失模块".into()]));
         assert_eq!(registry.failures().len(), 2);
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn deactivate_batch_collects_failure_without_aborting_others() {
+        let root = test_dir("deactivate");
+        let mut report = LoadReport::new();
+        report.push(LoadOutcome::Loaded(manifest("clock")));
+        report.push(LoadOutcome::Loaded(manifest("weather")));
+        let mut registry = PluginRegistry::from_report(report, &root);
+
+        assert!(registry
+            .attach_adapter("clock", Box::new(FakePlugin::new(manifest("clock"))))
+            .is_ok());
+        assert!(registry
+            .attach_adapter(
+                "weather",
+                Box::new(DeactivateFailingPlugin {
+                    manifest: manifest("weather")
+                })
+            )
+            .is_ok());
+
+        let failures = registry.deactivate();
+        assert_eq!(failures.len(), 1);
+        assert_eq!(failures[0].plugin_id, "weather");
+        assert_eq!(failures[0].hook, PluginHook::Deactivate);
+        assert!(failures[0].error.contains("模拟停用失败"));
+
+        // 停用失败不中断其余条目：clock 仍被停用一次。
+        let clock = registry
+            .entries
+            .iter_mut()
+            .find(|e| e.id() == "clock")
+            .and_then(|e| e.adapter.as_mut())
+            .and_then(|a| a.as_any().downcast_mut::<FakePlugin>());
+        let Some(clock) = clock else {
+            let _ = fs::remove_dir_all(&root);
+            return;
+        };
+        assert_eq!(clock.deactivations(), 1);
 
         let _ = fs::remove_dir_all(&root);
     }

@@ -59,3 +59,51 @@ impl PluginContext for HostPluginContext {
         &mut *self.storage
     }
 }
+
+/// 空操作私有存储：仅用于激活批次借用上下文占位，不落地任何键值。
+struct NullPluginStorage;
+
+impl PluginStorage for NullPluginStorage {
+    fn get(&self, _key: &str) -> Option<String> {
+        None
+    }
+
+    fn set(&mut self, _key: &str, _value: &str) {}
+
+    fn remove(&mut self, _key: &str) {}
+}
+
+/// 空操作激活上下文：承接 `Plugin::activate` 的借用参数接缝。
+///
+/// 各插件的 owned 上下文已经 `attach_context` 装入适配器；本占位不持有存储 / 权限，
+/// 待 ADR-0006 §5 收敛 `activate` 签名后移除。能力查询按拒绝兜底。
+pub(crate) struct NullPluginContext {
+    storage: NullPluginStorage,
+}
+
+impl NullPluginContext {
+    /// 构造空操作激活上下文。
+    pub(crate) fn new() -> Self {
+        Self {
+            storage: NullPluginStorage,
+        }
+    }
+}
+
+impl PluginContext for NullPluginContext {
+    fn set_badge(&mut self, _count: Option<u32>) {}
+
+    fn set_progress(&mut self, _progress: Option<f32>) {}
+
+    fn set_preview_actions(&mut self, _actions: Vec<String>) {}
+
+    fn notify(&mut self, _title: &str, _body: &str) {}
+
+    fn request_capability(&mut self, _name: &str) -> bool {
+        false
+    }
+
+    fn storage(&mut self) -> &mut dyn PluginStorage {
+        &mut self.storage
+    }
+}

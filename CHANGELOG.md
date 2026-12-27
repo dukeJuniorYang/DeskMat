@@ -10,7 +10,7 @@
 - **core（领域层）**：`Plugin::attach_context(Box<dyn PluginContext>)` 附加式默认接缝，供装配层把按插件持有的 owned 上下文转发器装入适配器；`Plugin::on_app_event(&AppEvent)` 类型化事件入口，对齐 A3.1 事件目录。
 - **shell（组装层）**：注册表条目按插件装配 `HostPluginContext`（命名空间私有存储 + 权限检查点），挂载适配器时经 `attach_context` 接缝交付；`PluginRegistry::dispatch_event` 按广播 / 定向单目标派发事件，单条失败归集为 `OnEvent` 钩子记录且不中断其余条目；App 持有总线订阅队列，在 UI 线程消息循环内设事件泵调用点排空到注册表（后台泵线程与跨线程投递随 F3 调度模型接线）。
 - **plugin-wasm（插件引擎）**：事件跨边界骨架转发——`AppEvent` 映射为事件名 / 负载字符串，写入 guest 线性内存固定槽位后调用 guest 可选导出 `on_event(name_ptr, name_len, payload_ptr, payload_len)`；模块未提供处理函数时按空操作处理，无负载 / 定向 / 自定义事件均有 WAT 单测覆盖。
-- **shell（组装层）**：补 L1 插件资产字节读取（`plugin.wasm` 定位与读取、缺失/不可读归集为问题明细）；新增字节→适配器工厂端口 `PluginAdapterFactory` 与注册表 `attach_adapter_from_bytes` 挂载接缝，配套生产 WASM 适配器工厂（壳层持有复用 `WasmRuntime`）。启动期 `run()` 已接通 L1 装配管线：逐条目读字节 → 工厂实例化 → 挂载，读取 / 实例化失败归集 `LoadFailure` 且不中断批次；工厂替身、未知 id、重复挂载与构造失败路径均有组装单测。L0/L2/L3 分层适配器挂载待各自 ABI 接线。
+- **shell（组装层）**：补 L1 插件资产字节读取（`plugin.wasm` 定位与读取、缺失/不可读归集为问题明细）；新增字节→适配器工厂端口 `PluginAdapterFactory` 与注册表 `attach_adapter_from_bytes` 挂载接缝，配套生产 WASM 适配器工厂（壳层持有复用 `WasmRuntime`）。启动期 `run()` 已接通 L1 装配管线：逐条目读字节 → 工厂实例化 → 挂载，读取 / 实例化失败归集 `LoadFailure` 且不中断批次。生命周期编排接线：启动时批量激活已挂载适配器，退出（`App` Drop）时反向批量停用，激活 / 停用失败归集 `HookFailure` 并落告警，不中断其余条目。L0/L2/L3 分层适配器挂载待各自 ABI 接线。
 
 ### 变更
 

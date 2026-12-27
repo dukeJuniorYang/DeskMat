@@ -21,6 +21,7 @@
 //! 本 crate 不开 crate 级豁免；需要调 Win32 的地方各自标注 `#[allow(unsafe_code)]`，
 //! 且必须写明安全前提。
 
+use crate::plugin_context::NullPluginContext;
 use crate::plugin_registry::PluginRegistry;
 use deskmat_core::appbar::AppBarHost;
 use deskmat_core::bus::{AppEvent, EventBus, EventPublisher, EventSubscriber, PluginActivated};
@@ -199,6 +200,8 @@ impl App {
 
     /// 运行消息循环，直到收到退出消息。
     pub fn run(&mut self) -> Result<()> {
+        self.activate_plugins();
+
         self.host
             .surface_mut(self.surface_id)
             .ok_or_else(|| Error::InvalidState("surface 不存在".into()))?
@@ -279,6 +282,22 @@ impl App {
         }
     }
 
+    /// 启动编排：批量激活已挂载适配器，失败逐条落告警，不中断其余条目。
+    ///
+    /// 激活借用上下文为占位空操作（ADR-0006 §5 签名收敛前）；各插件 owned 上下文已在装配时装入。
+    fn activate_plugins(&mut self) {
+        let mut ctx = NullPluginContext::new();
+        let failures = self.registry.activate(&mut ctx);
+        for failure in failures {
+            tracing::warn!(
+                plugin = %failure.plugin_id,
+                hook = failure.hook.as_str(),
+                error = %failure.error,
+                "插件激活钩子失败"
+            );
+        }
+    }
+
     /// 当前主题快照，供 UI 层使用。
     #[allow(dead_code)] // UI 层接入后启用
     pub fn theme(&self) -> deskmat_core::theme::Theme {
@@ -325,6 +344,16 @@ impl App {
 
 impl Drop for App {
     fn drop(&mut self) {
+        // 退出编排：先反向停用已挂载适配器，失败落告警，不阻断后续界面清理。
+        let failures = self.registry.deactivate();
+        for failure in failures {
+            tracing::warn!(
+                plugin = %failure.plugin_id,
+                hook = failure.hook.as_str(),
+                error = %failure.error,
+                "插件停用钩子失败"
+            );
+        }
         // 保证退出时释放屏幕边缘，避免残留占位。
         if let Some(appbar) = self.host.appbar_mut(self.appbar_id) {
             let _ = appbar.unregister();
