@@ -10,7 +10,7 @@
 //! - 插件只通过 [`PluginContext`] 与宿主交互，不直接持有任何平台句柄。
 //! - 宿主通过 [`Plugin`] 适配器按层分发生命周期。
 
-use crate::error::Result;
+use crate::error::{Error, Result};
 use std::any::Any;
 
 /// 插件独立 API 版本（语义化 `MAJOR.MINOR.PATCH`），与宿主版本解耦。
@@ -18,6 +18,86 @@ use std::any::Any;
 /// 插件清单声明其所需 API 版本；宿主在不兼容时拒绝加载并给出可读提示（A1.4）。
 /// 未来抽出独立 `deskmat-plugin-api` crate 时，本常量迁移到该 crate 并由其版本号承载。
 pub const PLUGIN_API_VERSION: &str = "0.1.0";
+
+/// 清单 JSON schema 的当前版本（C1.1）。
+///
+/// 未知 schema 版本的清单在加载时被拒绝；字段演进时递增本常量。
+pub const MANIFEST_SCHEMA_VERSION: &str = "1";
+
+/// 语义化版本（`MAJOR.MINOR.PATCH`，纯数值，不支持范围区间语法）。
+///
+/// core 只做最小版本解析与兼容性判断；真实插件清单里的区间串（如 `>=0.1.0`）
+/// 由 shell DTO 层解析后落到 [`SemVer`]。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct SemVer {
+    /// 主版本号。
+    pub major: u64,
+    /// 次版本号。
+    pub minor: u64,
+    /// 补丁号。
+    pub patch: u64,
+}
+
+impl SemVer {
+    /// 解析 `MAJOR.MINOR.PATCH` 形式的版本串；含非数值或多余段时返回错误。
+    pub fn parse(raw: &str) -> Result<Self> {
+        let mut parts = raw.trim().split('.');
+        let major = parts
+            .next()
+            .and_then(|p| p.parse::<u64>().ok())
+            .ok_or_else(|| Error::InvalidArgument(format!("非法语义化版本: {raw}")))?;
+        let minor = parts
+            .next()
+            .and_then(|p| p.parse::<u64>().ok())
+            .ok_or_else(|| Error::InvalidArgument(format!("非法语义化版本: {raw}")))?;
+        let patch = parts
+            .next()
+            .and_then(|p| p.parse::<u64>().ok())
+            .ok_or_else(|| Error::InvalidArgument(format!("非法语义化版本: {raw}")))?;
+        if parts.next().is_some() {
+            return Err(Error::InvalidArgument(format!("非法语义化版本: {raw}")));
+        }
+        Ok(Self {
+            major,
+            minor,
+            patch,
+        })
+    }
+
+    /// `self` 是要求的最低版本，判断 `host` 是否满足该要求。
+    ///
+    /// - `major >= 1`：主版本必须相等，且宿主版本不低于要求版本。
+    /// - `major = 0`：视为 0.x 阶段，主版本均为 0，次版本不低于要求次版本。
+    pub fn satisfied_by(&self, host: &SemVer) -> bool {
+        if self.major == 0 {
+            host.major == 0 && (host.minor, host.patch) >= (self.minor, self.patch)
+        } else {
+            host.major == self.major && host >= self
+        }
+    }
+}
+
+impl std::fmt::Display for SemVer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}.{}.{}", self.major, self.minor, self.patch)
+    }
+}
+
+/// 插件清单声明的宿主引擎要求（C1.3）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EngineRequirement {
+    /// 所需宿主（deskmat）版本，语义化版本下界。
+    pub deskmat: String,
+}
+
+impl EngineRequirement {
+    /// 用所需宿主版本串构造要求。
+    pub fn new(deskmat: impl Into<String>) -> Self {
+        Self {
+            deskmat: deskmat.into(),
+        }
+    }
+}
 
 /// 插件分层形态（对应 ADR-0001 方案 D：L0~L3 混合分层）。
 ///
@@ -51,7 +131,7 @@ pub enum PreviewKind {
 
 /// 插件清单。**图标存在与否完全由清单决定，插件代码未激活时图标也应可见。**
 ///
-/// 标记 `#[non_exhaustive]`：后续会补 `manifestVersion`、`engines` 等字段。
+/// 标记 `#[non_exhaustive]`：后续字段还会随 schema 演进补充。
 /// 插件作者用 [`Manifest::new`] 加链式方法构造，不要写字面量。
 #[derive(Debug, Clone)]
 #[non_exhaustive]
@@ -70,6 +150,10 @@ pub struct Manifest {
     pub capabilities: Vec<String>,
     /// 插件分层形态（L0~L3），决定其 ABI 与隔离策略。
     pub kind: PluginLayer,
+    /// 清单 schema 版本（C1.1），未知版本被拒绝。
+    pub manifest_version: String,
+    /// 宿主引擎版本要求（C1.3）。
+    pub engines: EngineRequirement,
 }
 
 impl Manifest {
@@ -89,7 +173,21 @@ impl Manifest {
             preview: PreviewKind::None,
             capabilities: Vec::new(),
             kind: PluginLayer::Wasm,
+            manifest_version: MANIFEST_SCHEMA_VERSION.to_string(),
+            engines: EngineRequirement::new(PLUGIN_API_VERSION),
         }
+    }
+
+    /// 设置清单 schema 版本（C1.1）。
+    pub fn with_manifest_version(mut self, version: impl Into<String>) -> Self {
+        self.manifest_version = version.into();
+        self
+    }
+
+    /// 设置宿主引擎版本要求（C1.3）。
+    pub fn with_engines(mut self, engines: EngineRequirement) -> Self {
+        self.engines = engines;
+        self
     }
 
     /// 设置悬停预览方式。
@@ -109,6 +207,56 @@ impl Manifest {
         self.kind = kind;
         self
     }
+
+    /// 按当前宿主版本校验清单（C1.1 / C1.2 / C1.3）。
+    ///
+    /// 纯决策：不接触 IO 与序列化。`host` 为当前宿主版本；返回的 [`ManifestCheck`]
+    /// 汇总全部问题，调用方据此决定是否拒绝加载，并把 `issues` 透出给安装方。
+    pub fn validate(&self, host: &SemVer) -> ManifestCheck {
+        let mut issues = Vec::new();
+
+        if self.id.trim().is_empty() {
+            issues.push("缺少必填字段: id".to_string());
+        }
+        if self.display_name.trim().is_empty() {
+            issues.push("缺少必填字段: display_name".to_string());
+        }
+        if SemVer::parse(&self.version).is_err() {
+            issues.push(format!("字段 version 非法语义化版本: {}", self.version));
+        }
+        if self.manifest_version != MANIFEST_SCHEMA_VERSION {
+            issues.push(format!(
+                "未知清单 schema 版本: {}（当前支持 {MANIFEST_SCHEMA_VERSION}）",
+                self.manifest_version
+            ));
+        }
+
+        match SemVer::parse(&self.engines.deskmat) {
+            Ok(requirement) => {
+                if !requirement.satisfied_by(host) {
+                    issues.push(format!(
+                        "宿主版本 {host} 不满足 engines.deskmat 要求 {}",
+                        self.engines.deskmat
+                    ));
+                }
+            }
+            Err(e) => issues.push(format!("engines.deskmat 非法: {e}")),
+        }
+
+        ManifestCheck {
+            accepted: issues.is_empty(),
+            issues,
+        }
+    }
+}
+
+/// 清单校验结果（纯决策，不接触 IO / 序列化）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ManifestCheck {
+    /// 是否可被接受加载。
+    pub accepted: bool,
+    /// 全部问题（缺失字段 / 非法版本 / 未知 schema / 版本不兼容），按检查顺序。
+    pub issues: Vec<String>,
 }
 
 /// 宿主提供给插件的上下文。
@@ -192,5 +340,76 @@ mod tests {
         let parts: Vec<&str> = PLUGIN_API_VERSION.split('.').collect();
         assert_eq!(parts.len(), 3, "API 版本应为 MAJOR.MINOR.PATCH");
         assert!(parts.iter().all(|p| p.chars().all(|c| c.is_ascii_digit())));
+    }
+
+    fn host_0_1_0() -> SemVer {
+        match SemVer::parse("0.1.0") {
+            Ok(v) => v,
+            Err(_) => SemVer {
+                major: 0,
+                minor: 1,
+                patch: 0,
+            },
+        }
+    }
+
+    #[test]
+    fn valid_manifest_is_accepted() {
+        let manifest = Manifest::new("clock", "时钟", "1.0.0", "icon.png");
+        let check = manifest.validate(&host_0_1_0());
+        assert!(check.accepted, "清单应被接受: {:?}", check.issues);
+        assert!(check.issues.is_empty());
+    }
+
+    #[test]
+    fn missing_required_fields_are_reported() {
+        let manifest = Manifest::new("   ", "  ", "1.0.0", "icon.png");
+        let check = manifest.validate(&host_0_1_0());
+        assert!(!check.accepted);
+        assert!(check.issues.iter().any(|i| i.contains("id")));
+        assert!(check.issues.iter().any(|i| i.contains("display_name")));
+    }
+
+    #[test]
+    fn unknown_schema_version_is_rejected() {
+        let manifest = Manifest::new("c", "C", "1.0.0", "icon.png").with_manifest_version("99");
+        let check = manifest.validate(&host_0_1_0());
+        assert!(!check.accepted);
+        assert!(
+            check.issues.iter().any(|i| i.contains("schema 版本")),
+            "问题应指明未知 schema 版本: {:?}",
+            check.issues
+        );
+    }
+
+    #[test]
+    fn incompatible_engine_is_rejected_with_both_versions() {
+        let manifest = Manifest::new("c", "C", "1.0.0", "icon.png")
+            .with_engines(EngineRequirement::new("0.2.0"));
+        let check = manifest.validate(&host_0_1_0());
+        assert!(!check.accepted);
+        let message = check.issues.join("; ");
+        assert!(message.contains("0.1.0"), "错误应包含宿主版本: {message}");
+        assert!(message.contains("0.2.0"), "错误应包含要求版本: {message}");
+    }
+
+    #[test]
+    fn semver_order_and_compatibility() {
+        let required = SemVer {
+            major: 1,
+            minor: 2,
+            patch: 0,
+        };
+        let newer = match SemVer::parse("1.3.0") {
+            Ok(v) => v,
+            Err(_) => return,
+        };
+        let older = match SemVer::parse("1.1.9") {
+            Ok(v) => v,
+            Err(_) => return,
+        };
+        assert!(required.satisfied_by(&newer));
+        assert!(!required.satisfied_by(&older));
+        assert!(SemVer::parse("1.2").is_err(), "缺少补丁号应为非法");
     }
 }

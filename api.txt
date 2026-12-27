@@ -43,6 +43,7 @@ impl core::fmt::Debug for deskmat_core::dispatch::SurfaceHandle
 impl core::fmt::Debug for deskmat_core::dispatch::SurfaceHandle
 impl core::fmt::Debug for deskmat_core::startup::StartupOutcome
 impl core::fmt::Debug for deskmat_core::startup::StartupOutcome
+impl core::fmt::Display for deskmat_core::plugin::SemVer
 impl core::str::traits::FromStr for deskmat_core::log::Level
 impl core::str::traits::FromStr for deskmat_core::log::Level
 impl deskmat_core::background::BackgroundId
@@ -93,7 +94,9 @@ impl deskmat_core::log::LogField
 impl deskmat_core::log::LogField
 impl deskmat_core::log::RetentionPolicy
 impl deskmat_core::log::RetentionPolicy
+impl deskmat_core::plugin::EngineRequirement
 impl deskmat_core::plugin::Manifest
+impl deskmat_core::plugin::SemVer
 impl deskmat_core::request::RequestCode
 impl deskmat_core::request::RequestCode
 impl deskmat_core::request::RequestId
@@ -133,6 +136,7 @@ pub const deskmat_core::bus::EVENT_QUEUE_CAPACITY: usize
 pub const deskmat_core::crash::SAFE_MODE_THRESHOLD: u32
 pub const deskmat_core::diagnostic::REDACTED: &str
 pub const deskmat_core::dispatch::UI_CALL_TIMEOUT: core::time::Duration
+pub const deskmat_core::plugin::MANIFEST_SCHEMA_VERSION: &str
 pub const deskmat_core::plugin::PLUGIN_API_VERSION: &str
 pub const deskmat_core::shutdown::SHUTDOWN_ACTION_TIMEOUT: core::time::Duration
 pub const deskmat_core::single_instance::FORWARD_TIMEOUT: core::time::Duration
@@ -373,13 +377,18 @@ pub deskmat_core::log::LogFileStat::name: alloc::string::String
 pub deskmat_core::log::LogFileStat::size: u64
 pub deskmat_core::log::RetentionPolicy::max_total_bytes: u64
 pub deskmat_core::log::RetentionPolicy::retain_days: u64
+pub deskmat_core::plugin::EngineRequirement::deskmat: alloc::string::String
 pub deskmat_core::plugin::Manifest::capabilities: alloc::vec::Vec<alloc::string::String>
 pub deskmat_core::plugin::Manifest::display_name: alloc::string::String
+pub deskmat_core::plugin::Manifest::engines: deskmat_core::plugin::EngineRequirement
 pub deskmat_core::plugin::Manifest::icon: alloc::string::String
 pub deskmat_core::plugin::Manifest::id: alloc::string::String
 pub deskmat_core::plugin::Manifest::kind: deskmat_core::plugin::PluginLayer
+pub deskmat_core::plugin::Manifest::manifest_version: alloc::string::String
 pub deskmat_core::plugin::Manifest::preview: deskmat_core::plugin::PreviewKind
 pub deskmat_core::plugin::Manifest::version: alloc::string::String
+pub deskmat_core::plugin::ManifestCheck::accepted: bool
+pub deskmat_core::plugin::ManifestCheck::issues: alloc::vec::Vec<alloc::string::String>
 pub deskmat_core::plugin::PluginLayer::Declarative
 pub deskmat_core::plugin::PluginLayer::NativeProcess
 pub deskmat_core::plugin::PluginLayer::Panel
@@ -387,6 +396,9 @@ pub deskmat_core::plugin::PluginLayer::Wasm
 pub deskmat_core::plugin::PreviewKind::Buttons
 pub deskmat_core::plugin::PreviewKind::Live
 pub deskmat_core::plugin::PreviewKind::None
+pub deskmat_core::plugin::SemVer::major: u64
+pub deskmat_core::plugin::SemVer::minor: u64
+pub deskmat_core::plugin::SemVer::patch: u64
 pub deskmat_core::request::Request::id: deskmat_core::request::RequestId
 pub deskmat_core::request::Request::payload: Req
 pub deskmat_core::request::Request::timeout: core::time::Duration
@@ -676,9 +688,13 @@ pub fn deskmat_core::log::RetentionPolicy::evict_list(&self, &[deskmat_core::log
 pub fn deskmat_core::log::RetentionPolicy::evict_list(&self, &[deskmat_core::log::LogFileStat], std::time::SystemTime) -> alloc::vec::Vec<alloc::string::String>
 pub fn deskmat_core::log::RetentionPolicy::new(u64, u64) -> Self
 pub fn deskmat_core::log::RetentionPolicy::new(u64, u64) -> Self
+pub fn deskmat_core::plugin::EngineRequirement::new(impl core::convert::Into<alloc::string::String>) -> Self
 pub fn deskmat_core::plugin::Manifest::new(impl core::convert::Into<alloc::string::String>, impl core::convert::Into<alloc::string::String>, impl core::convert::Into<alloc::string::String>, impl core::convert::Into<alloc::string::String>) -> Self
+pub fn deskmat_core::plugin::Manifest::validate(&self, &deskmat_core::plugin::SemVer) -> deskmat_core::plugin::ManifestCheck
 pub fn deskmat_core::plugin::Manifest::with_capabilities(self, alloc::vec::Vec<alloc::string::String>) -> Self
+pub fn deskmat_core::plugin::Manifest::with_engines(self, deskmat_core::plugin::EngineRequirement) -> Self
 pub fn deskmat_core::plugin::Manifest::with_kind(self, deskmat_core::plugin::PluginLayer) -> Self
+pub fn deskmat_core::plugin::Manifest::with_manifest_version(self, impl core::convert::Into<alloc::string::String>) -> Self
 pub fn deskmat_core::plugin::Manifest::with_preview(self, deskmat_core::plugin::PreviewKind) -> Self
 pub fn deskmat_core::plugin::Plugin::activate(&mut self, &mut dyn deskmat_core::plugin::PluginContext) -> deskmat_core::error::Result<()>
 pub fn deskmat_core::plugin::Plugin::as_any(&mut self) -> &mut dyn core::any::Any
@@ -694,6 +710,9 @@ pub fn deskmat_core::plugin::PluginContext::storage(&mut self) -> &mut dyn deskm
 pub fn deskmat_core::plugin::PluginStorage::get(&self, &str) -> core::option::Option<alloc::string::String>
 pub fn deskmat_core::plugin::PluginStorage::remove(&mut self, &str)
 pub fn deskmat_core::plugin::PluginStorage::set(&mut self, &str, &str)
+pub fn deskmat_core::plugin::SemVer::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+pub fn deskmat_core::plugin::SemVer::parse(&str) -> deskmat_core::error::Result<Self>
+pub fn deskmat_core::plugin::SemVer::satisfied_by(&self, &deskmat_core::plugin::SemVer) -> bool
 pub fn deskmat_core::request::Request<Req, Resp>::new(deskmat_core::request::RequestId, core::time::Duration, Req) -> Self
 pub fn deskmat_core::request::Request<Req, Resp>::new(deskmat_core::request::RequestId, core::time::Duration, Req) -> Self
 pub fn deskmat_core::request::Request<Req, Resp>::respond(self, deskmat_core::request::RequestCode, core::option::Option<Resp>) -> deskmat_core::request::Response<Resp>
@@ -837,6 +856,9 @@ pub struct deskmat_core::log::LevelFilter
 pub struct deskmat_core::log::LogField
 pub struct deskmat_core::log::LogFileStat
 pub struct deskmat_core::log::RetentionPolicy
+pub struct deskmat_core::plugin::EngineRequirement
+pub struct deskmat_core::plugin::ManifestCheck
+pub struct deskmat_core::plugin::SemVer
 pub struct deskmat_core::request::Request<Req, Resp>
 pub struct deskmat_core::request::RequestId(_)
 pub struct deskmat_core::request::Response<Resp>
