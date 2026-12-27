@@ -382,6 +382,13 @@ impl ConfigStore for FakeConfigStore {
         self.entries.get(key).cloned()
     }
 
+    fn entries(&self) -> Vec<(String, String)> {
+        self.entries
+            .iter()
+            .map(|(key, value)| (key.clone(), value.clone()))
+            .collect()
+    }
+
     fn set(&mut self, key: &str, value: String) -> Result<()> {
         let old_value = self.entries.get(key).cloned();
         self.entries.insert(key.to_owned(), value.clone());

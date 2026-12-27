@@ -219,6 +219,21 @@ pub fn config_store_contract(store: &mut dyn ConfigStore) {
         matches!(&update, Some(c) if c.old_value.as_deref() == Some("0078D4") && c.new_value.as_deref() == Some("FFFFFF")),
         "变更记录必须携带旧值与新值"
     );
+
+    let entries = store.entries();
+    assert_eq!(entries.len(), 2, "枚举必须覆盖全部写入键");
+    assert!(
+        entries
+            .iter()
+            .any(|(key, value)| key == "theme" && value == "light"),
+        "枚举必须包含 theme 的当前值"
+    );
+    assert!(
+        entries
+            .iter()
+            .any(|(key, value)| key == "accent" && value == "FFFFFF"),
+        "枚举必须包含 accent 的当前值"
+    );
 }
 
 /// [`Scheduler`] 契约。

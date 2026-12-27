@@ -555,6 +555,7 @@ pub fn deskmat_core::ConfigChangeSubscriber::try_recv(&mut self) -> core::option
 pub fn deskmat_core::ConfigMigration::apply(&self, &mut alloc::collections::btree::map::BTreeMap<alloc::string::String, alloc::string::String>) -> deskmat_core::error::Result<()>
 pub fn deskmat_core::ConfigMigration::source_version(&self) -> u32
 pub fn deskmat_core::ConfigMigration::target_version(&self) -> u32
+pub fn deskmat_core::ConfigStore::entries(&self) -> alloc::vec::Vec<(alloc::string::String, alloc::string::String)>
 pub fn deskmat_core::ConfigStore::get(&self, &str) -> core::option::Option<alloc::string::String>
 pub fn deskmat_core::ConfigStore::set(&mut self, &str, alloc::string::String) -> deskmat_core::error::Result<()>
 pub fn deskmat_core::ConfigStore::subscribe(&self) -> alloc::boxed::Box<dyn deskmat_core::config::ConfigChangeSubscriber>
@@ -623,6 +624,7 @@ pub fn deskmat_core::config::ConfigSchemaEntry::new(impl core::convert::Into<all
 pub fn deskmat_core::config::ConfigSchemaEntry::new(impl core::convert::Into<alloc::string::String>, deskmat_core::config::ConfigType, core::option::Option<alloc::string::String>, deskmat_core::config::ValueRange, impl core::convert::Into<alloc::string::String>) -> Self
 pub fn deskmat_core::config::ConfigSchemaEntry::validate(&self, &str) -> deskmat_core::error::Result<()>
 pub fn deskmat_core::config::ConfigSchemaEntry::validate(&self, &str) -> deskmat_core::error::Result<()>
+pub fn deskmat_core::config::ConfigStore::entries(&self) -> alloc::vec::Vec<(alloc::string::String, alloc::string::String)>
 pub fn deskmat_core::config::ConfigStore::get(&self, &str) -> core::option::Option<alloc::string::String>
 pub fn deskmat_core::config::ConfigStore::set(&mut self, &str, alloc::string::String) -> deskmat_core::error::Result<()>
 pub fn deskmat_core::config::ConfigStore::subscribe(&self) -> alloc::boxed::Box<dyn deskmat_core::config::ConfigChangeSubscriber>
@@ -636,6 +638,10 @@ pub fn deskmat_core::config::MigrationChain::new(u32) -> Self
 pub fn deskmat_core::config::MigrationChain::new(u32) -> Self
 pub fn deskmat_core::config::MigrationChain::register(&mut self, alloc::boxed::Box<dyn deskmat_core::config::ConfigMigration>) -> deskmat_core::error::Result<()>
 pub fn deskmat_core::config::MigrationChain::register(&mut self, alloc::boxed::Box<dyn deskmat_core::config::ConfigMigration>) -> deskmat_core::error::Result<()>
+pub fn deskmat_core::config::ValidatingConfigStore<S>::entries(&self) -> alloc::vec::Vec<(alloc::string::String, alloc::string::String)>
+pub fn deskmat_core::config::ValidatingConfigStore<S>::entries(&self) -> alloc::vec::Vec<(alloc::string::String, alloc::string::String)>
+pub fn deskmat_core::config::ValidatingConfigStore<S>::entries(&self) -> alloc::vec::Vec<(alloc::string::String, alloc::string::String)>
+pub fn deskmat_core::config::ValidatingConfigStore<S>::entries(&self) -> alloc::vec::Vec<(alloc::string::String, alloc::string::String)>
 pub fn deskmat_core::config::ValidatingConfigStore<S>::get(&self, &str) -> core::option::Option<alloc::string::String>
 pub fn deskmat_core::config::ValidatingConfigStore<S>::get(&self, &str) -> core::option::Option<alloc::string::String>
 pub fn deskmat_core::config::ValidatingConfigStore<S>::get(&self, &str) -> core::option::Option<alloc::string::String>

@@ -49,6 +49,9 @@ pub trait ConfigStore: Send {
     /// 读取配置值；不存在时返回 `None`。
     fn get(&self, key: &str) -> Option<String>;
 
+    /// 枚举当前全部键值，按键字典序返回（供诊断快照汇总等只读场景）。
+    fn entries(&self) -> Vec<(String, String)>;
+
     /// 写入配置值；成功后向各订阅者推送一条变更记录。
     ///
     /// 非法值的拒绝与原值保留由 [`ValidatingConfigStore`] 保证，本端口不拦截。
@@ -285,6 +288,10 @@ impl<S: ConfigStore> ValidatingConfigStore<S> {
 impl<S: ConfigStore> ConfigStore for ValidatingConfigStore<S> {
     fn get(&self, key: &str) -> Option<String> {
         self.inner.get(key)
+    }
+
+    fn entries(&self) -> Vec<(String, String)> {
+        self.inner.entries()
     }
 
     fn set(&mut self, key: &str, value: String) -> Result<()> {
