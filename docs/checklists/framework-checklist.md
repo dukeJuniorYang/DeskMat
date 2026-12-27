@@ -71,7 +71,7 @@ E1 日志 ──> E3 结构化字段 ──> E4 性能埋点
 - [x] **A6.1** 依赖白名单
   - 验收：`deskmat-core/Cargo.toml` 依赖只有 `thiserror`（或经 ADR 批准的等价物），无其他第三方依赖（当前仅 `thiserror`，`testing` 为内部 feature）
 - [x] **A6.2** CI 强制
-  - 验收：CI 中有脚本检查 `core` 的依赖列表，超出白名单即失败（`scripts/check-deps.ps1` / `.sh` 校验 core 直接依赖仅 `thiserror`，其余第三方依赖报错；已接入两条流水线）
+  - 验收：CI 中有门禁检查 `core` 的依赖列表，超出白名单即失败（`cargo xtask deps` 校验 core 直接依赖仅 `thiserror`，其余第三方依赖报错；已接入两条流水线）
 
 ### A3 模块通信规则（P6）
 
@@ -94,7 +94,7 @@ E1 日志 ──> E3 结构化字段 ──> E4 性能埋点
 - [x] **A5.1** 可选模块有 feature
   - 验收：托盘 / 自动更新 / 遥测各自有 cargo feature，`--no-default-features` 可编译通过（shell crate 定义 `tray`（默认开启）/ `auto-update` / `telemetry`；`src/optional/` 下对应 feature 门控模块，预留装配点；no-default、all-features、auto-update+telemetry 最小组合本地均编译通过）
 - [x] **A5.2** feature 组合有 CI 覆盖
-  - 验收：CI 中至少跑一遍最小 feature 组合（`scripts/check-features.ps1` 跑 no-default 与 all-features 构建；GitHub Windows 流水线已接入；Gitee 自托管 Windows 阶段启用后同脚本执行，见 #28）
+  - 验收：CI 中至少跑一遍最小 feature 组合（`cargo xtask features` 跑 no-default 与 all-features 构建；GitHub Windows 流水线已接入；Gitee 自托管 Windows 阶段启用后同一 xtask 子命令执行，见 #28）
 
 ---
 
@@ -399,16 +399,16 @@ E1 日志 ──> E3 结构化字段 ──> E4 性能埋点
 ### H2 公开 API 审核（P5）
 
 - [x] **H2.1** 有基线文件
-  - 验收：仓库中存在 `api.txt`（由 `scripts/check-api.ps1` 生成/比对）
+  - 验收：仓库中存在 `api.txt`（由 `cargo xtask api` 生成/比对）
 - [~] **H2.2** CI 比对
-  - 验收：公开符号意外变化时 CI 失败（`scripts/check-api.ps1` 已纳入 `ci.yml`，待流水线实跑确认）
+  - 验收：公开符号意外变化时 CI 失败（`cargo xtask api` 已纳入 `ci.yml`，待流水线实跑确认）
 
 ### H3 xtask（P5）
 
 - [~] **H3.1** 构建任务统一入口
-  - 验收：`cargo xtask` 入口就位（`xtask/` crate + `.cargo/config.toml` 别名）；`gate` 编排 fmt / clippy / test / doc / deny / API / 依赖 / 特性门禁，本地全量通过；`help` 分发正确，未知命令非零退出；子进程剥离 `cargo run` 注入的清单 / 包元数据与活动工具链 PATH；`dist` / `installer` / `sign` 子命令为预留占位，待打包阶段接入。
-- [ ] **H3.2** 无散落脚本
-  - 验收：仓库中无游离的 `.ps1` / `.sh` 构建脚本，全部走 xtask。当前门禁逻辑仍在 `scripts/` 脚本内，xtask 仅做编排，尚未把脚本内部逻辑迁入 Rust。
+  - 验收：`cargo xtask` 入口就位（`xtask/` crate + `.cargo/config.toml` 别名）；`gate` / `gate-core` 编排 fmt / clippy / test / doc / deny / API / 依赖 / 特性门禁，本地全量通过；`help` 分发正确，未知命令非零退出；子进程剥离 `cargo run` 注入的清单 / 包元数据与活动工具链 PATH；`dist` / `installer` / `sign` 子命令为预留占位，待打包阶段接入。
+- [x] **H3.2** 无散落脚本
+  - 验收：仓库中无游离的 `.ps1` / `.sh` 构建脚本，全部走 xtask。依赖白名单 / 数量门禁、API 基线比对、特性组合编译门禁的内部逻辑已迁入 `xtask/src/checks/`（Rust，std-only）；`scripts/` 目录已移除，两条流水线均改为调用 `cargo xtask` 子命令。
 
 ### H4 CI 门禁（P5）
 
@@ -421,7 +421,7 @@ E1 日志 ──> E3 结构化字段 ──> E4 性能埋点
 ### H5 依赖策略（P5）
 
 - [x] **H5.1** 依赖数量有上限
-  - 验收：`cargo tree` 的直接依赖数量在设定上限内，CI 检查（`scripts/check-deps.ps1` / `.sh` 统计每个 crate 第三方直接依赖，上限 6；工作区内部 path 依赖不计入；当前 core 1 / platform 2 / plugin-wasm 1 / shell 4）
+  - 验收：`cargo tree` 的直接依赖数量在设定上限内，CI 检查（`cargo xtask deps` 统计每个 crate 第三方直接依赖，上限 6；工作区内部 path 依赖不计入；当前 core 1 / platform 2 / plugin-wasm 1 / shell 4）
 - [x] **H5.2** 许可证白名单
   - 验收：`cargo deny check` 通过，新依赖超出白名单时失败（`deny.toml` allow 列表：MIT / Apache-2.0 / Apache-2.0 WITH LLVM-exception / Unicode-3.0 / Zlib；`cargo deny check bans licenses sources` 绿；新增超白名单许可证即失败）
 

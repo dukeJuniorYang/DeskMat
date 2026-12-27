@@ -101,7 +101,7 @@ ADR-0001 采纳混合分层：L1 插件跑在宿主进程内的 WASM 沙箱，�
 
 | 风险 | 缓解 |
 |---|---|
-| wasmtime 传递依赖随版本膨胀 | 保持最小特性面；依赖数量与许可证由 `check-deps.ps1` / `cargo deny` 门禁拦截 |
+| wasmtime 传递依赖随版本膨胀 | 保持最小特性面；依赖数量与许可证由 `cargo xtask deps` / `cargo deny` 门禁拦截 |
 | 后续需要 gc / threads /  profiling 等特性，重新拉入未白名单许可证 | 开特性前先过许可证门禁，按需把新许可证提交白名单评审 |
 | 引擎版本与 MSRV 继续耦合抬升 | 升级引擎前先核对其 Rust 下限，同步更新根 `rust-version` 与文档 |
 
