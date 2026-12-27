@@ -86,6 +86,11 @@ pub enum HandshakeOutcome {
 pub trait SingleInstanceGuard {
     /// 抢占单实例锁。
     fn acquire(&mut self) -> Result<InstanceLock>;
+
+    /// 非阻塞取出主实例收到的待处理启动意图；无待处理时返回 [`None`]（B4.2）。
+    ///
+    /// 具体阻塞 / 超时等待由平台层决定；本方法不等待，供运行时事件循环每轮轮询。
+    fn poll_intent(&self) -> Option<AppIntent>;
 }
 
 /// 意图转发端口。平台层实现到主实例的进程间信号通道。

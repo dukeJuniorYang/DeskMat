@@ -568,6 +568,7 @@ pub fn deskmat_core::PermissionAuthorizer::state(&self, &str) -> deskmat_core::p
 pub fn deskmat_core::Scheduler::cancel(&mut self, deskmat_core::scheduler::TaskId) -> deskmat_core::error::Result<()>
 pub fn deskmat_core::Scheduler::register(&mut self, core::time::Duration, deskmat_core::scheduler::ScheduledJob) -> deskmat_core::error::Result<deskmat_core::scheduler::TaskId>
 pub fn deskmat_core::SingleInstanceGuard::acquire(&mut self) -> deskmat_core::error::Result<deskmat_core::single_instance::InstanceLock>
+pub fn deskmat_core::SingleInstanceGuard::poll_intent(&self) -> core::option::Option<deskmat_core::single_instance::AppIntent>
 pub fn deskmat_core::UiDispatcher::detach(&self)
 pub fn deskmat_core::UiDispatcher::drain(&self, &mut dyn deskmat_core::dispatch::UiHost) -> deskmat_core::error::Result<usize>
 pub fn deskmat_core::UiDispatcher::is_ui_thread(&self) -> bool
@@ -886,6 +887,7 @@ pub fn deskmat_core::single_instance::AppIntent::new(core::option::Option<alloc:
 pub fn deskmat_core::single_instance::AppIntent::new(core::option::Option<alloc::string::String>) -> Self
 pub fn deskmat_core::single_instance::IntentForwarder::forward(&self, &deskmat_core::single_instance::AppIntent) -> deskmat_core::error::Result<deskmat_core::single_instance::ForwardResult>
 pub fn deskmat_core::single_instance::SingleInstanceGuard::acquire(&mut self) -> deskmat_core::error::Result<deskmat_core::single_instance::InstanceLock>
+pub fn deskmat_core::single_instance::SingleInstanceGuard::poll_intent(&self) -> core::option::Option<deskmat_core::single_instance::AppIntent>
 pub fn deskmat_core::single_instance::decide(deskmat_core::single_instance::InstanceLock, core::option::Option<deskmat_core::single_instance::ForwardResult>) -> deskmat_core::single_instance::HandshakeOutcome
 pub fn deskmat_core::startup::StartupOutcome::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 pub fn deskmat_core::startup::StartupOutcome::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result

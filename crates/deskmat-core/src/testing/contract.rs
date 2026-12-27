@@ -451,6 +451,10 @@ pub fn plugin_contract(plugin: &mut dyn Plugin, ctx: &mut dyn PluginContext) {
 ///
 /// 覆盖：抢占成功；同一守卫重复抢占返回一致的锁结果。
 pub fn single_instance_guard_contract(guard: &mut dyn SingleInstanceGuard) {
+    assert!(
+        guard.poll_intent().is_none(),
+        "无转发意图时轮询必须返回 None"
+    );
     let first = guard.acquire();
     assert!(first.is_ok(), "抢占必须成功");
     let second = guard.acquire();

@@ -715,6 +715,7 @@ impl UiDispatcher for FakeUiDispatcher {
 pub struct FakeSingleInstanceGuard {
     lock: InstanceLock,
     acquired: Mutex<usize>,
+    pending: Mutex<Vec<AppIntent>>,
 }
 
 impl FakeSingleInstanceGuard {
@@ -723,6 +724,7 @@ impl FakeSingleInstanceGuard {
         Self {
             lock,
             acquired: Mutex::new(0),
+            pending: Mutex::new(Vec::new()),
         }
     }
 
@@ -733,6 +735,14 @@ impl FakeSingleInstanceGuard {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
+
+    /// 塞入一条待处理意图，模拟第二实例转发到达。
+    pub fn push_intent(&self, intent: AppIntent) {
+        self.pending
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .push(intent);
+    }
 }
 
 impl SingleInstanceGuard for FakeSingleInstanceGuard {
@@ -742,6 +752,14 @@ impl SingleInstanceGuard for FakeSingleInstanceGuard {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner()) += 1;
         Ok(self.lock)
+    }
+
+    fn poll_intent(&self) -> Option<AppIntent> {
+        let mut pending = self
+            .pending
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        (!pending.is_empty()).then(|| pending.remove(0))
     }
 }
 
