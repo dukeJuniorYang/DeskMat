@@ -351,6 +351,39 @@ pub trait PluginStorage: Send {
     fn remove(&mut self, key: &str);
 }
 
+/// 单插件存储配额上限（D5.2）：50 MiB。
+///
+/// 物理目录隔离由 shell/IO 层保证；core 只固定配额数值与写入判定。
+pub const STORAGE_QUOTA_BYTES: u64 = 50 * 1024 * 1024;
+
+/// 存储写入决策（D5.2，纯决策）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum StorageWriteDecision {
+    /// 在配额内，允许写入。
+    Allowed,
+    /// 超出配额，写入应被拒绝并提示。
+    QuotaExceeded,
+}
+
+impl StorageWriteDecision {
+    /// 是否允许本次写入。
+    pub fn allowed(self) -> bool {
+        matches!(self, Self::Allowed)
+    }
+}
+
+/// 按当前已用字节与待写入字节判定是否在配额内（纯决策，不接触 IO）。
+///
+/// `current` 为当前已用字节，`incoming` 为本次新增字节，`quota` 为配额上限；
+/// 加法溢出或总量超过配额均判为 [`StorageWriteDecision::QuotaExceeded`]。
+pub fn check_storage_quota(current: u64, incoming: u64, quota: u64) -> StorageWriteDecision {
+    match current.checked_add(incoming) {
+        Some(total) if total <= quota => StorageWriteDecision::Allowed,
+        _ => StorageWriteDecision::QuotaExceeded,
+    }
+}
+
 /// 生命周期钩子名（C3.1）。
 ///
 /// 执行层用 [`PluginHook::as_str`] 在日志 / 失败记录中标注当前回调的是哪一个钩子；
@@ -608,5 +641,25 @@ mod tests {
         let status = compatibility(&host, &manifest);
         assert_eq!(status, CompatibilityStatus::ManifestInvalid);
         assert!(!status.usable());
+    }
+
+    #[test]
+    fn quota_allows_when_within_limit() {
+        let decision = check_storage_quota(40 * 1024 * 1024, 5 * 1024 * 1024, STORAGE_QUOTA_BYTES);
+        assert_eq!(decision, StorageWriteDecision::Allowed);
+        assert!(decision.allowed());
+    }
+
+    #[test]
+    fn quota_rejects_when_over_limit() {
+        let decision = check_storage_quota(49 * 1024 * 1024, 2 * 1024 * 1024, STORAGE_QUOTA_BYTES);
+        assert_eq!(decision, StorageWriteDecision::QuotaExceeded);
+        assert!(!decision.allowed());
+    }
+
+    #[test]
+    fn quota_rejects_on_overflow() {
+        let decision = check_storage_quota(u64::MAX, 1, STORAGE_QUOTA_BYTES);
+        assert_eq!(decision, StorageWriteDecision::QuotaExceeded);
     }
 }
