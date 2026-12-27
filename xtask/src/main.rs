@@ -23,6 +23,7 @@ fn main() -> ExitCode {
             to_exit(checks::api::check(&workspace_root(), update))
         }
         "deps" => to_exit(checks::deps::check(&workspace_root())),
+        "boundary" => to_exit(checks::boundary::check(&workspace_root())),
         "features" => to_exit(checks::features::check()),
         "dist" | "installer" | "sign" => reserved(&cmd),
         "help" | "--help" | "-h" => {
@@ -63,6 +64,9 @@ fn gate() -> ExitCode {
     if !checks::deps::check(&workspace_root()) {
         return ExitCode::FAILURE;
     }
+    if !checks::boundary::check(&workspace_root()) {
+        return ExitCode::FAILURE;
+    }
     if !checks::api::check(&workspace_root(), false) {
         return ExitCode::FAILURE;
     }
@@ -101,6 +105,9 @@ fn gate_core() -> ExitCode {
     if !checks::deps::check(&workspace_root()) {
         return ExitCode::FAILURE;
     }
+    if !checks::boundary::check(&workspace_root()) {
+        return ExitCode::FAILURE;
+    }
     if !checks::api::check(&workspace_root(), false) {
         return ExitCode::FAILURE;
     }
@@ -124,6 +131,7 @@ fn print_help() {
          cargo xtask gate-core   运行 core 范围门禁（Linux CI）\n\
          cargo xtask api         比对公开 API 基线；加 --update 刷新 api.txt\n\
          cargo xtask deps        依赖白名单与数量门禁\n\
+         cargo xtask boundary    分层内部依赖方向门禁\n\
          cargo xtask features    特性组合编译门禁\n\
          cargo xtask dist        （预留）发布构建产物\n\
          cargo xtask installer    （预留）生成安装包\n\
