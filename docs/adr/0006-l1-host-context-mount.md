@@ -60,16 +60,15 @@ Store；宿主函数只经该转发器调用上下文，不直接持有上层借
   重复装配覆盖上一个转发器。
 - **宿主转发**：宿主函数 `env.request_capability(ptr, len)` 经 `HostState.context` 转发到
   `PluginContext::request_capability`；转发器缺失、内存不可读、长度或编码非法时返回未授予。
-- **最小入参读取**：本轮只落地能力名的入参读取（guest 内存指针 + 字节长度，UTF-8 有损转码）；
-  出参字符串、所有权与编码校验随 WIT 协议统一落地（见 ADR-0004 §6）。
+- **最小入参读取**：本轮只落地能力名 / 通知标题 / 正文的入参读取（guest 内存指针 + 字节长度，UTF-8 有损转码）；出参字符串、所有权与编码校验随 WIT 协议统一落地（见 ADR-0004 §6）。
 
 ## 5. 待装配层对齐的遗留点
 
 - core `Plugin::activate` 当前仍接收 `&mut dyn PluginContext` 借用参数；骨架阶段宿主函数走
   `attach_context` 装入的转发器，该借用参数暂未使用。待注册表按插件持有 owned 上下文后，再
   决定是收敛 trait 签名还是让转发器与借用参数指向同一实例。
-- 通知、徽标 / 进度 / 预览按钮、私有存储等其余 `PluginContext` 方法的宿主转发，随 WIT 接口
-  与权限检查点接线逐片补齐。
+- 徽标 / 进度 / 预览按钮、私有存储等其余 `PluginContext` 方法的宿主转发，随 WIT 接口
+  与权限检查点接线逐片补齐（`request_capability`、`notify` 已转发）。
 
 ## 后果
 

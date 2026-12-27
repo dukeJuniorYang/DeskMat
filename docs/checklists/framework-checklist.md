@@ -53,7 +53,7 @@ E1 日志 ──> E3 结构化字段 ──> E4 性能埋点
 - [x] **A1.5** 决策已代码化
   - 验收：`core/src/plugin.rs` 中不再出现"直接动态加载 Rust trait"的写法；相关设计有注释指向 ADR（`Plugin` 重定义为宿主侧适配器，`PluginLayer` 枚举与 `Manifest.kind` 落地；无 dll 动态加载，注释指向 ADR-0001）
 
-> **L1 运行时骨架（2026-12-27）**：新增 `deskmat-plugin-wasm` crate，按 ADR-0004 采用 wasmtime 52（最小特性面 `runtime`+`cranelift`），完成引擎 / 模块 / 实例加载与 `activate`/`deactivate` 往返单测；core 不引入引擎依赖。已接入燃料计量（`Config::consume_fuel` + 单次调用 `set_fuel` 预算，实例化前先注入预算）并按陷阱归类错误（OutOfFuel/Interrupt→`Timeout`，其余 trap→`Plugin`）；已打通 Linker→Caller→Store 状态通路并注册计数宿主函数。上下文挂载模型见 ADR-0006：Store 持有 owned 转发器（`attach_context` 接缝），首个能力查询 `env.request_capability(ptr, len)` 已转发到当前上下文，未装配/读取失败按拒绝兜底。WIT 绑定、通知/存储等其余上下文方法转发、epoch 中断与配额计量、跨边界出参字符串编解码、`on_event` 桥接仍待后续，见 ADR-0004 §6、ADR-0006 §5。
+> **L1 运行时骨架（2026-12-27）**：新增 `deskmat-plugin-wasm` crate，按 ADR-0004 采用 wasmtime 52（最小特性面 `runtime`+`cranelift`），完成引擎 / 模块 / 实例加载与 `activate`/`deactivate` 往返单测；core 不引入引擎依赖。已接入燃料计量（`Config::consume_fuel` + 单次调用 `set_fuel` 预算，实例化前先注入预算）并按陷阱归类错误（OutOfFuel/Interrupt→`Timeout`，其余 trap→`Plugin`）；已打通 Linker→Caller→Store 状态通路并注册计数宿主函数。上下文挂载模型见 ADR-0006：Store 持有 owned 转发器（`attach_context` 接缝），`env.request_capability(ptr, len)` 与 `env.notify(ptr_title, len_title, ptr_body, len_body)` 已转发到当前上下文，未装配/读取失败按拒绝兜底。WIT 绑定、徽标/进度/预览按钮/私有存储等其余上下文方法转发、epoch 中断与配额计量、跨边界出参字符串编解码、`on_event` 桥接仍待后续，见 ADR-0004 §6、ADR-0006 §5。
 
 ### A2 公开 API 稳定性（P0）
 
@@ -520,7 +520,7 @@ E1 日志 ──> E3 结构化字段 ──> E4 性能埋点
 
 | 编号 | 现象 | 原因 | 处理 | 负责人 | 日期 |
 |---|---|---|---|---|---|
-| A1.2 / A1.3 | 双 rustc 版本互通、插件故障隔离尚未验证 | ADR-0001 已采纳（分层/WIT/JSON-RPC/仅 Rust/Win11）；L1 最小运行时 crate 已落地（ADR-0004），燃料预算与 trap 归类已接；上下文挂载模型定案（ADR-0006），`request_capability` 已转发；WIT 绑定、其余 host function、epoch 中断/配额未接 | 在 L1 运行时补齐中断/配额与 host function 后，做双版本互通与故障注入验证 | 待定 | 2026-12-27 |
+| A1.2 / A1.3 | 双 rustc 版本互通、插件故障隔离尚未验证 | ADR-0001 已采纳（分层/WIT/JSON-RPC/仅 Rust/Win11）；L1 最小运行时 crate 已落地（ADR-0004），燃料预算与 trap 归类已接；上下文挂载模型定案（ADR-0006），`request_capability`、`notify` 已转发；WIT 绑定、其余 host function、epoch 中断/配额未接 | 在 L1 运行时补齐中断/配额与 host function 后，做双版本互通与故障注入验证 | 待定 | 2026-12-27 |
 | E3.1 / E4.3 / C1~C7 | 插件相关日志与插件激活耗时、插件系统全部阻塞 | 插件注册表与 host function 未落地；L1 引擎骨架已就位（ABI 决策已定型） | 随插件注册表、host function 接线后回填 plugin_id 与激活耗时 | 待定 | 2026-12-27 |
 | A4.1 | 组装集中未完全收口 | dispatcher/theme_source 已 trait 化；`main.rs`/`log.rs`/`crash.rs` 仍直调一次性平台函数（message_box/local_date/write_minidump） | 一次性 helper 是否端口化视后续需要；非可替换模块，不阻塞业务替身替换 | 待定 | 2026-12-27 |
 | E4.2 | 悬停延迟无法测量 | flyout 悬浮 UI 尚未实现 | 随 UI 层落地接入 | 待定 | 2026-12-26 |

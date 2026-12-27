@@ -4,10 +4,10 @@
 //! 转发到 WASM 实例的宿主侧实现。core 保持零第三方依赖，引擎与运行时只放在本 crate（ADR-0004）。
 //!
 //! > 当前为最小骨架：完成引擎 / 模块 / 实例加载、生命周期函数往返，宿主函数经
-//! > Linker → Caller → Store 状态注册，首个能力查询 `request_capability` 经已装配的
-//! > 上下文转发器接通。WIT 组件模型绑定、通知 / 存储等其余上下文方法转发、跨边界字符串
-//! > 全集编解码、epoch 中断与配额计量随后续迭代补齐，见 ADR-0001 §11、ADR-0004 §6、
-//! > ADR-0006。
+//! > Linker → Caller → Store 状态注册，`request_capability` 与 `notify` 经已装配的
+//! > 上下文转发器接通。WIT 组件模型绑定、徽标 / 进度 / 预览按钮 / 存储等其余上下文方法转发、
+//! > 跨边界字符串全集编解码、epoch 中断与配额计量随后续迭代补齐，见 ADR-0001 §11、
+//! > ADR-0004 §6、ADR-0006。
 
 use deskmat_core::error::Error as CoreError;
 use deskmat_core::plugin::{Manifest, Plugin, PluginContext};
@@ -52,11 +52,11 @@ fn classify_call(err: wasmtime::Error) -> CoreError {
     }
 }
 
-/// 从 guest 线性内存读取一段 UTF-8 能力名；内存缺失 / 越界 / 长度非法时返回 [`None`]。
+/// 从 guest 线性内存读取一段 UTF-8 字符串；内存缺失 / 越界 / 长度非法时返回 [`None`]。
 ///
 /// 这是跨边界字符串读取的最小路径（只入参、不出参）；回写字符串、所有权与编码校验随 WIT
 /// 协议统一落地，见 ADR-0004 §6。
-fn read_capability_name(caller: &mut Caller<'_, HostState>, ptr: i32, len: i32) -> Option<String> {
+fn read_guest_string(caller: &mut Caller<'_, HostState>, ptr: i32, len: i32) -> Option<String> {
     let memory = caller.get_export("memory").and_then(Extern::into_memory)?;
     let ptr = usize::try_from(ptr).ok()?;
     let len = usize::try_from(len).ok()?;
@@ -70,7 +70,7 @@ fn read_capability_name(caller: &mut Caller<'_, HostState>, ptr: i32, len: i32) 
 /// 未装配转发器、内存不可读或能力名非法时一律按未授予（`0`）处理，deny-by-default。
 /// 参数为 guest 内存中的能力名指针与字节长度；返回 `1` 表示已授予，`0` 表示未授予。
 fn forward_capability(mut caller: Caller<'_, HostState>, ptr: i32, len: i32) -> i32 {
-    let Some(name) = read_capability_name(&mut caller, ptr, len) else {
+    let Some(name) = read_guest_string(&mut caller, ptr, len) else {
         return 0;
     };
     let granted = caller
@@ -80,6 +80,32 @@ fn forward_capability(mut caller: Caller<'_, HostState>, ptr: i32, len: i32) -> 
         .map(|context| context.request_capability(&name))
         .unwrap_or(false);
     i32::from(granted)
+}
+
+/// 宿主函数：转发 `notify(title, body)` 到本实例已装配的上下文转发器。
+///
+/// 未装配转发器或两段字符串任一不可读时不投递（返回 `0`）；转发成功返回 `1`。
+/// 参数依次为标题指针 / 长度、正文指针 / 长度。
+fn forward_notify(
+    mut caller: Caller<'_, HostState>,
+    title_ptr: i32,
+    title_len: i32,
+    body_ptr: i32,
+    body_len: i32,
+) -> i32 {
+    let Some(title) = read_guest_string(&mut caller, title_ptr, title_len) else {
+        return 0;
+    };
+    let Some(body) = read_guest_string(&mut caller, body_ptr, body_len) else {
+        return 0;
+    };
+    let forwarded = caller
+        .data_mut()
+        .context
+        .as_mut()
+        .map(|context| context.notify(&title, &body))
+        .is_some();
+    i32::from(forwarded)
 }
 
 /// WASM 实例导出的激活函数名。
@@ -116,6 +142,9 @@ impl WasmRuntime {
 
         // 能力查询转发：guest 传能力名指针 / 长度，宿主经已装配的上下文转发器判定是否授予。
         linker.func_wrap("env", "request_capability", forward_capability)?;
+
+        // 通知转发：guest 传标题 / 正文两段字符串指针与长度，宿主经转发器投递通知。
+        linker.func_wrap("env", "notify", forward_notify)?;
 
         Ok(Self { engine, linker })
     }
@@ -230,7 +259,51 @@ impl Plugin for WasmPlugin {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use deskmat_core::plugin::PluginStorage;
     use deskmat_core::testing::FakePluginContext;
+    use std::sync::{Arc, Mutex};
+
+    /// 测试用空私有存储：不校验读写，仅满足 `PluginContext::storage` 端口。
+    struct RecordingStorage;
+
+    impl PluginStorage for RecordingStorage {
+        fn get(&self, _key: &str) -> Option<String> {
+            None
+        }
+
+        fn set(&mut self, _key: &str, _value: &str) {}
+
+        fn remove(&mut self, _key: &str) {}
+    }
+
+    /// 测试用录制上下文：把收到的通知追加到共享向量，供激活后断言。
+    struct RecordingContext {
+        notifications: Arc<Mutex<Vec<(String, String)>>>,
+        storage: RecordingStorage,
+    }
+
+    impl PluginContext for RecordingContext {
+        fn set_badge(&mut self, _count: Option<u32>) {}
+
+        fn set_progress(&mut self, _progress: Option<f32>) {}
+
+        fn set_preview_actions(&mut self, _actions: Vec<String>) {}
+
+        fn notify(&mut self, title: &str, body: &str) {
+            let Ok(mut notifications) = self.notifications.lock() else {
+                return;
+            };
+            notifications.push((title.to_owned(), body.to_owned()));
+        }
+
+        fn request_capability(&mut self, _name: &str) -> bool {
+            false
+        }
+
+        fn storage(&mut self) -> &mut dyn PluginStorage {
+            &mut self.storage
+        }
+    }
 
     /// 最小 WASM 模块：仅导出空的激活 / 停用函数。
     const MINIMAL_WAT: &str = r#"
@@ -382,6 +455,61 @@ mod tests {
             unattached.read_memory_byte(16),
             0,
             "未装配转发器必须按拒绝处理"
+        );
+        Ok(())
+    }
+
+    /// 标题 / 正文写入 guest 内存，激活时调用 `env.notify(title, title_len, body, body_len)`，
+    /// 把投递结果回写到偏移 32 处的单字节。验证通知经转发器到达录制上下文，未装配时不投递。
+    const NOTIFY_WAT: &str = r#"
+        (module
+            (import "env" "notify" (func $notify (param i32 i32 i32 i32) (result i32)))
+            (memory (export "memory") 1)
+            (data (i32.const 0) "Hello")
+            (data (i32.const 16) "World")
+            (func $activate (export "activate")
+                (i32.const 32)
+                (i32.const 0)
+                (i32.const 5)
+                (i32.const 16)
+                (i32.const 5)
+                (call $notify)
+                (i32.store8))
+            (func $deactivate (export "deactivate"))
+        )"#;
+
+    #[test]
+    fn notify_forwards_to_attached_context() -> wasmtime::Result<()> {
+        let runtime = WasmRuntime::new()?;
+        let bytes = wat::parse_str(NOTIFY_WAT)?;
+
+        let notifications = Arc::new(Mutex::new(Vec::new()));
+        let mut recorder =
+            runtime.load(Manifest::new("hello", "通知", "1.0.0", "icon.png"), &bytes)?;
+        recorder.attach_context(Box::new(RecordingContext {
+            notifications: notifications.clone(),
+            storage: RecordingStorage,
+        }));
+        let mut unattached =
+            runtime.load(Manifest::new("raw", "未装配", "1.0.0", "icon.png"), &bytes)?;
+
+        let mut activation_ctx = FakePluginContext::new();
+        recorder.activate(&mut activation_ctx)?;
+        unattached.activate(&mut activation_ctx)?;
+
+        let Ok(guard) = notifications.lock() else {
+            return Ok(());
+        };
+        assert_eq!(
+            &*guard,
+            &[("Hello".to_owned(), "World".to_owned())],
+            "通知标题与正文必须原样到达转发器"
+        );
+        assert_eq!(recorder.read_memory_byte(32), 1, "转发成功应回写 1");
+        assert_eq!(
+            unattached.read_memory_byte(32),
+            0,
+            "未装配转发器不应投递通知"
         );
         Ok(())
     }
