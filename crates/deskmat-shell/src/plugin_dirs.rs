@@ -4,6 +4,7 @@
 //! 目录扫描与文件存储见 [`crate::plugin_loader`] / [`crate::plugin_storage`]。
 //! 路径穿越校验集中在 shell 入口，core 不接触文件系统。
 
+use std::fs;
 use std::path::PathBuf;
 
 /// 插件清单固定文件名。
@@ -50,6 +51,31 @@ pub fn resolve_cache_root() -> PathBuf {
 #[allow(dead_code)] // 文件存储接入后使用
 pub fn dir_for(root: &std::path::Path, id: &str) -> PathBuf {
     root.join(id)
+}
+
+/// 卸载插件时清理其私有持久存储与缓存目录（D5.3）。
+///
+/// 先校验 id 字符集，拒绝任何含穿越成分的 id；目录不存在视为已清理。
+/// 返回成功删除的目录数（0~2）。安装源目录（`plugins\<id>`）由卸载流程另行处理。
+#[allow(dead_code)] // 卸载流程接线后启用
+pub fn cleanup_plugin_dirs(
+    data_root: &std::path::Path,
+    cache_root: &std::path::Path,
+    id: &str,
+) -> std::io::Result<u8> {
+    if !is_valid_id(id) {
+        return Err(std::io::Error::other(format!("非法插件 id: {id}")));
+    }
+    let mut removed = 0u8;
+    for root in [data_root, cache_root] {
+        let dir = dir_for(root, id);
+        match fs::remove_dir_all(&dir) {
+            Ok(_) => removed += 1,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => return Err(err),
+        }
+    }
+    Ok(removed)
 }
 
 /// 校验插件 id 字符集：`[a-z0-9-]`，非空、不以 `-` 开头或结尾，长度上限 64。
@@ -112,5 +138,53 @@ mod tests {
     fn dir_for_joins_root_and_id() {
         let dir = dir_for(std::path::Path::new("data"), "clock");
         assert_eq!(dir, std::path::Path::new("data").join("clock"));
+    }
+
+    use std::time::SystemTime;
+
+    fn cleanup_root(tag: &str) -> std::path::PathBuf {
+        let stamp = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        std::env::temp_dir().join(format!("deskmat-cleanup-{tag}-{stamp}"))
+    }
+
+    #[test]
+    fn cleanup_removes_data_and_cache_dirs() -> std::io::Result<()> {
+        let root = cleanup_root("remove");
+        let data = root.join("data");
+        let cache = root.join("cache");
+        let data_id = data.join("clock");
+        let cache_id = cache.join("clock");
+        fs::create_dir_all(&data_id)?;
+        fs::create_dir_all(&cache_id)?;
+        fs::write(data_id.join("city.json"), "{}")?;
+
+        let removed = cleanup_plugin_dirs(&data, &cache, "clock")?;
+        assert_eq!(removed, 2);
+        assert!(!data_id.exists());
+        assert!(!cache_id.exists());
+
+        let _ = fs::remove_dir_all(&root);
+        Ok(())
+    }
+
+    #[test]
+    fn cleanup_tolerates_missing_and_rejects_invalid_id() -> std::io::Result<()> {
+        let root = cleanup_root("missing");
+        let data = root.join("data");
+        let cache = root.join("cache");
+
+        let removed = cleanup_plugin_dirs(&data, &cache, "clock")?;
+        assert_eq!(removed, 0);
+
+        let bad = cleanup_plugin_dirs(&data, &cache, "../clock");
+        assert!(bad.is_err(), "穿越 id 必须拒绝删除");
+        let upper = cleanup_plugin_dirs(&data, &cache, "Clock");
+        assert!(upper.is_err(), "非法 id 必须拒绝删除");
+
+        let _ = fs::remove_dir_all(&root);
+        Ok(())
     }
 }
