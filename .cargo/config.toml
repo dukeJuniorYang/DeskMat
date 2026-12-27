@@ -1,0 +1,3 @@
+[alias]
+# 统一任务入口：`cargo xtask <命令>` → 编译并运行 xtask crate。
+xtask = "run --manifest-path xtask/Cargo.toml"
