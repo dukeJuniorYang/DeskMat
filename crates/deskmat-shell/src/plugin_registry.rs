@@ -61,6 +61,11 @@ impl PluginRegistry {
         self.entries.iter().map(|entry| entry.id()).collect()
     }
 
+    /// 已登记清单（按扫描顺序），供诊断快照等汇总使用。
+    pub fn loaded_manifests(&self) -> Vec<&Manifest> {
+        self.entries.iter().map(|entry| &entry.manifest).collect()
+    }
+
     /// 加载失败记录（来源 / id / 原因）。
     pub fn failures(&self) -> &[LoadFailure] {
         &self.failures

@@ -11,10 +11,13 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use deskmat_core::diagnostic::{DiagnosticSnapshot, LogExcerpt, SystemInfo};
+use deskmat_core::diagnostic::{
+    DiagnosticSnapshot, FailedPlugin, LoadedPlugin, LogExcerpt, SystemInfo,
+};
 use serde_json::Value;
 
 use crate::archive::{write_zip_file, ZipEntry};
+use crate::plugin_registry::PluginRegistry;
 
 /// 快照最多附带的日志文件数。
 pub const MAX_LOG_FILES: usize = 2;
@@ -87,21 +90,44 @@ pub fn collect_sensitive_literals() -> Vec<String> {
     literals
 }
 
-/// 组装脱敏前快照：版本 + 系统信息 + 最近日志。
+/// 组装脱敏前快照：版本 + 系统信息 + 插件已加载/未加载概要 + 最近日志。
 ///
-/// 插件与配置汇总待插件注册表、配置存储等子系统落地后填充；当前为空。
+/// 配置汇总待配置存储子系统导出后填充；快照触发动作尚未接线。
 #[allow(dead_code)] // 快照触发动作接入后由诊断导出流程调用
-pub fn build_snapshot() -> io::Result<DiagnosticSnapshot> {
+pub fn build_snapshot(registry: &PluginRegistry) -> io::Result<DiagnosticSnapshot> {
     let system = system_info();
     let mut snapshot = DiagnosticSnapshot::new(env!("CARGO_PKG_VERSION"), system);
+
+    snapshot.plugins = registry
+        .loaded_manifests()
+        .into_iter()
+        .map(|manifest| LoadedPlugin {
+            id: manifest.id.clone(),
+            name: manifest.display_name.clone(),
+            version: manifest.version.clone(),
+        })
+        .collect();
+
+    snapshot.failed_plugins = registry
+        .failures()
+        .iter()
+        .map(|failure| {
+            FailedPlugin::new(
+                failure.plugin_id.clone(),
+                failure.source.clone(),
+                failure.issues.clone(),
+            )
+        })
+        .collect();
+
     snapshot.logs = collect_recent_logs()?;
     Ok(snapshot)
 }
 
 /// 组装脱敏后的快照：收集敏感字面量后调用 core 脱敏决策，返回可安全导出的副本。
 #[allow(dead_code)] // 快照触发动作接入后由诊断导出流程调用
-pub fn build_sanitized_snapshot() -> io::Result<DiagnosticSnapshot> {
-    let snapshot = build_snapshot()?;
+pub fn build_sanitized_snapshot(registry: &PluginRegistry) -> io::Result<DiagnosticSnapshot> {
+    let snapshot = build_snapshot(registry)?;
     let literals = collect_sensitive_literals();
     Ok(snapshot.sanitized(&literals))
 }
@@ -118,6 +144,18 @@ fn snapshot_to_value(snapshot: &DiagnosticSnapshot) -> Value {
                 "id": plugin.id,
                 "name": plugin.name,
                 "version": plugin.version,
+            })
+        })
+        .collect::<Vec<_>>();
+
+    let failed_plugins = snapshot
+        .failed_plugins
+        .iter()
+        .map(|failed| {
+            serde_json::json!({
+                "id": failed.id,
+                "source": failed.source,
+                "issues": failed.issues,
             })
         })
         .collect::<Vec<_>>();
@@ -152,6 +190,7 @@ fn snapshot_to_value(snapshot: &DiagnosticSnapshot) -> Value {
             "arch": snapshot.system.arch,
         },
         "plugins": plugins,
+        "failed_plugins": failed_plugins,
         "config": config,
         "logs": logs,
     })
@@ -192,8 +231,8 @@ pub fn export_snapshot_zip(snapshot: &DiagnosticSnapshot, dest: &Path) -> io::Re
 
 /// 组装脱敏快照并导出到默认诊断目录，返回生成的 ZIP 路径。
 #[allow(dead_code)] // 快照触发动作接入后由诊断导出流程调用
-pub fn export_diagnostic_zip() -> io::Result<PathBuf> {
-    let snapshot = build_sanitized_snapshot()?;
+pub fn export_diagnostic_zip(registry: &PluginRegistry) -> io::Result<PathBuf> {
+    let snapshot = build_sanitized_snapshot(registry)?;
     let dir = resolve_diag_dir()?;
     fs::create_dir_all(&dir)?;
 
@@ -227,7 +266,7 @@ fn tail_chars(text: &str, max_chars: usize) -> String {
 mod tests {
     use super::*;
     use crate::archive::read_zip;
-    use deskmat_core::diagnostic::{ConfigEntry, LoadedPlugin};
+    use deskmat_core::diagnostic::{ConfigEntry, FailedPlugin, LoadedPlugin};
 
     fn test_snapshot() -> DiagnosticSnapshot {
         let system = SystemInfo {
@@ -240,6 +279,11 @@ mod tests {
             name: "Pomodoro".to_string(),
             version: "1.0.0".to_string(),
         });
+        snapshot.failed_plugins.push(FailedPlugin::new(
+            Some("notes".to_string()),
+            "notes".to_string(),
+            vec!["缺少 displayName".to_string()],
+        ));
         snapshot
             .config
             .push(ConfigEntry::new("theme", "dark", false));
@@ -258,6 +302,8 @@ mod tests {
         assert_eq!(value["system"]["os"], "Windows");
         assert_eq!(value["system"]["arch"], "x86_64");
         assert_eq!(value["plugins"][0]["id"], "pomodoro");
+        assert_eq!(value["failed_plugins"][0]["source"], "notes");
+        assert_eq!(value["failed_plugins"][0]["issues"][0], "缺少 displayName");
         assert_eq!(value["config"][0]["key"], "theme");
         assert_eq!(value["logs"][0]["file_name"], "deskmat-2026-12-26.log");
     }
