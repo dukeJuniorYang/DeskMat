@@ -2,6 +2,7 @@
 //!
 //! 本模块只定义"注册 / 取消周期任务"的契约；后台调度线程、触发时机、与插件生命周期
 //! 的绑定由后续阶段（P6 / 插件系统）接线。core 不引入定时器或异步运行时依赖。
+//! 运行时选型（std 线程 + channel，不引入 tokio / async-std）见 ADR-0003。
 
 use crate::error::Result;
 use std::time::Duration;

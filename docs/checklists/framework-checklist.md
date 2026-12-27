@@ -473,10 +473,10 @@ E1 日志 ──> E3 结构化字段 ──> E4 性能埋点
 
 ### J1 ADR（P7）
 
-- [ ] **J1.1** 每个重大决策有记录
-  - 验收：`docs/adr/` 下每条含背景、选项、决定、后果、日期
-- [ ] **J1.2** 决策可追溯
-  - 验收：代码中的关键设计有注释指向对应 ADR 编号
+- [x] **J1.1** 每个重大决策有记录
+  - 验收：`docs/adr/` 下每条含背景、选项、决定、后果、日期。ADR-0001 ~ 0004 均含背景、候选方案、采纳决策、后果（正面/代价）与决策日期；0002/0003/0004 已补齐显式「后果」小节。
+- [x] **J1.2** 决策可追溯
+  - 验收：代码中的关键设计有注释指向对应 ADR 编号。ADR-0001 指向 `core/plugin.rs`、`plugin-wasm/lib.rs`；ADR-0002 指向 `core/request.rs`、`shell/archive.rs`、`shell/diag.rs`；ADR-0003 指向 `core/scheduler.rs`、`core/shutdown.rs`；ADR-0004 指向 `plugin-wasm/lib.rs`。
 
 ### J2 模块 README（P7）
 

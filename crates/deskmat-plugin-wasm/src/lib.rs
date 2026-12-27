@@ -1,7 +1,7 @@
-//! L1 WASM 插件运行时（对应 ADR-0001 分层 L1）。
+//! L1 WASM 插件运行时（对应 ADR-0001 分层 L1；引擎选型与 crate 归属见 ADR-0004）。
 //!
 //! 本 crate 承载 wasmtime 引擎、链接器与实例封装，并提供把 core 侧 [`Plugin`] 适配器
-//! 转发到 WASM 实例的宿主侧实现。core 保持零第三方依赖，引擎与运行时只放在本 crate。
+//! 转发到 WASM 实例的宿主侧实现。core 保持零第三方依赖，引擎与运行时只放在本 crate（ADR-0004）。
 //!
 //! > 当前为最小骨架：完成引擎 / 模块 / 实例加载与生命周期函数调用往返。WIT 组件模型
 //! > 绑定、`PluginContext` 跨边界 host function 全集、fuel/epoch 故障隔离与配额计量

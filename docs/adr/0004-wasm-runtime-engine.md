@@ -85,6 +85,18 @@ ADR-0001 采纳混合分层：L1 插件跑在宿主进程内的 WASM 沙箱，�
 - `on_event` 实际事件桥接，骨架先保留接口返回 `Ok`；
 - 双 rustc 版本互通验证（A1.2）。
 
+## 后果
+
+**正面**
+
+- 引擎隔离在独立 crate `deskmat-plugin-wasm`，`deskmat-core` 与组装根 `shell` 都不被 wasmtime 污染，依赖边界可由门禁守卫。
+- 最小特性面把传递依赖与许可证面压到最低，避免引入缓存 / profiling 等未白名单授权。
+
+**代价 / 负面**
+
+- 二进制随 wasmtime 引擎增加体积；MSRV 被引擎 Rust 下限耦合抬升到 1.98。
+- 后续需要 gc / threads / profiling 等特性时，必须先过许可证门禁再按需把新许可证提交白名单评审；每次升级引擎都要核对其 Rust 下限并同步文档与根 `rust-version`。
+
 ## 7. 风险与缓解
 
 | 风险 | 缓解 |
