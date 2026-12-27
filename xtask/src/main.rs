@@ -25,7 +25,13 @@ fn main() -> ExitCode {
         "deps" => to_exit(checks::deps::check(&workspace_root())),
         "boundary" => to_exit(checks::boundary::check(&workspace_root())),
         "features" => to_exit(checks::features::check()),
-        "dist" | "installer" | "sign" => reserved(&cmd),
+        "coverage" => reserved("coverage", "覆盖率采集与 ≥80% 阈值门禁（G2.1）"),
+        "perf" => reserved("perf", "冷启动 P90 与空闲内存基线（G6.1 / G6.2）"),
+        "size" => reserved("size", "构建产物体积基线（H6.1）"),
+        "dist" | "installer" | "sign" => reserved(
+            &cmd,
+            "发布打包产物（dist 构建 / installer 安装包 / sign 签名）",
+        ),
         "help" | "--help" | "-h" => {
             print_help();
             ExitCode::SUCCESS
@@ -116,11 +122,11 @@ fn gate_core() -> ExitCode {
     ExitCode::SUCCESS
 }
 
-/// 预留的发布打包子命令：尚未实现。
-fn reserved(cmd: &str) -> ExitCode {
-    eprintln!(
-        "`cargo xtask {cmd}` 尚未实现：待发布打包阶段接入（dist 构建产物 / installer 安装包 / sign 签名）。"
-    );
+/// 预留的指标 / 打包子命令：尚未实现。
+///
+/// `cmd` 为子命令名，`purpose` 说明其将来对应的门禁项；当前仅占位，本地可跑、不接 CI。
+fn reserved(cmd: &str, purpose: &str) -> ExitCode {
+    eprintln!("`cargo xtask {cmd}` 尚未实现：{purpose}，待对应阶段接入。");
     ExitCode::SUCCESS
 }
 
@@ -133,6 +139,9 @@ fn print_help() {
          cargo xtask deps        依赖白名单与数量门禁\n\
          cargo xtask boundary    分层内部依赖方向门禁\n\
          cargo xtask features    特性组合编译门禁\n\
+         cargo xtask coverage    （预留）覆盖率采集与阈值门禁（G2.1）\n\
+         cargo xtask perf        （预留）冷启动 / 空闲内存基线（G6.1 / G6.2）\n\
+         cargo xtask size        （预留）产物体积基线（H6.1）\n\
          cargo xtask dist        （预留）发布构建产物\n\
          cargo xtask installer    （预留）生成安装包\n\
          cargo xtask sign        （预留）签名产物\n\
