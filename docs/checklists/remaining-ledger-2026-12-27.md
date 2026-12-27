@@ -202,8 +202,8 @@
 ## 五、阻塞面归类
 
 ### 阻塞面 R1：插件运行时（WASM/IPC 实例化与生命周期）
-**缺口**：WIT 组件模型绑定、host function 全集、资产字节加载 → 适配器挂载、实例化、fuel/epoch 故障隔离与配额、`on_event` 桥接、插件生命周期与调度联动。
-**当前已有**：L1 wasmtime 引擎 / 模块 / 实例加载与 activate/deactivate 往返单测；core `Plugin` 适配器 trait、`Manifest`、权限/钩子/配额决策模型。
+**缺口**：WIT 组件模型绑定、host function 全集、epoch 中断与配额计量、`on_event` 桥接、插件资产字节加载 → 适配器挂载、生命周期与调度联动、abort/爆内存/多插件互不影响的故障注入验证。
+**当前已有**：L1 wasmtime 引擎 / 模块 / 实例加载与 activate/deactivate 往返单测；燃料计量（`consume_fuel` + 单次调用预算）与陷阱归类（OutOfFuel/Interrupt→`Timeout`，其余 trap→`Plugin`），死循环/`unreachable` WAT 单测；core `Plugin` 适配器 trait、`Manifest`、权限/钩子/配额决策模型。
 **被阻塞条目**：
 - A1.2 双 rustc 版本互通验证
 - A1.3 插件崩溃隔离故障注入验证
