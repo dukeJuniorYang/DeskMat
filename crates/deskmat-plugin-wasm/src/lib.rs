@@ -194,6 +194,48 @@ fn forward_actions(mut caller: Caller<'_, HostState>, ptr: i32) -> i32 {
     i32::from(forwarded)
 }
 
+/// 宿主函数：转发 `storage.set(key, value)` 到上下文私有存储。
+///
+/// 两段字符串任一不可读时不写入（返回 `0`）；写入成功返回 `1`。`storage.get` 出参读取
+/// 通路待定下写出编码后再落地（见 ADR-0006 §5）。
+fn forward_storage_set(
+    mut caller: Caller<'_, HostState>,
+    key_ptr: i32,
+    key_len: i32,
+    value_ptr: i32,
+    value_len: i32,
+) -> i32 {
+    let Some(key) = read_guest_string(&mut caller, key_ptr, key_len) else {
+        return 0;
+    };
+    let Some(value) = read_guest_string(&mut caller, value_ptr, value_len) else {
+        return 0;
+    };
+    let forwarded = caller
+        .data_mut()
+        .context
+        .as_mut()
+        .map(|context| context.storage().set(&key, &value))
+        .is_some();
+    i32::from(forwarded)
+}
+
+/// 宿主函数：转发 `storage.remove(key)` 到上下文私有存储。
+///
+/// 键名不可读时不删除（返回 `0`）；删除成功返回 `1`。
+fn forward_storage_remove(mut caller: Caller<'_, HostState>, key_ptr: i32, key_len: i32) -> i32 {
+    let Some(key) = read_guest_string(&mut caller, key_ptr, key_len) else {
+        return 0;
+    };
+    let forwarded = caller
+        .data_mut()
+        .context
+        .as_mut()
+        .map(|context| context.storage().remove(&key))
+        .is_some();
+    i32::from(forwarded)
+}
+
 /// WASM 实例导出的激活函数名。
 const ACTIVATE_EXPORT: &str = "activate";
 /// WASM 实例导出的停用函数名。
@@ -236,6 +278,10 @@ impl WasmRuntime {
         linker.func_wrap("env", "set_badge", forward_badge)?;
         linker.func_wrap("env", "set_progress", forward_progress)?;
         linker.func_wrap("env", "set_preview_actions", forward_actions)?;
+
+        // 私有存储写入转发：set / remove 经上下文私有存储落地；get 出参通路推迟。
+        linker.func_wrap("env", "storage_set", forward_storage_set)?;
+        linker.func_wrap("env", "storage_remove", forward_storage_remove)?;
 
         Ok(Self { engine, linker })
     }
@@ -354,26 +400,40 @@ mod tests {
     use deskmat_core::testing::FakePluginContext;
     use std::sync::{Arc, Mutex};
 
-    /// 测试用空私有存储：不校验读写，仅满足 `PluginContext::storage` 端口。
-    struct RecordingStorage;
+    /// 测试录制存储：把 set / remove 追加到共享状态，供激活后断言；get 暂不返回数据。
+    struct RecordingStorage {
+        state: Arc<Mutex<RecordingState>>,
+    }
 
     impl PluginStorage for RecordingStorage {
         fn get(&self, _key: &str) -> Option<String> {
             None
         }
 
-        fn set(&mut self, _key: &str, _value: &str) {}
+        fn set(&mut self, key: &str, value: &str) {
+            let Ok(mut state) = self.state.lock() else {
+                return;
+            };
+            state.entries.push((key.to_owned(), value.to_owned()));
+        }
 
-        fn remove(&mut self, _key: &str) {}
+        fn remove(&mut self, key: &str) {
+            let Ok(mut state) = self.state.lock() else {
+                return;
+            };
+            state.removed.push(key.to_owned());
+        }
     }
 
-    /// 测试录制状态：记录上下文收到的徽标 / 进度 / 按钮 / 通知。
+    /// 测试录制状态：记录上下文收到的徽标 / 进度 / 按钮 / 通知与私有存储写入 / 删除。
     #[derive(Default)]
     struct RecordingState {
         badge: Option<u32>,
         progress: Option<f32>,
         actions: Vec<String>,
         notifications: Vec<(String, String)>,
+        entries: Vec<(String, String)>,
+        removed: Vec<String>,
     }
 
     /// 测试用录制上下文：把收到的写入追加到共享状态，供激活后断言。
@@ -605,7 +665,9 @@ mod tests {
             runtime.load(Manifest::new("hello", "通知", "1.0.0", "icon.png"), &bytes)?;
         recorder.attach_context(Box::new(RecordingContext {
             state: state.clone(),
-            storage: RecordingStorage,
+            storage: RecordingStorage {
+                state: state.clone(),
+            },
         }));
         let mut unattached =
             runtime.load(Manifest::new("raw", "未装配", "1.0.0", "icon.png"), &bytes)?;
@@ -655,7 +717,9 @@ mod tests {
             runtime.load(Manifest::new("badge", "徽标", "1.0.0", "icon.png"), &bytes)?;
         recorder.attach_context(Box::new(RecordingContext {
             state: state.clone(),
-            storage: RecordingStorage,
+            storage: RecordingStorage {
+                state: state.clone(),
+            },
         }));
 
         let mut activation_ctx = FakePluginContext::new();
@@ -693,7 +757,9 @@ mod tests {
             runtime.load(Manifest::new("prog", "进度", "1.0.0", "icon.png"), &bytes)?;
         recorder.attach_context(Box::new(RecordingContext {
             state: state.clone(),
-            storage: RecordingStorage,
+            storage: RecordingStorage {
+                state: state.clone(),
+            },
         }));
 
         let mut activation_ctx = FakePluginContext::new();
@@ -734,7 +800,9 @@ mod tests {
         )?;
         recorder.attach_context(Box::new(RecordingContext {
             state: state.clone(),
-            storage: RecordingStorage,
+            storage: RecordingStorage {
+                state: state.clone(),
+            },
         }));
 
         let mut activation_ctx = FakePluginContext::new();
@@ -747,6 +815,112 @@ mod tests {
             guard.actions,
             &["Run".to_owned()],
             "按钮向量必须按编码解析后到达转发器"
+        );
+        assert_eq!(recorder.read_memory_byte(32), 1, "转发成功应回写 1");
+        Ok(())
+    }
+
+    /// 私有存储写入：内存偏移 0 为键名、16 为值；调用 `env.storage_set(key, key_len,
+    /// value, value_len)`，结果回写到偏移 32。`storage.get` 出参通路推迟。
+    const STORAGE_SET_WAT: &str = r#"
+        (module
+            (import "env" "storage_set" (func $set (param i32 i32 i32 i32) (result i32)))
+            (memory (export "memory") 1)
+            (data (i32.const 0) "theme")
+            (data (i32.const 16) "dark")
+            (func $activate (export "activate")
+                (i32.const 32)
+                (i32.const 0)
+                (i32.const 5)
+                (i32.const 16)
+                (i32.const 4)
+                (call $set)
+                (i32.store8))
+            (func $deactivate (export "deactivate"))
+        )"#;
+
+    #[test]
+    fn storage_set_forwards_to_attached_context() -> wasmtime::Result<()> {
+        let runtime = WasmRuntime::new()?;
+        let bytes = wat::parse_str(STORAGE_SET_WAT)?;
+
+        let state = Arc::new(Mutex::new(RecordingState::default()));
+        let mut recorder = runtime.load(
+            Manifest::new("storage", "存储", "1.0.0", "icon.png"),
+            &bytes,
+        )?;
+        recorder.attach_context(Box::new(RecordingContext {
+            state: state.clone(),
+            storage: RecordingStorage {
+                state: state.clone(),
+            },
+        }));
+        let mut unattached =
+            runtime.load(Manifest::new("raw", "未装配", "1.0.0", "icon.png"), &bytes)?;
+
+        let mut activation_ctx = FakePluginContext::new();
+        recorder.activate(&mut activation_ctx)?;
+        unattached.activate(&mut activation_ctx)?;
+
+        let Ok(guard) = state.lock() else {
+            return Ok(());
+        };
+        assert_eq!(
+            guard.entries,
+            &[("theme".to_owned(), "dark".to_owned())],
+            "存储键值必须原样到达私有存储"
+        );
+        assert_eq!(recorder.read_memory_byte(32), 1, "转发成功应回写 1");
+        assert_eq!(
+            unattached.read_memory_byte(32),
+            0,
+            "未装配转发器不应写入存储"
+        );
+        Ok(())
+    }
+
+    /// 私有存储删除：内存偏移 0 为键名；调用 `env.storage_remove(key, key_len)`，结果回写到偏移 32。
+    const STORAGE_REMOVE_WAT: &str = r#"
+        (module
+            (import "env" "storage_remove" (func $remove (param i32 i32) (result i32)))
+            (memory (export "memory") 1)
+            (data (i32.const 0) "theme")
+            (func $activate (export "activate")
+                (i32.const 32)
+                (i32.const 0)
+                (i32.const 5)
+                (call $remove)
+                (i32.store8))
+            (func $deactivate (export "deactivate"))
+        )"#;
+
+    #[test]
+    fn storage_remove_forwards_to_attached_context() -> wasmtime::Result<()> {
+        let runtime = WasmRuntime::new()?;
+        let bytes = wat::parse_str(STORAGE_REMOVE_WAT)?;
+
+        let state = Arc::new(Mutex::new(RecordingState::default()));
+        let mut recorder = runtime.load(
+            Manifest::new("storage", "存储", "1.0.0", "icon.png"),
+            &bytes,
+        )?;
+        recorder.attach_context(Box::new(RecordingContext {
+            state: state.clone(),
+            storage: RecordingStorage {
+                state: state.clone(),
+            },
+        }));
+
+        let mut activation_ctx = FakePluginContext::new();
+        recorder.activate(&mut activation_ctx)?;
+
+        let Ok(guard) = state.lock() else {
+            return Ok(());
+        };
+        assert_eq!(
+            guard.removed,
+            &["theme".to_owned()],
+            "删除键名必须到达私有存储"
         );
         assert_eq!(recorder.read_memory_byte(32), 1, "转发成功应回写 1");
         Ok(())

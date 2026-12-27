@@ -59,7 +59,8 @@ Store；宿主函数只经该转发器调用上下文，不直接持有上层借
 - **挂载接缝**：`WasmPlugin::attach_context(Box<dyn PluginContext>)` 把转发器装入实例 Store；
   重复装配覆盖上一个转发器。
 - **宿主转发**：`env.request_capability(ptr, len)`、`env.notify(title_ptr, title_len, body_ptr, body_len)`、
-  `env.set_badge(has_value, value)`、`env.set_progress(has_value, value)`、`env.set_preview_actions(ptr)`
+  `env.set_badge(has_value, value)`、`env.set_progress(has_value, value)`、`env.set_preview_actions(ptr)`、
+  `env.storage_set(key_ptr, key_len, value_ptr, value_len)`、`env.storage_remove(key_ptr, key_len)`
   经 `HostState.context` 转发到对应 `PluginContext` 方法；转发器缺失、内存不可读、长度或编码非法时
   按未授予 / 不投递处理。
 - **最小入参读取**：能力名 / 通知标题 / 正文为指针 + 字节长度（UTF-8 有损转码）；预览按钮向量在
@@ -71,9 +72,9 @@ Store；宿主函数只经该转发器调用上下文，不直接持有上层借
 - core `Plugin::activate` 当前仍接收 `&mut dyn PluginContext` 借用参数；骨架阶段宿主函数走
   `attach_context` 装入的转发器，该借用参数暂未使用。待注册表按插件持有 owned 上下文后，再
   决定是收敛 trait 签名还是让转发器与借用参数指向同一实例。
-- 私有存储（`storage` 的 get / set / remove）等剩余 `PluginContext` 方法的宿主转发，随 WIT 接口
-  与权限检查点接线逐片补齐（`request_capability`、`notify`、`set_badge`、`set_progress`、
-  `set_preview_actions` 已转发）。
+- 私有存储 `storage.set` / `storage.remove` 已经转发器落地；剩余 `storage.get` 需把字符串结果写回
+  guest 内存的出参通路，随写出编码与 WIT 接口逐片补齐（`request_capability`、`notify`、`set_badge`、
+  `set_progress`、`set_preview_actions`、`storage.set`、`storage.remove` 已转发）。
 
 ## 后果
 
