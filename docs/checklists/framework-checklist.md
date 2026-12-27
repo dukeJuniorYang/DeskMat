@@ -159,9 +159,8 @@ E1 日志 ──> E3 结构化字段 ──> E4 性能埋点
 - [~] **C1.2** 必填字段校验
   - 验收：缺少 `id` / `version` / `engines` 任一字段时，拒绝安装并指出缺失项
   - 落地：core `Manifest::validate` 汇总缺失字段（id / display_name / 非法 version）， issues 逐项列出；原始缺字段解析随 shell 接入。
-- [~] **C1.3** 兼容性检查
-  - 验收：`engines.deskmat` 不匹配时拒绝加载，错误信息包含宿主版本与要求的版本范围
-  - 落地：core `SemVer` 解析与 `satisfied_by` 兼容判断，不兼容时错误同时携带宿主版本与要求版本；区间串解析与加载期拒绝随 P4 接线。
+- [x] **C1.3** 兼容性检查
+  - 验收：`engines.deskmat` 不匹配时拒绝加载，错误信息包含宿主版本与要求的版本范围（core `Manifest::validate` 调 `satisfied_by` 判定；shell 扫描层把不兼容清单计入 `LoadFailure`，错误串同时携带宿主版本与要求版本，含回归测试）
 
 ### C2 权限执行（P4）
 
