@@ -70,11 +70,15 @@ Store；宿主函数只经该转发器调用上下文，不直接持有上层借
   结果写入缓冲区、在 `out_len_ptr` 回写 `u32 LE` 长度；状态位 `1` 命中已写出 / `2` 未命中（长度回写 0）/
   `3` 容量不足 / `0` 未装配或失败。所有权归属、严格 UTF-8 校验与组件模型类型桥接随 WIT 协议统一落地。
 
-## 5. 待装配层对齐的遗留点
+## 5. 已落地与遗留点
 
-- core `Plugin::activate` 当前仍接收 `&mut dyn PluginContext` 借用参数；骨架阶段宿主函数走
-  `attach_context` 装入的转发器，该借用参数暂未使用。待注册表按插件持有 owned 上下文后，再
-  决定是收敛 trait 签名还是让转发器与借用参数指向同一实例。
+- **已落地（装配层对齐）**：shell 注册表为每个成功清单装配按插件持有的 owned
+  `HostPluginContext`（命名空间私有存储 + 权限检查点），挂载适配器时经 core 新增的
+  `Plugin::attach_context(Box<dyn PluginContext>)` 默认接缝交出；WASM 适配器覆盖该接缝把转发器
+  装入实例 Store。core 侧接缝为附加式默认空实现，非 WASM 适配器不受影响。
+- **遗留（签名收敛）**：core `Plugin::activate` 当前仍接收 `&mut dyn PluginContext` 借用参数；
+  骨架阶段宿主函数走 `attach_context` 装入的转发器，该借用参数暂未使用。owned 上下文装配就位后，
+  再决定是收敛 trait 签名（去掉借用参数）还是让转发器与借用参数指向同一实例。
 - 私有存储 `storage.set` / `storage.remove` / `storage.get` 均已经转发器落地；`storage.get` 走
   §4 的出参写回骨架编码。严格 UTF-8 校验、结果缓冲区所有权与 WIT 类型桥接随组件模型统一落地
   （`request_capability`、`notify`、`set_badge`、`set_progress`、`set_preview_actions`、

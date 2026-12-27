@@ -11,6 +11,7 @@ mod crash;
 mod diag;
 mod log;
 mod optional;
+mod plugin_context;
 mod plugin_dirs;
 mod plugin_loader;
 mod plugin_registry;

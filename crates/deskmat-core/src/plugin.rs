@@ -592,6 +592,13 @@ pub trait Plugin: Send {
     /// 停用。宿主保证之后不再调用 [`Plugin::activate`] 以外的任何方法。
     fn deactivate(&mut self) -> Result<()>;
 
+    /// 装配层把按插件持有的 owned 上下文转发器装入适配器（ADR-0006 挂载接缝）。
+    ///
+    /// 默认空实现：非 WASM 层适配器暂不经此接缝；WASM 适配器覆盖以把转发器装入实例 Store。
+    /// 该接缝与 [`Plugin::activate`] 的借用参数并存——trait 签名收敛（去掉借用参数，或让转发器
+    /// 与借用参数指向同一实例）待装配层 owned 上下文就位后再决策，见 ADR-0006 §5。
+    fn attach_context(&mut self, _context: Box<dyn PluginContext>) {}
+
     /// 处理来自其他插件或宿主的事件。
     fn on_event(&mut self, _event: &str, _payload: &str) -> Result<()> {
         Ok(())

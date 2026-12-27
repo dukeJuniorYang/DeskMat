@@ -823,6 +823,7 @@ pub fn deskmat_core::plugin::Manifest::with_manifest_version(self, impl core::co
 pub fn deskmat_core::plugin::Manifest::with_preview(self, deskmat_core::plugin::PreviewKind) -> Self
 pub fn deskmat_core::plugin::Plugin::activate(&mut self, &mut dyn deskmat_core::plugin::PluginContext) -> deskmat_core::error::Result<()>
 pub fn deskmat_core::plugin::Plugin::as_any(&mut self) -> &mut dyn core::any::Any
+pub fn deskmat_core::plugin::Plugin::attach_context(&mut self, alloc::boxed::Box<dyn deskmat_core::plugin::PluginContext>)
 pub fn deskmat_core::plugin::Plugin::deactivate(&mut self) -> deskmat_core::error::Result<()>
 pub fn deskmat_core::plugin::Plugin::manifest(&self) -> &deskmat_core::plugin::Manifest
 pub fn deskmat_core::plugin::Plugin::on_config_changed(&mut self, &deskmat_core::config::ConfigChange) -> deskmat_core::error::Result<()>

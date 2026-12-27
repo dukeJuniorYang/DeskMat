@@ -39,4 +39,4 @@ deskmat-shell → deskmat-platform-win32 → deskmat-core
 
 - 架构分层与硬性规则：`docs/architecture.md`
 - 线程模型：`docs/threading.md`
-- ADR：0002 快照序列化与归档、0003 异步运行时、0004 WASM 引擎、0005 插件目录布局
+- ADR：0002 快照序列化与归档、0003 异步运行时、0004 WASM 引擎、0005 插件目录布局、0006 L1 宿主上下文挂载

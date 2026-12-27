@@ -203,7 +203,7 @@
 
 ### 阻塞面 R1：插件运行时（WASM/IPC 实例化与生命周期）
 **缺口**：WIT 组件模型绑定、跨边界严格 UTF-8 / 结果缓冲区所有权 / 类型编解码、epoch 中断与内存/CPU 配额计量、`on_event` 桥接、插件资产字节加载 → 适配器挂载、生命周期与调度联动、abort/爆内存/多插件互不影响的故障注入验证。
-**当前已有**：L1 wasmtime 引擎 / 模块 / 实例加载与 activate/deactivate 往返单测；燃料计量（`consume_fuel` + 单次调用预算，实例化前先注入预算）与陷阱归类（OutOfFuel/Interrupt→`Timeout`，其余 trap→`Plugin`），死循环/`unreachable` WAT 单测；Linker→Caller→Store 状态通路与计数宿主函数，实例间状态隔离单测；上下文挂载模型（ADR-0006，Store 持有 owned 转发器 + `attach_context` 接缝），`request_capability` / `notify` / `set_badge` / `set_progress` / `set_preview_actions` / `storage.set` / `storage.remove` / `storage.get` 经转发器转发，授予/拒绝/未装配 deny-by-default、通知与数值/按钮向量/存储写入删除读取到达录制上下文的 WAT 单测（出参走缓冲区 + 长度回写，覆盖命中/未命中/容量不足）；core `Plugin` 适配器 trait、`Manifest`、权限/钩子/配额决策模型。
+**当前已有**：L1 wasmtime 引擎 / 模块 / 实例加载与 activate/deactivate 往返单测；燃料计量（`consume_fuel` + 单次调用预算，实例化前先注入预算）与陷阱归类（OutOfFuel/Interrupt→`Timeout`，其余 trap→`Plugin`），死循环/`unreachable` WAT 单测；Linker→Caller→Store 状态通路与计数宿主函数，实例间状态隔离单测；上下文挂载模型（ADR-0006，Store 持有 owned 转发器 + `attach_context` 接缝），`request_capability` / `notify` / `set_badge` / `set_progress` / `set_preview_actions` / `storage.set` / `storage.remove` / `storage.get` 经转发器转发，授予/拒绝/未装配 deny-by-default、通知与数值/按钮向量/存储写入删除读取到达录制上下文的 WAT 单测（出参走缓冲区 + 长度回写，覆盖命中/未命中/容量不足）；shell 装配层按插件 owned 上下文对齐：注册表条目装配 `HostPluginContext`（私有存储 + 权限检查点），挂载适配器时经 core `Plugin::attach_context` 接缝交付，含命名空间存储读写与 deny-by-default 注册表单测；core `Plugin` 适配器 trait、`Manifest`、权限/钩子/配额决策模型。
 **被阻塞条目**：
 - A1.2 双 rustc 版本互通验证
 - A1.3 插件崩溃隔离故障注入验证

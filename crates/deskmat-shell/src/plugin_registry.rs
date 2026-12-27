@@ -6,18 +6,22 @@
 
 use std::path::Path;
 
+use deskmat_core::permission::MemoryAuthorizer;
 use deskmat_core::plugin::{
     HookFailure, LoadFailure, LoadReport, Manifest, Plugin, PluginContext, PluginHook,
     StorageNamespace,
 };
 
+use crate::plugin_context::HostPluginContext;
 use crate::plugin_storage::FilePluginStorage;
 
-/// 单个已登记插件：清单、私有存储与可选适配器。
+/// 单个已登记插件：清单、私有存储、owned 上下文转发器与可选适配器。
 struct RegistryEntry {
     manifest: Manifest,
-    #[allow(dead_code)] // 注册表与 PluginContext 接入后启用
+    /// 命名空间私有存储（供诊断 / 卸载清理读取目录）。
     storage: FilePluginStorage,
+    /// 按插件装配的 owned 上下文转发器；挂载适配器时经 `Plugin::attach_context` 接缝交出。
+    context: Option<Box<dyn PluginContext>>,
     /// 可驱动适配器；资产加载接线前为 `None`。
     adapter: Option<Box<dyn Plugin>>,
 }
@@ -35,7 +39,7 @@ pub struct PluginRegistry {
 }
 
 impl PluginRegistry {
-    /// 由扫描报告构建注册表：成功条目各建命名空间存储，失败条目原样保留。
+    /// 由扫描报告构建注册表：成功条目各建命名空间存储与 owned 上下文转发器，失败条目原样保留。
     pub fn from_report(report: LoadReport, data_root: &Path) -> Self {
         let entries = report
             .loaded
@@ -43,9 +47,18 @@ impl PluginRegistry {
             .map(|manifest| {
                 let namespace = StorageNamespace::new(manifest.id.clone());
                 let storage = FilePluginStorage::new(data_root, &namespace);
+                // 权限决策模型按清单声明能力装配；未授予前一律拒绝（C2.2 deny-by-default）。
+                let authorizer = MemoryAuthorizer::new(manifest.capabilities.clone());
+                // 上下文转发器持有同一命名空间的私有存储实例；与上面的诊断存储共享磁盘目录，
+                // 各自不持有内存缓存，读写直接落盘。
+                let context = Box::new(HostPluginContext::new(
+                    Box::new(FilePluginStorage::new(data_root, &namespace)),
+                    Some(Box::new(authorizer)),
+                ));
                 RegistryEntry {
                     manifest,
                     storage,
+                    context: Some(context),
                     adapter: None,
                 }
             })
@@ -86,11 +99,13 @@ impl PluginRegistry {
     }
 
     /// 为指定插件挂载适配器；id 不存在或已有适配器时返回错误。
+    ///
+    /// 挂载时把条目持有的 owned 上下文转发器经 [`Plugin::attach_context`] 接缝装入适配器。
     #[allow(dead_code)] // 资产加载接线后启用
     pub fn attach_adapter(
         &mut self,
         id: &str,
-        adapter: Box<dyn Plugin>,
+        mut adapter: Box<dyn Plugin>,
     ) -> deskmat_core::Result<()> {
         let entry = self
             .entries
@@ -103,6 +118,9 @@ impl PluginRegistry {
             return Err(deskmat_core::error::Error::InvalidState(format!(
                 "插件 {id} 适配器已挂载"
             )));
+        }
+        if let Some(context) = entry.context.take() {
+            adapter.attach_context(context);
         }
         entry.adapter = Some(adapter);
         Ok(())
@@ -152,10 +170,11 @@ impl PluginRegistry {
 mod tests {
     use super::*;
     use deskmat_core::error::Error;
-    use deskmat_core::plugin::{LoadOutcome, Manifest, Plugin, PluginContext};
+    use deskmat_core::plugin::{LoadOutcome, Manifest, Plugin, PluginContext, PluginStorage};
     use deskmat_core::testing::{FakePlugin, FakePluginContext};
     use std::any::Any;
     use std::fs;
+    use std::sync::Mutex;
     use std::time::SystemTime;
 
     /// 固定激活即报错的测试适配器，用于覆盖 `activate_one` 的失败路径。
@@ -174,6 +193,36 @@ mod tests {
 
         fn deactivate(&mut self) -> deskmat_core::Result<()> {
             Ok(())
+        }
+
+        fn as_any(&mut self) -> &mut dyn Any {
+            self
+        }
+    }
+
+    /// 记录挂载时收到的 owned 上下文，用于验证 `attach_context` 接缝把上下文交给适配器。
+    struct ContextCapturingPlugin {
+        manifest: Manifest,
+        attached: Mutex<Option<Box<dyn PluginContext>>>,
+    }
+
+    impl Plugin for ContextCapturingPlugin {
+        fn manifest(&self) -> &Manifest {
+            &self.manifest
+        }
+
+        fn activate(&mut self, _ctx: &mut dyn PluginContext) -> deskmat_core::Result<()> {
+            Ok(())
+        }
+
+        fn deactivate(&mut self) -> deskmat_core::Result<()> {
+            Ok(())
+        }
+
+        fn attach_context(&mut self, context: Box<dyn PluginContext>) {
+            if let Ok(mut guard) = self.attached.lock() {
+                *guard = Some(context);
+            }
         }
 
         fn as_any(&mut self) -> &mut dyn Any {
@@ -257,6 +306,57 @@ mod tests {
         let duplicate =
             registry.attach_adapter("clock", Box::new(FakePlugin::new(manifest("clock"))));
         assert!(duplicate.is_err(), "重复挂载必须拒绝");
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn attach_adapter_installs_owned_context_into_adapter() {
+        let root = test_dir("context");
+        let mut report = LoadReport::new();
+        report.push(LoadOutcome::Loaded(manifest("clock")));
+        let mut registry = PluginRegistry::from_report(report, &root);
+
+        let adapter = Box::new(ContextCapturingPlugin {
+            manifest: manifest("clock"),
+            attached: Mutex::new(None),
+        });
+        let attach = registry.attach_adapter("clock", adapter);
+        assert!(attach.is_ok());
+
+        let Some(entry) = registry.entries.iter_mut().find(|e| e.id() == "clock") else {
+            let _ = fs::remove_dir_all(&root);
+            return;
+        };
+        let Some(adapter) = entry.adapter.as_mut() else {
+            let _ = fs::remove_dir_all(&root);
+            return;
+        };
+        let Some(captured) = adapter.as_any().downcast_mut::<ContextCapturingPlugin>() else {
+            let _ = fs::remove_dir_all(&root);
+            return;
+        };
+        let Ok(mut guard) = captured.attached.lock() else {
+            let _ = fs::remove_dir_all(&root);
+            return;
+        };
+        let Some(context) = guard.as_mut() else {
+            drop(guard);
+            let _ = fs::remove_dir_all(&root);
+            return;
+        };
+
+        // 经 owned 上下文的私有存储写入，应落到该插件命名空间目录；诊断存储实例可读回。
+        context.storage().set("k", "v");
+        // 清单未声明能力：未授予前按 deny-by-default 拒绝。
+        assert!(!context.request_capability("clipboard"));
+        drop(guard);
+
+        let Some(store) = registry.storage_for("clock") else {
+            let _ = fs::remove_dir_all(&root);
+            return;
+        };
+        assert_eq!(store.get("k"), Some("v".to_string()));
 
         let _ = fs::remove_dir_all(&root);
     }

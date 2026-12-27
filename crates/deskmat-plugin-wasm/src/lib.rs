@@ -463,13 +463,18 @@ impl Plugin for WasmPlugin {
     }
 
     fn activate(&mut self, _ctx: &mut dyn PluginContext) -> deskmat_core::Result<()> {
-        // 宿主函数经 `attach_context` 装入 Store 的转发器访问上下文；`_ctx` 为上层激活上下文，
-        // 待注册表按插件持有 owned 上下文后与转发器对齐（ADR-0006 §5）。骨架阶段暂不使用。
+        // 宿主函数经 `attach_context` 装入 Store 的 owned 转发器访问上下文；`_ctx` 为激活批次
+        // 借用参数，trait 签名收敛待装配层对齐（ADR-0006 §5），骨架阶段暂不使用。
         Self::call_with_fuel(&mut self.store, &self.activate)
     }
 
     fn deactivate(&mut self) -> deskmat_core::Result<()> {
         Self::call_with_fuel(&mut self.store, &self.deactivate)
+    }
+
+    /// 满足 core 挂载接缝：把转发器装入实例 Store（委托给固有方法）。
+    fn attach_context(&mut self, context: Box<dyn PluginContext>) {
+        WasmPlugin::attach_context(self, context);
     }
 
     fn on_event(&mut self, _event: &str, _payload: &str) -> deskmat_core::Result<()> {
