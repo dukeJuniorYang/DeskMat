@@ -13,6 +13,7 @@ mod log;
 mod optional;
 mod plugin_dirs;
 mod plugin_loader;
+mod plugin_registry;
 mod plugin_storage;
 
 use deskmat_core::config::{ConfigStore, ValidatingConfigStore};
@@ -71,13 +72,15 @@ fn run() -> deskmat_core::error::Result<()> {
     tracing::debug!(entries = entry_count, "配置存储就绪");
 
     // C6：扫描用户插件目录，成功 / 失败条目归集到报告；单条失败不中断批次。
-    // 实例化、权限与隔离执行待插件运行时接线（ADR-0005）。
+    // 注册表为每个成功清单建立命名空间私有存储；适配器实例化待资产加载接线（ADR-0005）。
     let plugin_root = plugin_dirs::resolve_plugins_root();
+    let data_root = plugin_dirs::resolve_data_root();
     let plugin_report =
         plugin_loader::scan_plugins(&plugin_root, &plugin_loader::current_host_version());
+    let registry = plugin_registry::PluginRegistry::from_report(plugin_report, &data_root);
     tracing::debug!(
-        loaded = plugin_report.loaded_count(),
-        failed = plugin_report.failed_count(),
+        loaded = registry.loaded_ids().len(),
+        failed = registry.failures().len(),
         "插件扫描完成"
     );
 
