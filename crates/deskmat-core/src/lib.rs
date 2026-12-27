@@ -23,6 +23,7 @@
 //! | [`plugin`] | 插件契约与宿主上下文 |
 //! | [`bus`] | 模块间事件总线 |
 //! | [`dispatch`] | UI 线程投递与跨线程句柄 |
+//! | [`background`] | 后台任务登记、取消与关闭清理 |
 //! | [`lifecycle`] | 应用生命周期状态机 |
 //! | [`crash`] | 崩溃记录与安全模式恢复 |
 //! | [`diagnostic`] | 诊断快照模型与脱敏决策 |
@@ -38,6 +39,7 @@
 //! [`dispatch::AppBarHandle`] 投递，详见 [`dispatch`] 模块文档。
 
 pub mod appbar;
+pub mod background;
 pub mod bus;
 pub mod config;
 pub mod crash;
@@ -59,6 +61,10 @@ pub mod types;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
 
+pub use background::{
+    BackgroundCloseReport, BackgroundId, BackgroundJob, BackgroundOutcome, BackgroundRecord,
+    BackgroundRegistry, BackgroundState, CancellationToken, BACKGROUND_COLLECT_BUDGET,
+};
 pub use config::{
     ConfigChange, ConfigChangeSubscriber, ConfigMigration, ConfigSchema, ConfigSchemaEntry,
     ConfigStore, ConfigType, MigrationChain, ValidatingConfigStore, ValueRange, VersionedConfig,

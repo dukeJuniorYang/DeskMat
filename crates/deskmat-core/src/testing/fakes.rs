@@ -4,6 +4,10 @@
 //! 替身只实现契约要求的行为，**不做额外校验**——额外校验会让契约测试失去意义。
 
 use crate::appbar::AppBarHost;
+use crate::background::{
+    BackgroundCloseReport, BackgroundId, BackgroundJob, BackgroundOutcome, BackgroundRecord,
+    BackgroundRegistry, BackgroundState, CancellationToken,
+};
 use crate::bus::{AppEvent, EventPublisher, EventSubscriber};
 use crate::config::{ConfigChange, ConfigChangeSubscriber, ConfigMigration, ConfigStore};
 use crate::dispatch::{AppBarId, SurfaceId, UiDispatcher, UiHost, UiJob};
@@ -899,5 +903,133 @@ impl ConfigMigration for FakeConfigMigration {
             Some(transform) => transform(entries),
             None => Ok(()),
         }
+    }
+}
+
+/// 后台任务替身内部条目。
+#[derive(Debug)]
+struct BackgroundEntry {
+    name: String,
+    token: CancellationToken,
+    state: BackgroundState,
+}
+
+/// 内存实现的 [`BackgroundRegistry`]。
+///
+/// 只登记与记录取消 / 回收，不真正派生线程、不执行闭包；任务的真实生命周期由
+/// 真实注册表负责。替身里回收一律视为"预算内响应取消"，不产生 Abandoned 项。
+pub struct FakeBackgroundRegistry {
+    next: u64,
+    tasks: BTreeMap<BackgroundId, BackgroundEntry>,
+    cancelled: Vec<BackgroundId>,
+    last_report: Option<BackgroundCloseReport>,
+}
+
+impl std::fmt::Debug for FakeBackgroundRegistry {
+    /// 任务闭包不实现 `Debug`，只打印存活数量与已取消编号。
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FakeBackgroundRegistry")
+            .field("active", &self.tasks.len())
+            .field("cancelled", &self.cancelled)
+            .finish_non_exhaustive()
+    }
+}
+
+impl FakeBackgroundRegistry {
+    /// 创建空注册表。
+    pub fn new() -> Self {
+        Self {
+            next: 0,
+            tasks: BTreeMap::new(),
+            cancelled: Vec::new(),
+            last_report: None,
+        }
+    }
+
+    /// 当前尚未回收的任务数量。
+    pub fn active_count(&self) -> usize {
+        self.tasks.len()
+    }
+
+    /// 存活任务编号，按字典序。
+    pub fn active_ids(&self) -> Vec<BackgroundId> {
+        self.tasks.keys().copied().collect()
+    }
+
+    /// 已取消的任务编号，按取消顺序。
+    pub fn cancelled_ids(&self) -> &[BackgroundId] {
+        &self.cancelled
+    }
+
+    /// 最近一次回收汇总；尚未回收过时为 `None`。
+    pub fn last_report(&self) -> Option<&BackgroundCloseReport> {
+        self.last_report.as_ref()
+    }
+}
+
+impl Default for FakeBackgroundRegistry {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl BackgroundRegistry for FakeBackgroundRegistry {
+    fn spawn(&mut self, name: String, _job: BackgroundJob) -> Result<BackgroundId> {
+        let id = BackgroundId::new(self.next);
+        self.next += 1;
+        self.tasks.insert(
+            id,
+            BackgroundEntry {
+                name,
+                token: CancellationToken::new(),
+                state: BackgroundState::Queued,
+            },
+        );
+        Ok(id)
+    }
+
+    fn cancel(&mut self, id: BackgroundId) -> Result<()> {
+        if let Some(entry) = self.tasks.get_mut(&id) {
+            entry.token.cancel();
+            entry.state = BackgroundState::Cancelling;
+            if !self.cancelled.contains(&id) {
+                self.cancelled.push(id);
+            }
+        }
+        Ok(())
+    }
+
+    fn cancel_all(&mut self) {
+        for entry in self.tasks.values_mut() {
+            entry.token.cancel();
+            entry.state = BackgroundState::Cancelling;
+        }
+    }
+
+    fn collect(&mut self, _budget: Duration) -> BackgroundCloseReport {
+        let taken = std::mem::take(&mut self.tasks);
+        let records: Vec<BackgroundRecord> = taken
+            .into_iter()
+            .map(|(id, entry)| BackgroundRecord {
+                id,
+                name: entry.name,
+                state: BackgroundState::Joined,
+                outcome: Some(BackgroundOutcome::Cancelled),
+                elapsed: Duration::ZERO,
+            })
+            .collect();
+        let abandoned = Vec::new();
+        let succeeded = abandoned.is_empty();
+        let report = BackgroundCloseReport {
+            succeeded,
+            abandoned: abandoned.clone(),
+            records: records.clone(),
+        };
+        self.last_report = Some(report.clone());
+        report
+    }
+
+    fn active_count(&self) -> usize {
+        self.tasks.len()
     }
 }

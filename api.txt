@@ -16,9 +16,11 @@
 #[non_exhaustive] pub enum deskmat_core::plugin::PluginLayer
 #[non_exhaustive] pub enum deskmat_core::plugin::PreviewKind
 #[non_exhaustive] pub enum deskmat_core::request::RequestCode
+#[non_exhaustive] pub struct deskmat_core::BackgroundId(pub u64)
 #[non_exhaustive] pub struct deskmat_core::ConfigChange
 #[non_exhaustive] pub struct deskmat_core::Rect
 #[non_exhaustive] pub struct deskmat_core::TaskId(pub u64)
+#[non_exhaustive] pub struct deskmat_core::background::BackgroundId(pub u64)
 #[non_exhaustive] pub struct deskmat_core::config::ConfigChange
 #[non_exhaustive] pub struct deskmat_core::dispatch::AppBarId(pub u64)
 #[non_exhaustive] pub struct deskmat_core::dispatch::SurfaceId(pub u64)
@@ -43,6 +45,10 @@ impl core::fmt::Debug for deskmat_core::startup::StartupOutcome
 impl core::fmt::Debug for deskmat_core::startup::StartupOutcome
 impl core::str::traits::FromStr for deskmat_core::log::Level
 impl core::str::traits::FromStr for deskmat_core::log::Level
+impl deskmat_core::background::BackgroundId
+impl deskmat_core::background::BackgroundId
+impl deskmat_core::background::CancellationToken
+impl deskmat_core::background::CancellationToken
 impl deskmat_core::bus::CustomEvent
 impl deskmat_core::bus::EventBus
 impl deskmat_core::bus::EventPublisher for deskmat_core::bus::EventBus
@@ -117,10 +123,12 @@ impl<S: deskmat_core::config::ConfigStore> deskmat_core::config::ConfigStore for
 impl<S: deskmat_core::config::ConfigStore> deskmat_core::config::ConfigStore for deskmat_core::config::ValidatingConfigStore<S>
 impl<S: deskmat_core::config::ConfigStore> deskmat_core::config::ValidatingConfigStore<S>
 impl<S: deskmat_core::config::ConfigStore> deskmat_core::config::ValidatingConfigStore<S>
+pub const deskmat_core::BACKGROUND_COLLECT_BUDGET: core::time::Duration
 pub const deskmat_core::FORWARD_TIMEOUT: core::time::Duration
 pub const deskmat_core::REDACTED: &str
 pub const deskmat_core::SAFE_MODE_THRESHOLD: u32
 pub const deskmat_core::SHUTDOWN_ACTION_TIMEOUT: core::time::Duration
+pub const deskmat_core::background::BACKGROUND_COLLECT_BUDGET: core::time::Duration
 pub const deskmat_core::bus::EVENT_QUEUE_CAPACITY: usize
 pub const deskmat_core::crash::SAFE_MODE_THRESHOLD: u32
 pub const deskmat_core::diagnostic::REDACTED: &str
@@ -140,6 +148,22 @@ pub deskmat_core::AppState::SafeMode
 pub deskmat_core::AppState::ShuttingDown
 pub deskmat_core::AppState::Starting
 pub deskmat_core::AppState::Suspended
+pub deskmat_core::BackgroundCloseReport::abandoned: alloc::vec::Vec<deskmat_core::background::BackgroundId>
+pub deskmat_core::BackgroundCloseReport::records: alloc::vec::Vec<deskmat_core::background::BackgroundRecord>
+pub deskmat_core::BackgroundCloseReport::succeeded: bool
+pub deskmat_core::BackgroundOutcome::Abandoned
+pub deskmat_core::BackgroundOutcome::Cancelled
+pub deskmat_core::BackgroundOutcome::Completed
+pub deskmat_core::BackgroundRecord::elapsed: core::time::Duration
+pub deskmat_core::BackgroundRecord::id: deskmat_core::background::BackgroundId
+pub deskmat_core::BackgroundRecord::name: alloc::string::String
+pub deskmat_core::BackgroundRecord::outcome: core::option::Option<deskmat_core::background::BackgroundOutcome>
+pub deskmat_core::BackgroundRecord::state: deskmat_core::background::BackgroundState
+pub deskmat_core::BackgroundState::Abandoned
+pub deskmat_core::BackgroundState::Cancelling
+pub deskmat_core::BackgroundState::Joined
+pub deskmat_core::BackgroundState::Queued
+pub deskmat_core::BackgroundState::Running
 pub deskmat_core::ConfigChange::key: alloc::string::String
 pub deskmat_core::ConfigChange::new_value: core::option::Option<alloc::string::String>
 pub deskmat_core::ConfigChange::old_value: core::option::Option<alloc::string::String>
@@ -254,6 +278,22 @@ pub deskmat_core::ValueRange::MinMax::min: f64
 pub deskmat_core::ValueRange::Variants(alloc::vec::Vec<alloc::string::String>)
 pub deskmat_core::VersionedConfig::entries: alloc::collections::btree::map::BTreeMap<alloc::string::String, alloc::string::String>
 pub deskmat_core::VersionedConfig::version: u32
+pub deskmat_core::background::BackgroundCloseReport::abandoned: alloc::vec::Vec<deskmat_core::background::BackgroundId>
+pub deskmat_core::background::BackgroundCloseReport::records: alloc::vec::Vec<deskmat_core::background::BackgroundRecord>
+pub deskmat_core::background::BackgroundCloseReport::succeeded: bool
+pub deskmat_core::background::BackgroundOutcome::Abandoned
+pub deskmat_core::background::BackgroundOutcome::Cancelled
+pub deskmat_core::background::BackgroundOutcome::Completed
+pub deskmat_core::background::BackgroundRecord::elapsed: core::time::Duration
+pub deskmat_core::background::BackgroundRecord::id: deskmat_core::background::BackgroundId
+pub deskmat_core::background::BackgroundRecord::name: alloc::string::String
+pub deskmat_core::background::BackgroundRecord::outcome: core::option::Option<deskmat_core::background::BackgroundOutcome>
+pub deskmat_core::background::BackgroundRecord::state: deskmat_core::background::BackgroundState
+pub deskmat_core::background::BackgroundState::Abandoned
+pub deskmat_core::background::BackgroundState::Cancelling
+pub deskmat_core::background::BackgroundState::Joined
+pub deskmat_core::background::BackgroundState::Queued
+pub deskmat_core::background::BackgroundState::Running
 pub deskmat_core::bus::AppEvent::Custom(deskmat_core::bus::CustomEvent)
 pub deskmat_core::bus::AppEvent::DisplayChanged
 pub deskmat_core::bus::AppEvent::PluginActivated(deskmat_core::bus::PluginActivated)
@@ -401,6 +441,8 @@ pub deskmat_core::types::Rect::x: i32
 pub deskmat_core::types::Rect::y: i32
 pub deskmat_core::types::ThemeMode::Dark
 pub deskmat_core::types::ThemeMode::Light
+pub enum deskmat_core::BackgroundOutcome
+pub enum deskmat_core::BackgroundState
 pub enum deskmat_core::ConfigType
 pub enum deskmat_core::Edge
 pub enum deskmat_core::ForwardResult
@@ -410,6 +452,8 @@ pub enum deskmat_core::ShutdownStatus
 pub enum deskmat_core::StepStatus
 pub enum deskmat_core::ThemeMode
 pub enum deskmat_core::ValueRange
+pub enum deskmat_core::background::BackgroundOutcome
+pub enum deskmat_core::background::BackgroundState
 pub enum deskmat_core::config::ConfigType
 pub enum deskmat_core::config::ValueRange
 pub enum deskmat_core::shutdown::ShutdownStatus
@@ -419,6 +463,11 @@ pub enum deskmat_core::single_instance::InstanceLock
 pub enum deskmat_core::startup::StepStatus
 pub enum deskmat_core::types::Edge
 pub enum deskmat_core::types::ThemeMode
+pub fn deskmat_core::BackgroundRegistry::active_count(&self) -> usize
+pub fn deskmat_core::BackgroundRegistry::cancel(&mut self, deskmat_core::background::BackgroundId) -> deskmat_core::error::Result<()>
+pub fn deskmat_core::BackgroundRegistry::cancel_all(&mut self)
+pub fn deskmat_core::BackgroundRegistry::collect(&mut self, core::time::Duration) -> deskmat_core::background::BackgroundCloseReport
+pub fn deskmat_core::BackgroundRegistry::spawn(&mut self, alloc::string::String, deskmat_core::background::BackgroundJob) -> deskmat_core::error::Result<deskmat_core::background::BackgroundId>
 pub fn deskmat_core::ConfigChangeSubscriber::try_recv(&mut self) -> core::option::Option<deskmat_core::config::ConfigChange>
 pub fn deskmat_core::ConfigMigration::apply(&self, &mut alloc::collections::btree::map::BTreeMap<alloc::string::String, alloc::string::String>) -> deskmat_core::error::Result<()>
 pub fn deskmat_core::ConfigMigration::source_version(&self) -> u32
@@ -441,6 +490,19 @@ pub fn deskmat_core::appbar::AppBarHost::register(&mut self, deskmat_core::types
 pub fn deskmat_core::appbar::AppBarHost::set_auto_hide(&mut self, bool) -> deskmat_core::error::Result<()>
 pub fn deskmat_core::appbar::AppBarHost::set_bounds(&mut self, deskmat_core::types::Rect) -> deskmat_core::error::Result<()>
 pub fn deskmat_core::appbar::AppBarHost::unregister(&mut self) -> deskmat_core::error::Result<()>
+pub fn deskmat_core::background::BackgroundId::new(u64) -> Self
+pub fn deskmat_core::background::BackgroundId::new(u64) -> Self
+pub fn deskmat_core::background::BackgroundRegistry::active_count(&self) -> usize
+pub fn deskmat_core::background::BackgroundRegistry::cancel(&mut self, deskmat_core::background::BackgroundId) -> deskmat_core::error::Result<()>
+pub fn deskmat_core::background::BackgroundRegistry::cancel_all(&mut self)
+pub fn deskmat_core::background::BackgroundRegistry::collect(&mut self, core::time::Duration) -> deskmat_core::background::BackgroundCloseReport
+pub fn deskmat_core::background::BackgroundRegistry::spawn(&mut self, alloc::string::String, deskmat_core::background::BackgroundJob) -> deskmat_core::error::Result<deskmat_core::background::BackgroundId>
+pub fn deskmat_core::background::CancellationToken::cancel(&self)
+pub fn deskmat_core::background::CancellationToken::cancel(&self)
+pub fn deskmat_core::background::CancellationToken::is_cancelled(&self) -> bool
+pub fn deskmat_core::background::CancellationToken::is_cancelled(&self) -> bool
+pub fn deskmat_core::background::CancellationToken::new() -> Self
+pub fn deskmat_core::background::CancellationToken::new() -> Self
 pub fn deskmat_core::bus::CustomEvent::new(impl core::convert::Into<alloc::string::String>, impl core::convert::Into<alloc::string::String>) -> Self
 pub fn deskmat_core::bus::EventBus::default() -> Self
 pub fn deskmat_core::bus::EventBus::dropped_count(&self) -> usize
@@ -697,6 +759,7 @@ pub fn deskmat_core::types::Rect::new(i32, i32, i32, i32) -> Self
 pub fn deskmat_core::types::Rect::new(i32, i32, i32, i32) -> Self
 pub mod deskmat_core
 pub mod deskmat_core::appbar
+pub mod deskmat_core::background
 pub mod deskmat_core::bus
 pub mod deskmat_core::config
 pub mod deskmat_core::crash
@@ -716,6 +779,9 @@ pub mod deskmat_core::theme
 pub mod deskmat_core::types
 pub struct deskmat_core::AppBarHandle
 pub struct deskmat_core::AppIntent
+pub struct deskmat_core::BackgroundCloseReport
+pub struct deskmat_core::BackgroundRecord
+pub struct deskmat_core::CancellationToken
 pub struct deskmat_core::ConfigEntry
 pub struct deskmat_core::ConfigSchema
 pub struct deskmat_core::ConfigSchemaEntry
@@ -745,6 +811,9 @@ pub struct deskmat_core::SurfaceHandle
 pub struct deskmat_core::SystemInfo
 pub struct deskmat_core::ValidatingConfigStore<S>
 pub struct deskmat_core::VersionedConfig
+pub struct deskmat_core::background::BackgroundCloseReport
+pub struct deskmat_core::background::BackgroundRecord
+pub struct deskmat_core::background::CancellationToken
 pub struct deskmat_core::bus::CustomEvent
 pub struct deskmat_core::bus::EventBus
 pub struct deskmat_core::bus::PluginActivated
@@ -780,6 +849,7 @@ pub struct deskmat_core::startup::StartupOutcome
 pub struct deskmat_core::startup::StartupStep
 pub struct deskmat_core::startup::StepRecord
 pub struct deskmat_core::startup::StepResult
+pub trait deskmat_core::BackgroundRegistry: core::marker::Send
 pub trait deskmat_core::ConfigChangeSubscriber: core::marker::Send
 pub trait deskmat_core::ConfigMigration: core::marker::Send
 pub trait deskmat_core::ConfigStore: core::marker::Send
@@ -789,6 +859,7 @@ pub trait deskmat_core::SingleInstanceGuard
 pub trait deskmat_core::UiDispatcher: core::marker::Send + core::marker::Sync
 pub trait deskmat_core::UiHost
 pub trait deskmat_core::appbar::AppBarHost
+pub trait deskmat_core::background::BackgroundRegistry: core::marker::Send
 pub trait deskmat_core::bus::EventPublisher: core::marker::Send + core::marker::Sync
 pub trait deskmat_core::bus::EventSubscriber: core::marker::Send
 pub trait deskmat_core::config::ConfigChangeSubscriber: core::marker::Send
@@ -804,8 +875,10 @@ pub trait deskmat_core::single_instance::IntentForwarder
 pub trait deskmat_core::single_instance::SingleInstanceGuard
 pub trait deskmat_core::surface::Surface
 pub trait deskmat_core::theme::ThemeSource: core::marker::Send + core::marker::Sync
+pub type deskmat_core::BackgroundJob = alloc::boxed::Box<(dyn core::ops::function::FnOnce(&deskmat_core::background::CancellationToken) + core::marker::Send + 'static)>
 pub type deskmat_core::Result<T> = core::result::Result<T, deskmat_core::error::Error>
 pub type deskmat_core::ScheduledJob = alloc::boxed::Box<(dyn core::ops::function::Fn() + core::marker::Send + 'static)>
+pub type deskmat_core::background::BackgroundJob = alloc::boxed::Box<(dyn core::ops::function::FnOnce(&deskmat_core::background::CancellationToken) + core::marker::Send + 'static)>
 pub type deskmat_core::dispatch::UiJob = alloc::boxed::Box<(dyn core::ops::function::FnOnce(&mut dyn deskmat_core::dispatch::UiHost) + core::marker::Send + 'static)>
 pub type deskmat_core::error::Result<T> = core::result::Result<T, deskmat_core::error::Error>
 pub type deskmat_core::log::Level::Err = ()

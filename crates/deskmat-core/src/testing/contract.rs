@@ -6,6 +6,7 @@
 //! - 断言消息写清"违反了哪条约定"，失败时不需要回溯测试代码。
 
 use crate::appbar::AppBarHost;
+use crate::background::{BackgroundId, BackgroundRegistry};
 use crate::bus::{AppEvent, CustomEvent, EventBus, EventPublisher, EventSubscriber};
 use crate::config::{ConfigChangeSubscriber, ConfigMigration, ConfigStore};
 use crate::dispatch::{AppBarId, SurfaceId, UiDispatcher, UiHost};
@@ -245,6 +246,46 @@ pub fn scheduler_contract(scheduler: &mut dyn Scheduler) {
     assert!(scheduler.cancel(first_id).is_ok(), "重复取消必须幂等成功");
 }
 
+/// [`BackgroundRegistry`] 契约。
+///
+/// 覆盖：登记返回独立标识、取消已注册任务成功、取消不存在 / 重复取消幂等、
+/// `collect` 后存活数清零、重复回收幂等。真实注册表的 Abandoned 判定由其自身测试覆盖。
+pub fn background_registry_contract(reg: &mut dyn BackgroundRegistry) {
+    let first = reg.spawn("a".to_string(), Box::new(|_| {}));
+    let second = reg.spawn("b".to_string(), Box::new(|_| {}));
+    assert!(first.is_ok(), "登记必须成功");
+    assert!(second.is_ok(), "登记必须成功");
+    let first_id = match first {
+        Ok(id) => id,
+        Err(_) => return,
+    };
+    let second_id = match second {
+        Ok(id) => id,
+        Err(_) => return,
+    };
+    assert_ne!(first_id, second_id, "每次登记必须返回独立标识");
+    assert_eq!(reg.active_count(), 2, "登记后存活数应为 2");
+
+    assert!(reg.cancel(first_id).is_ok(), "取消已注册任务必须成功");
+    assert!(
+        reg.cancel(BackgroundId::new(999_999)).is_ok(),
+        "取消不存在的任务必须幂等成功"
+    );
+    assert!(reg.cancel(first_id).is_ok(), "重复取消必须幂等成功");
+
+    let report = reg.collect(Duration::from_secs(1));
+    assert_eq!(report.records.len(), 2, "回收记录应覆盖全部存活任务");
+    assert!(report.abandoned.is_empty(), "契约实现不得遗留 Abandoned 项");
+    assert!(report.succeeded, "回收后不应遗留需要强制回收的任务");
+    assert_eq!(reg.active_count(), 0, "回收后存活数必须清零");
+
+    let repeated = reg.collect(Duration::from_secs(1));
+    assert!(
+        repeated.records.is_empty(),
+        "重复回收必须幂等，不再产生记录"
+    );
+}
+
 /// [`EventSubscriber`] 契约。
 ///
 /// 只覆盖订阅者自身可观测的部分：空队列立即返回 `None`（非阻塞）；
@@ -389,9 +430,10 @@ mod tests {
     use crate::plugin::Manifest;
     use crate::single_instance::{ForwardResult, InstanceLock};
     use crate::testing::{
-        FakeAppBar, FakeConfigMigration, FakeConfigStore, FakeEventPublisher, FakeEventSubscriber,
-        FakeIntentForwarder, FakePlugin, FakePluginContext, FakePluginStorage, FakeScheduler,
-        FakeSingleInstanceGuard, FakeSurface, FakeThemeSource, FakeUiDispatcher, FakeUiHost,
+        FakeAppBar, FakeBackgroundRegistry, FakeConfigMigration, FakeConfigStore,
+        FakeEventPublisher, FakeEventSubscriber, FakeIntentForwarder, FakePlugin,
+        FakePluginContext, FakePluginStorage, FakeScheduler, FakeSingleInstanceGuard, FakeSurface,
+        FakeThemeSource, FakeUiDispatcher, FakeUiHost,
     };
     use crate::theme::Theme;
     use crate::types::ThemeMode;
@@ -516,6 +558,13 @@ mod tests {
         scheduler_contract(&mut scheduler);
         assert_eq!(scheduler.len(), 1, "取消后只保留第二个任务");
         assert_eq!(scheduler.cancelled_ids(), &[TaskId::new(0)]);
+    }
+
+    #[test]
+    fn fake_background_registry_satisfies_contract() {
+        let mut registry = FakeBackgroundRegistry::new();
+        background_registry_contract(&mut registry);
+        assert_eq!(registry.active_count(), 0);
     }
 
     #[test]
