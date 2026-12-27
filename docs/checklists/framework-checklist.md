@@ -153,12 +153,15 @@ E1 日志 ──> E3 结构化字段 ──> E4 性能埋点
 
 ### C1 清单校验（P4）
 
-- [ ] **C1.1** 清单 schema 有版本
+- [~] **C1.1** 清单 schema 有版本
   - 验收：清单含 `manifestVersion` 字段，未知版本被拒绝并提示
-- [ ] **C1.2** 必填字段校验
+  - 落地：core `Manifest.manifest_version` + `MANIFEST_SCHEMA_VERSION`，`validate` 拒绝未知 schema 版本；原始 JSON schema 解析随 shell DTO 接入。
+- [~] **C1.2** 必填字段校验
   - 验收：缺少 `id` / `version` / `engines` 任一字段时，拒绝安装并指出缺失项
-- [ ] **C1.3** 兼容性检查
+  - 落地：core `Manifest::validate` 汇总缺失字段（id / display_name / 非法 version）， issues 逐项列出；原始缺字段解析随 shell 接入。
+- [~] **C1.3** 兼容性检查
   - 验收：`engines.deskmat` 不匹配时拒绝加载，错误信息包含宿主版本与要求的版本范围
+  - 落地：core `SemVer` 解析与 `satisfied_by` 兼容判断，不兼容时错误同时携带宿主版本与要求版本；区间串解析与加载期拒绝随 P4 接线。
 
 ### C2 权限执行（P4）
 
