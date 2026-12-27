@@ -258,6 +258,28 @@ mod tests {
     }
 
     #[test]
+    fn rejects_engines_version_mismatch() -> std::io::Result<()> {
+        let root = test_dir("compat");
+        let host = current_host_version();
+        let dir = root.join("clock");
+        write_manifest(
+            &dir,
+            r#"{ "id": "clock", "displayName": "时钟", "version": "1.0.0", "icon": "icon.png", "engines": { "deskmat": "99.0.0" } }"#,
+        )?;
+
+        let report = scan_plugins(&root, &host);
+        assert_eq!(report.loaded_count(), 0);
+        assert_eq!(report.failed_count(), 1);
+        let issue = report.failed[0].issues.join(";");
+        assert!(issue.contains("engines.deskmat"));
+        assert!(issue.contains("99.0.0"));
+        assert!(issue.contains(&host.to_string()));
+
+        let _ = fs::remove_dir_all(&root);
+        Ok(())
+    }
+
+    #[test]
     fn missing_root_yields_empty_report() {
         let root = test_dir("missing");
         let host = current_host_version();
