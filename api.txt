@@ -83,6 +83,7 @@ impl deskmat_core::diagnostic::ConfigEntry
 impl deskmat_core::diagnostic::ConfigEntry
 impl deskmat_core::diagnostic::DiagnosticSnapshot
 impl deskmat_core::diagnostic::DiagnosticSnapshot
+impl deskmat_core::diagnostic::FailedPlugin
 impl deskmat_core::dispatch::AppBarHandle
 impl deskmat_core::dispatch::AppBarHandle
 impl deskmat_core::dispatch::AppBarId
@@ -216,6 +217,7 @@ pub deskmat_core::CrashRecord::state: core::option::Option<deskmat_core::lifecyc
 pub deskmat_core::CrashRecord::timestamp: std::time::SystemTime
 pub deskmat_core::DiagnosticSnapshot::app_version: alloc::string::String
 pub deskmat_core::DiagnosticSnapshot::config: alloc::vec::Vec<deskmat_core::diagnostic::ConfigEntry>
+pub deskmat_core::DiagnosticSnapshot::failed_plugins: alloc::vec::Vec<deskmat_core::diagnostic::FailedPlugin>
 pub deskmat_core::DiagnosticSnapshot::logs: alloc::vec::Vec<deskmat_core::diagnostic::LogExcerpt>
 pub deskmat_core::DiagnosticSnapshot::plugins: alloc::vec::Vec<deskmat_core::diagnostic::LoadedPlugin>
 pub deskmat_core::DiagnosticSnapshot::system: deskmat_core::diagnostic::SystemInfo
@@ -368,9 +370,13 @@ pub deskmat_core::diagnostic::ConfigEntry::sensitive: bool
 pub deskmat_core::diagnostic::ConfigEntry::value: alloc::string::String
 pub deskmat_core::diagnostic::DiagnosticSnapshot::app_version: alloc::string::String
 pub deskmat_core::diagnostic::DiagnosticSnapshot::config: alloc::vec::Vec<deskmat_core::diagnostic::ConfigEntry>
+pub deskmat_core::diagnostic::DiagnosticSnapshot::failed_plugins: alloc::vec::Vec<deskmat_core::diagnostic::FailedPlugin>
 pub deskmat_core::diagnostic::DiagnosticSnapshot::logs: alloc::vec::Vec<deskmat_core::diagnostic::LogExcerpt>
 pub deskmat_core::diagnostic::DiagnosticSnapshot::plugins: alloc::vec::Vec<deskmat_core::diagnostic::LoadedPlugin>
 pub deskmat_core::diagnostic::DiagnosticSnapshot::system: deskmat_core::diagnostic::SystemInfo
+pub deskmat_core::diagnostic::FailedPlugin::id: core::option::Option<alloc::string::String>
+pub deskmat_core::diagnostic::FailedPlugin::issues: alloc::vec::Vec<alloc::string::String>
+pub deskmat_core::diagnostic::FailedPlugin::source: alloc::string::String
 pub deskmat_core::diagnostic::LoadedPlugin::id: alloc::string::String
 pub deskmat_core::diagnostic::LoadedPlugin::name: alloc::string::String
 pub deskmat_core::diagnostic::LoadedPlugin::version: alloc::string::String
@@ -674,6 +680,7 @@ pub fn deskmat_core::diagnostic::DiagnosticSnapshot::new(impl core::convert::Int
 pub fn deskmat_core::diagnostic::DiagnosticSnapshot::new(impl core::convert::Into<alloc::string::String>, deskmat_core::diagnostic::SystemInfo) -> Self
 pub fn deskmat_core::diagnostic::DiagnosticSnapshot::sanitized(&self, &[alloc::string::String]) -> Self
 pub fn deskmat_core::diagnostic::DiagnosticSnapshot::sanitized(&self, &[alloc::string::String]) -> Self
+pub fn deskmat_core::diagnostic::FailedPlugin::new(core::option::Option<alloc::string::String>, impl core::convert::Into<alloc::string::String>, alloc::vec::Vec<alloc::string::String>) -> Self
 pub fn deskmat_core::diagnostic::is_sensitive_key(&str) -> bool
 pub fn deskmat_core::dispatch::AppBarHandle::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 pub fn deskmat_core::dispatch::AppBarHandle::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
@@ -971,6 +978,7 @@ pub struct deskmat_core::crash::CrashRecord
 pub struct deskmat_core::crash::CrashTracker
 pub struct deskmat_core::diagnostic::ConfigEntry
 pub struct deskmat_core::diagnostic::DiagnosticSnapshot
+pub struct deskmat_core::diagnostic::FailedPlugin
 pub struct deskmat_core::diagnostic::LoadedPlugin
 pub struct deskmat_core::diagnostic::LogExcerpt
 pub struct deskmat_core::diagnostic::SystemInfo

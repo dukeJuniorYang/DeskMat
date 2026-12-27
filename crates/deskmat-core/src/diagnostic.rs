@@ -55,6 +55,28 @@ pub struct LoadedPlugin {
     pub version: String,
 }
 
+/// 未能加载的插件概要（来源 / id / 失败原因）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FailedPlugin {
+    /// 解析出的插件 id（清单缺 id 时为 `None`）。
+    pub id: Option<String>,
+    /// 清单来源（目录名 / 文件名）。
+    pub source: String,
+    /// 失败原因明细。
+    pub issues: Vec<String>,
+}
+
+impl FailedPlugin {
+    /// 构造一条未加载插件概要。
+    pub fn new(id: Option<String>, source: impl Into<String>, issues: Vec<String>) -> Self {
+        Self {
+            id,
+            source: source.into(),
+            issues,
+        }
+    }
+}
+
 /// 一条配置项；`sensitive` 显式标记敏感字段，与 [`is_sensitive_key`] 判定叠加。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConfigEntry {
@@ -116,6 +138,8 @@ pub struct DiagnosticSnapshot {
     pub system: SystemInfo,
     /// 已加载插件概要。
     pub plugins: Vec<LoadedPlugin>,
+    /// 未能加载插件概要。
+    pub failed_plugins: Vec<FailedPlugin>,
     /// 配置项（脱敏前）。
     pub config: Vec<ConfigEntry>,
     /// 最近日志片段（脱敏前）。
@@ -129,6 +153,7 @@ impl DiagnosticSnapshot {
             app_version: app_version.into(),
             system,
             plugins: Vec::new(),
+            failed_plugins: Vec::new(),
             config: Vec::new(),
             logs: Vec::new(),
         }
@@ -142,6 +167,7 @@ impl DiagnosticSnapshot {
             app_version: self.app_version.clone(),
             system: self.system.clone(),
             plugins: self.plugins.clone(),
+            failed_plugins: self.failed_plugins.clone(),
             config: self
                 .config
                 .iter()
