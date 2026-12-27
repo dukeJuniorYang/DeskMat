@@ -10,6 +10,7 @@
 //! - 插件只通过 [`PluginContext`] 与宿主交互，不直接持有任何平台句柄。
 //! - 宿主通过 [`Plugin`] 适配器按层分发生命周期。
 
+use crate::bus::AppEvent;
 use crate::config::ConfigChange;
 use crate::error::{Error, Result};
 use std::any::Any;
@@ -599,8 +600,11 @@ pub trait Plugin: Send {
     /// 与借用参数指向同一实例）待装配层 owned 上下文就位后再决策，见 ADR-0006 §5。
     fn attach_context(&mut self, _context: Box<dyn PluginContext>) {}
 
-    /// 处理来自其他插件或宿主的事件。
-    fn on_event(&mut self, _event: &str, _payload: &str) -> Result<()> {
+    /// 收到来自宿主或其他插件的类型化事件（A3.1 事件目录）。
+    ///
+    /// 默认空实现；适配器按 [`AppEvent`] 变体分发。跨边界（WASM / L2 / L3）的事件名与
+    /// 负载编码由各适配器负责，core 只在内部边界传纯 Rust 数据模型（A3.2）。
+    fn on_app_event(&mut self, _event: &AppEvent) -> Result<()> {
         Ok(())
     }
 

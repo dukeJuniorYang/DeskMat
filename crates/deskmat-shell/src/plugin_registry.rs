@@ -6,6 +6,7 @@
 
 use std::path::Path;
 
+use deskmat_core::bus::AppEvent;
 use deskmat_core::permission::MemoryAuthorizer;
 use deskmat_core::plugin::{
     HookFailure, LoadFailure, LoadReport, Manifest, Plugin, PluginContext, PluginHook,
@@ -164,11 +165,62 @@ impl PluginRegistry {
             )),
         }
     }
+
+    /// 把类型化事件派发给已挂载适配器（A3.1 事件目录）。
+    ///
+    /// 定向事件（`PluginActivated` / `PluginPreviewRequested`）只投给负载指定的插件；其余
+    /// 事件广播给全部已挂载适配器。单条适配器失败记入 [`HookFailure`]，不中断其余条目；
+    /// 未登记 id、未挂载适配器的条目跳过且不记失败（与 `activate_one` 语义一致）。
+    #[allow(dead_code)] // 运行时事件订阅接线后启用
+    pub fn dispatch_event(&mut self, event: &AppEvent) -> Vec<HookFailure> {
+        let mut failures = Vec::new();
+        match event {
+            AppEvent::PluginActivated(target) => {
+                self.dispatch_one(&target.plugin_id, event, &mut failures);
+            }
+            AppEvent::PluginPreviewRequested(target) => {
+                self.dispatch_one(&target.plugin_id, event, &mut failures);
+            }
+            _ => {
+                for entry in &mut self.entries {
+                    Self::dispatch_entry(entry, event, &mut failures);
+                }
+            }
+        }
+        failures
+    }
+
+    /// 定向派发：只投给指定 id 的已挂载适配器。
+    fn dispatch_one(&mut self, id: &str, event: &AppEvent, failures: &mut Vec<HookFailure>) {
+        let Some(entry) = self.entries.iter_mut().find(|entry| entry.id() == id) else {
+            return;
+        };
+        Self::dispatch_entry(entry, event, failures);
+    }
+
+    /// 单条目事件派发；适配器缺失时跳过，报错时归集失败记录。
+    fn dispatch_entry(
+        entry: &mut RegistryEntry,
+        event: &AppEvent,
+        failures: &mut Vec<HookFailure>,
+    ) {
+        let Some(adapter) = entry.adapter.as_mut() else {
+            return;
+        };
+        if let Err(err) = adapter.on_app_event(event) {
+            failures.push(HookFailure::new(
+                entry.id().to_string(),
+                PluginHook::OnEvent,
+                err.to_string(),
+            ));
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use deskmat_core::bus::{AppEvent, CustomEvent, PluginActivated, PluginPreviewRequested};
     use deskmat_core::error::Error;
     use deskmat_core::plugin::{LoadOutcome, Manifest, Plugin, PluginContext, PluginStorage};
     use deskmat_core::testing::{FakePlugin, FakePluginContext};
@@ -223,6 +275,33 @@ mod tests {
             if let Ok(mut guard) = self.attached.lock() {
                 *guard = Some(context);
             }
+        }
+
+        fn as_any(&mut self) -> &mut dyn Any {
+            self
+        }
+    }
+
+    /// 收到事件即报错的测试适配器，用于覆盖 `dispatch_event` 的失败归集路径。
+    struct EventFailingPlugin {
+        manifest: Manifest,
+    }
+
+    impl Plugin for EventFailingPlugin {
+        fn manifest(&self) -> &Manifest {
+            &self.manifest
+        }
+
+        fn activate(&mut self, _ctx: &mut dyn PluginContext) -> deskmat_core::Result<()> {
+            Ok(())
+        }
+
+        fn deactivate(&mut self) -> deskmat_core::Result<()> {
+            Ok(())
+        }
+
+        fn on_app_event(&mut self, _event: &AppEvent) -> deskmat_core::Result<()> {
+            Err(Error::InvalidArgument("模拟事件失败".into()))
         }
 
         fn as_any(&mut self) -> &mut dyn Any {
@@ -357,6 +436,117 @@ mod tests {
             return;
         };
         assert_eq!(store.get("k"), Some("v".to_string()));
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn dispatch_event_broadcasts_and_targets_by_plugin() {
+        let root = test_dir("dispatch");
+        let mut report = LoadReport::new();
+        report.push(LoadOutcome::Loaded(manifest("clock")));
+        report.push(LoadOutcome::Loaded(manifest("weather")));
+        let mut registry = PluginRegistry::from_report(report, &root);
+
+        assert!(registry
+            .attach_adapter("clock", Box::new(FakePlugin::new(manifest("clock"))))
+            .is_ok());
+        assert!(registry
+            .attach_adapter("weather", Box::new(FakePlugin::new(manifest("weather"))))
+            .is_ok());
+
+        // 广播事件：两个适配器都收到。
+        assert!(registry.dispatch_event(&AppEvent::ThemeChanged).is_empty());
+
+        // 定向事件：激活 / 预览请求各走单目标分支；未登记 id 跳过且不记失败。
+        assert!(registry
+            .dispatch_event(&AppEvent::PluginActivated(PluginActivated::new("clock")))
+            .is_empty());
+        assert!(registry
+            .dispatch_event(&AppEvent::PluginPreviewRequested(
+                PluginPreviewRequested::new("weather")
+            ))
+            .is_empty());
+        assert!(registry
+            .dispatch_event(&AppEvent::PluginActivated(PluginActivated::new("missing")))
+            .is_empty());
+
+        let clock_events = registry
+            .entries
+            .iter_mut()
+            .find(|e| e.id() == "clock")
+            .and_then(|e| e.adapter.as_mut())
+            .and_then(|a| a.as_any().downcast_mut::<FakePlugin>())
+            .map(|clock| clock.events().to_vec());
+        let Some(clock_events) = clock_events else {
+            let _ = fs::remove_dir_all(&root);
+            return;
+        };
+        let weather_events = registry
+            .entries
+            .iter_mut()
+            .find(|e| e.id() == "weather")
+            .and_then(|e| e.adapter.as_mut())
+            .and_then(|a| a.as_any().downcast_mut::<FakePlugin>())
+            .map(|weather| weather.events().to_vec());
+        let Some(weather_events) = weather_events else {
+            let _ = fs::remove_dir_all(&root);
+            return;
+        };
+
+        assert_eq!(clock_events.len(), 2);
+        assert!(matches!(clock_events[0], AppEvent::ThemeChanged));
+        assert!(matches!(clock_events[1], AppEvent::PluginActivated(_)));
+        assert_eq!(weather_events.len(), 2);
+        assert!(matches!(weather_events[0], AppEvent::ThemeChanged));
+        assert!(matches!(
+            weather_events[1],
+            AppEvent::PluginPreviewRequested(_)
+        ));
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn dispatch_event_collects_failure_without_aborting_others() {
+        let root = test_dir("dispatch-fail");
+        let mut report = LoadReport::new();
+        report.push(LoadOutcome::Loaded(manifest("clock")));
+        report.push(LoadOutcome::Loaded(manifest("weather")));
+        let mut registry = PluginRegistry::from_report(report, &root);
+        assert!(registry
+            .attach_adapter("clock", Box::new(FakePlugin::new(manifest("clock"))))
+            .is_ok());
+        assert!(registry
+            .attach_adapter(
+                "weather",
+                Box::new(EventFailingPlugin {
+                    manifest: manifest("weather")
+                })
+            )
+            .is_ok());
+
+        let failures =
+            registry.dispatch_event(&AppEvent::Custom(CustomEvent::new("tick", "payload")));
+        assert_eq!(failures.len(), 1);
+        let failure = &failures[0];
+        assert_eq!(failure.plugin_id, "weather");
+        assert_eq!(failure.hook, PluginHook::OnEvent);
+        assert!(failure.error.contains("模拟事件失败"));
+
+        // 报错适配器不影响其余条目：clock 仍收到事件。
+        let clock = registry
+            .entries
+            .iter_mut()
+            .find(|e| e.id() == "clock")
+            .and_then(|e| e.adapter.as_mut())
+            .and_then(|a| a.as_any().downcast_mut::<FakePlugin>());
+        let Some(clock) = clock else {
+            let _ = fs::remove_dir_all(&root);
+            return;
+        };
+        assert_eq!(clock.events().len(), 1);
+        assert!(matches!(clock.events()[0], AppEvent::Custom(_)));
 
         let _ = fs::remove_dir_all(&root);
     }

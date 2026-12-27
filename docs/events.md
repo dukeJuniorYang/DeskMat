@@ -9,7 +9,8 @@
   变体上直接传裸 `String`。唯一例外是 [`CustomEvent`] 信封，其 `body` 是序列化
   后的正文，由发布方与订阅方按各自 schema 自解释。
 - **core 不做序列化**：负载是纯 Rust 数据模型；落盘 / 跨进程 / 跨 WASM 边界的
-  传输格式由 shell 或插件边界负责（见 ADR-0002）。
+  传输格式由 shell 或插件边界负责（见 ADR-0002）。适配器侧事件入口为 core
+  `Plugin::on_app_event(&AppEvent)`；跨边界的事件名与负载编码由各层适配器负责。
 - **单向通知走总线**：需要"发出去并等结果"的调用不走事件，走
   [`Request`] / [`Response`] 信封（见文末「请求-响应」）。
 - 订阅方匹配 [`AppEvent`] 必须保留 `_` 分支：枚举标记 `#[non_exhaustive]`，
@@ -22,9 +23,9 @@
 | `ThemeChanged` | 无（unit） | — | 外壳启动 / 主题变更轮询 | 界面刷新、插件主题钩子 | 总线已就位；实际订阅派发待 UI 层 |
 | `DisplayChanged` | 无（unit） | — | 显示器 / DPI 变更监听 | 界面重排、AppBar 重定位 | 类型已定义；监听接线待后续 |
 | `QuitRequested` | 无（unit） | — | 用户退出动作 / 关闭消息 | 优雅关闭编排 | 总线已就位；关闭编排接线待后续 |
-| `PluginActivated(..)` | `PluginActivated` | `plugin_id: String` | 插件入口被点击 | 插件激活编排、界面反馈 | 类型已定义；注册表待落地 |
-| `PluginPreviewRequested(..)` | `PluginPreviewRequested` | `plugin_id: String` | 插件请求预览 | 预览面板 | 类型已定义；注册表待落地 |
-| `Custom(..)` | `CustomEvent` | `name: String`、`body: String` | 插件 / 宿主扩展事件 | 声明同名事件的模块 | 信封已就位；事件名注册表待落地 |
+| `PluginActivated(..)` | `PluginActivated` | `plugin_id: String` | 插件入口被点击 | 插件激活编排、界面反馈 | 注册表定向派发接缝已就位（单目标）；总线订阅与适配器事件投递接线待运行时 |
+| `PluginPreviewRequested(..)` | `PluginPreviewRequested` | `plugin_id: String` | 插件请求预览 | 预览面板 | 注册表定向派发接缝已就位（单目标）；总线订阅与适配器事件投递接线待运行时 |
+| `Custom(..)` | `CustomEvent` | `name: String`、`body: String` | 插件 / 宿主扩展事件 | 声明同名事件的模块 | 信封已就位；注册表广播派发接缝已就位；事件名注册表待落地 |
 
 ## 负载类型定义
 

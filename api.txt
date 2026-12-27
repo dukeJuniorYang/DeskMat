@@ -826,8 +826,8 @@ pub fn deskmat_core::plugin::Plugin::as_any(&mut self) -> &mut dyn core::any::An
 pub fn deskmat_core::plugin::Plugin::attach_context(&mut self, alloc::boxed::Box<dyn deskmat_core::plugin::PluginContext>)
 pub fn deskmat_core::plugin::Plugin::deactivate(&mut self) -> deskmat_core::error::Result<()>
 pub fn deskmat_core::plugin::Plugin::manifest(&self) -> &deskmat_core::plugin::Manifest
+pub fn deskmat_core::plugin::Plugin::on_app_event(&mut self, &deskmat_core::bus::AppEvent) -> deskmat_core::error::Result<()>
 pub fn deskmat_core::plugin::Plugin::on_config_changed(&mut self, &deskmat_core::config::ConfigChange) -> deskmat_core::error::Result<()>
-pub fn deskmat_core::plugin::Plugin::on_event(&mut self, &str, &str) -> deskmat_core::error::Result<()>
 pub fn deskmat_core::plugin::Plugin::on_resume(&mut self) -> deskmat_core::error::Result<()>
 pub fn deskmat_core::plugin::Plugin::on_suspend(&mut self) -> deskmat_core::error::Result<()>
 pub fn deskmat_core::plugin::Plugin::on_theme_changed(&mut self) -> deskmat_core::error::Result<()>

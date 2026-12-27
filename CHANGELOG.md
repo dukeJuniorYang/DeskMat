@@ -7,6 +7,9 @@
 
 ### 新增
 
+- **core（领域层）**：`Plugin::attach_context(Box<dyn PluginContext>)` 附加式默认接缝，供装配层把按插件持有的 owned 上下文转发器装入适配器；`Plugin::on_app_event(&AppEvent)` 类型化事件入口，对齐 A3.1 事件目录。
+- **shell（组装层）**：注册表条目按插件装配 `HostPluginContext`（命名空间私有存储 + 权限检查点），挂载适配器时经 `attach_context` 接缝交付；`PluginRegistry::dispatch_event` 按广播 / 定向单目标派发事件，单条失败归集为 `OnEvent` 钩子记录且不中断其余条目。
+
 ### 变更
 
 ### 废弃
@@ -18,6 +21,8 @@
 ### 安全
 
 ### 破坏性变更
+
+- **core `Plugin` 适配器 trait（内部接口，非第三方稳定 ABI）**：原松散字符串入口 `on_event(&str, &str)` 移除，替换为类型化 `on_app_event(&AppEvent)`。迁移：适配器实现者改为实现类型化入口，事件名与负载编码交由各层跨边界适配器负责；测试替身与契约断言已同步。pre-1.0 阶段不保留旧名兼容。
 
 ## [0.1.0] - 2026-12-27
 

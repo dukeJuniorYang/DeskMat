@@ -477,11 +477,6 @@ impl Plugin for WasmPlugin {
         WasmPlugin::attach_context(self, context);
     }
 
-    fn on_event(&mut self, _event: &str, _payload: &str) -> deskmat_core::Result<()> {
-        // L1 事件桥接待 host function 集落地；骨架先保留接口。
-        Ok(())
-    }
-
     fn as_any(&mut self) -> &mut dyn Any {
         self
     }

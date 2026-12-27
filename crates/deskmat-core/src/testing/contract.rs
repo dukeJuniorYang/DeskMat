@@ -441,7 +441,9 @@ pub fn plugin_contract(plugin: &mut dyn Plugin, ctx: &mut dyn PluginContext) {
     );
     assert!(plugin.on_theme_changed().is_ok(), "主题变更钩子必须成功");
     assert!(
-        plugin.on_event("tick", "payload").is_ok(),
+        plugin
+            .on_app_event(&AppEvent::Custom(CustomEvent::new("tick", "payload")))
+            .is_ok(),
         "事件投递必须成功"
     );
     assert!(plugin.deactivate().is_ok(), "停用必须成功");

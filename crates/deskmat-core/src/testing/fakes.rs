@@ -507,7 +507,7 @@ impl PluginContext for FakePluginContext {
 pub struct FakePlugin {
     manifest: Manifest,
     activated: bool,
-    events: Vec<String>,
+    events: Vec<AppEvent>,
     deactivations: usize,
 }
 
@@ -527,8 +527,8 @@ impl FakePlugin {
         self.activated
     }
 
-    /// 收到过的事件，格式为 `事件名:负载`。
-    pub fn events(&self) -> &[String] {
+    /// 收到过的类型化事件（按到达顺序）。
+    pub fn events(&self) -> &[AppEvent] {
         &self.events
     }
 
@@ -554,8 +554,8 @@ impl Plugin for FakePlugin {
         Ok(())
     }
 
-    fn on_event(&mut self, event: &str, payload: &str) -> Result<()> {
-        self.events.push(format!("{event}:{payload}"));
+    fn on_app_event(&mut self, event: &AppEvent) -> Result<()> {
+        self.events.push(event.clone());
         Ok(())
     }
 
