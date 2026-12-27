@@ -21,14 +21,15 @@
 //! 本 crate 不开 crate 级豁免；需要调 Win32 的地方各自标注 `#[allow(unsafe_code)]`，
 //! 且必须写明安全前提。
 
+use crate::plugin_registry::PluginRegistry;
 use deskmat_core::appbar::AppBarHost;
-use deskmat_core::bus::{AppEvent, EventBus, EventPublisher};
+use deskmat_core::bus::{AppEvent, EventBus, EventPublisher, PluginActivated};
 use deskmat_core::config::ConfigStore;
 use deskmat_core::dispatch::{
     AppBarHandle, AppBarId, SurfaceHandle, SurfaceId, UiDispatcher, UiHost,
 };
 use deskmat_core::error::{Error, Result};
-use deskmat_core::single_instance::SingleInstanceGuard;
+use deskmat_core::single_instance::{AppIntent, SingleInstanceGuard};
 use deskmat_core::surface::Surface;
 use deskmat_core::theme::ThemeSource;
 use deskmat_core::types::{Edge, Rect};
@@ -97,6 +98,8 @@ pub struct App {
     theme_source: Box<dyn ThemeSource>,
     /// 配置存储（生产为文件实现；schema 校验包装层与消费方待接入）。
     config: Box<dyn ConfigStore>,
+    /// 已加载 / 失败插件注册表，用于把转发意图目标映射到插件（B4.2）。
+    registry: PluginRegistry,
     /// 事件总线。
     bus: Arc<EventBus>,
     /// 已上报过的总线丢弃计数，避免就同一增量重复刷日志（F4.1）。
@@ -117,6 +120,7 @@ impl App {
     pub fn build(
         started_at: Instant,
         config: Box<dyn ConfigStore>,
+        registry: PluginRegistry,
         instance_guard: Box<dyn SingleInstanceGuard>,
     ) -> Result<Self> {
         // 1. 先建表面（appbar 注册需要窗口句柄）
@@ -160,6 +164,7 @@ impl App {
             appbar_id,
             theme_source: Box::new(RegistryThemeSource::new()),
             config,
+            registry,
             bus: Arc::new(EventBus::new()),
             last_dropped: 0,
             started_at,
@@ -207,8 +212,27 @@ impl App {
         );
 
         // 克隆一份投递器，避免在循环里同时借用 self.host 与 self.dispatcher
-        let dispatcher = Arc::clone(&self.dispatcher);
-        pump_messages(dispatcher.as_ref(), &mut self.host, &*self.instance_guard)
+        self.pump_messages()
+    }
+
+    /// 处理第二实例转发来的启动意图：命中已加载插件则发布激活事件，否则记为未知命令。
+    ///
+    /// 真正激活适配器 / 打开插件界面随 UI 与插件运行时接入；本方法只做目标映射与事件发布。
+    fn handle_intent(&mut self, intent: AppIntent) {
+        match intent.target {
+            Some(target) => {
+                if self.registry.has_plugin(&target) {
+                    tracing::info!(plugin = %target, "转发意图命中已加载插件，发布激活事件");
+                    self.publish(AppEvent::PluginActivated(PluginActivated::new(target)));
+                } else {
+                    tracing::warn!(
+                        target = %target,
+                        "转发意图目标未匹配已加载插件，按未知命令忽略"
+                    );
+                }
+            }
+            None => tracing::debug!("收到无目标的纯启动意图"),
+        }
     }
 
     /// 发布事件并顺带核对总线丢弃计数（F4.1）。
@@ -241,6 +265,35 @@ impl App {
     pub fn config(&self) -> &dyn ConfigStore {
         &*self.config
     }
+
+    /// 运行 Win32 消息循环，是 shell 里唯一直接调用消息 API 的地方。
+    ///
+    /// 每轮先清空投递队列，再阻塞等消息：`PostMessageW` 会立刻唤醒 `GetMessageW`，
+    /// 所以跨线程任务的最坏延迟就是一次消息往返。退出前再清一次，避免句柄调用等超时。
+    #[allow(unsafe_code)]
+    fn pump_messages(&mut self) -> Result<()> {
+        let mut msg = MSG::default();
+        let dispatcher = Arc::clone(&self.dispatcher);
+
+        // SAFETY: 参数合法，msg 指向有效本地变量；消息循环在本线程（UI 线程）上运行。
+        unsafe {
+            loop {
+                dispatcher.drain(&mut self.host)?;
+                // B4.2：每轮轮询第二实例转发的意图并映射到插件 / 命令。
+                if let Some(intent) = self.instance_guard.poll_intent() {
+                    self.handle_intent(intent);
+                }
+                if !GetMessageW(&mut msg, None, 0, 0).as_bool() {
+                    break;
+                }
+                let _ = TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+        }
+
+        dispatcher.drain(&mut self.host)?;
+        Ok(())
+    }
 }
 
 impl Drop for App {
@@ -252,38 +305,6 @@ impl Drop for App {
         // 窗口销毁后停止接收任务，防止句柄调用阻塞在无人消费的队列上。
         self.dispatcher.detach();
     }
-}
-
-/// 运行 Win32 消息循环，是 shell 里唯一直接调用消息 API 的地方。
-///
-/// 每轮先清空投递队列，再阻塞等消息：`PostMessageW` 会立刻唤醒 `GetMessageW`，
-/// 所以跨线程任务的最坏延迟就是一次消息往返。退出前再清一次，避免句柄调用等超时。
-#[allow(unsafe_code)]
-fn pump_messages(
-    dispatcher: &dyn UiDispatcher,
-    host: &mut Host,
-    guard: &dyn SingleInstanceGuard,
-) -> Result<()> {
-    let mut msg = MSG::default();
-
-    // SAFETY: 参数合法，msg 指向有效本地变量；消息循环在本线程（UI 线程）上运行。
-    unsafe {
-        loop {
-            dispatcher.drain(host)?;
-            // B4.2：每轮轮询第二实例转发的意图；具体打开动作随 UI / 插件接入。
-            if let Some(intent) = guard.poll_intent() {
-                tracing::info!(target = ?intent.target, "收到第二实例转发的启动意图");
-            }
-            if !GetMessageW(&mut msg, None, 0, 0).as_bool() {
-                break;
-            }
-            let _ = TranslateMessage(&msg);
-            DispatchMessageW(&msg);
-        }
-    }
-
-    dispatcher.drain(host)?;
-    Ok(())
 }
 
 #[allow(unsafe_code)]

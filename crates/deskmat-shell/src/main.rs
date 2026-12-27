@@ -129,7 +129,7 @@ fn run() -> deskmat_core::error::Result<()> {
         }
     }
 
-    let mut app = app::App::build(started, config, Box::new(guard))?;
+    let mut app = app::App::build(started, config, registry, Box::new(guard))?;
     app.run()?;
 
     // 正常完成一个会话后清零连续崩溃计数（B5.2 恢复判定）。

@@ -71,6 +71,11 @@ impl PluginRegistry {
         &self.failures
     }
 
+    /// 按 id 判断是否已登记插件。
+    pub fn has_plugin(&self, id: &str) -> bool {
+        self.entries.iter().any(|entry| entry.id() == id)
+    }
+
     /// 按 id 取私有存储。
     #[allow(dead_code)] // 运行时注册表与 PluginContext 接入后使用
     pub fn storage_for(&self, id: &str) -> Option<&FilePluginStorage> {
@@ -160,6 +165,9 @@ mod tests {
         let registry = PluginRegistry::from_report(report, &root);
 
         assert_eq!(registry.loaded_ids(), vec!["clock", "weather"]);
+        assert!(registry.has_plugin("clock"));
+        assert!(registry.has_plugin("weather"));
+        assert!(!registry.has_plugin("notes"));
         assert_eq!(registry.failures().len(), 1);
         assert!(registry.storage_for("clock").is_some());
         assert!(registry.storage_for("missing").is_none());
