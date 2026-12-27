@@ -414,6 +414,7 @@ E1 日志 ──> E3 结构化字段 ──> E4 性能埋点
 
 - [~] **H4.1** 必要步骤齐全
   - 验收：CI 包含 fmt / clippy / test / deny / doc / public-api 六项。GitHub 侧见 `.github/workflows/ci.yml`；Gitee 侧见 `.gitee/workflows/ci.yml`（Linux 公共 runner 跑 core 范围门禁；全量构建待 Windows 自托管 agent）。待流水线实跑确认。
+  - **#28 阻塞点**：Gitee Windows 自托管 agent 尚未注册。真实 `hostGroupID` 与一次性注册令牌（labelId/token/sign/timestamp）只能在 Gitee Go 控制台网页登录后生成，headless CLI/API 无法自取；agent 仓库 `gitee.com/gitee-go/agent-all` 暂未公开。本机当前无任何 Gitee agent（PATH / 服务 / 目录均无）。解除路径：控制台新建主机组并关联本仓库 → 复制命令逐台添加到本机 → 替换 `.gitee/workflows/ci.yml` 占位 `hostGroupID` 并取消 `windows-full-build` 阶段注释。
 - [~] **H4.2** 任一失败即阻断
   - 验收：上述任一项失败，CI 状态为失败（各步骤以非零退出码返回，待流水线实跑确认）
 

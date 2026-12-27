@@ -99,6 +99,11 @@ pwsh scripts/check-features.ps1
 - **全量工作区构建 + Win32 集成测试**：依赖 MSVC + Windows SDK，Linux runner 跑不了。
   需要在一台 Windows 主机上注册 Gitee Go 自托管 agent，并启用当前注释掉的
   `windows-full-build` 阶段。
+  - 启用前置（需网页登录态，headless CLI / API 无法自取）：Gitee Go 控制台「主机管理」新建
+    主机组并关联本仓库，记录主机组标识（`hostGroupID`）；Windows 主机走「命令逐台添加」，
+    在本机执行控制台生成的一次性注册命令（令牌约 9 分 20 秒过期）；再把占位 `hostGroupID`
+    替换为真实标识并取消阶段注释。agent 仓库暂未公开，无离线自注册途径。
+  - 接入后阶段内统一跑 `cargo xtask gate`，等价分步命令见该文件注释块。
 - GitHub Actions 版本见 `.github/workflows/ci.yml`，仅供 GitHub 使用。
 
 ## 项目约定
