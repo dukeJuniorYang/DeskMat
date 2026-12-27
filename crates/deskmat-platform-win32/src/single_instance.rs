@@ -15,14 +15,14 @@ use deskmat_core::single_instance::{
 use std::ffi::c_void;
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{
-    CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, HANDLE, INVALID_HANDLE_VALUE,
+    CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, HANDLE, INVALID_HANDLE_VALUE, WAIT_OBJECT_0,
 };
 use windows::Win32::System::Memory::{
-    CreateFileMappingW, MapViewOfFile, OpenFileMappingW, UnmapViewOfFile, FILE_MAP_WRITE,
-    PAGE_READWRITE,
+    CreateFileMappingW, MapViewOfFile, OpenFileMappingW, UnmapViewOfFile, FILE_MAP_READ,
+    FILE_MAP_WRITE, PAGE_READWRITE,
 };
 use windows::Win32::System::Threading::{
-    CreateEventW, CreateMutexW, OpenEventW, SetEvent, EVENT_MODIFY_STATE,
+    CreateEventW, CreateMutexW, OpenEventW, SetEvent, WaitForSingleObject, EVENT_MODIFY_STATE,
 };
 
 /// 会话内互斥量名（`Local\` 命名空间，按用户会话隔离）。
@@ -98,6 +98,25 @@ impl SingleInstanceGuard for Win32SingleInstanceGuard {
             return Ok(InstanceLock::AlreadyRunning);
         }
         Ok(InstanceLock::Acquired)
+    }
+
+    fn poll_intent(&self) -> Option<AppIntent> {
+        let event = self.event?;
+        let mapping = self.mapping?;
+        // SAFETY: event / mapping 为 new 成功创建的有效句柄；映射视图在函数返回前解除。
+        unsafe {
+            let wait = WaitForSingleObject(event, 0);
+            if wait != WAIT_OBJECT_0 {
+                return None;
+            }
+            let view = MapViewOfFile(mapping, FILE_MAP_READ, 0, 0, 0);
+            if view.Value.is_null() {
+                return None;
+            }
+            let intent = read_payload(view.Value);
+            let _ = UnmapViewOfFile(view);
+            Some(intent)
+        }
     }
 }
 
@@ -175,6 +194,32 @@ unsafe fn write_payload(ptr: *mut c_void, intent: &AppIntent) {
     std::ptr::write_bytes(base.add(4 + len), 0, capacity - len);
 }
 
+/// 从映射视图按「4 字节小端长度 + UTF-8 字节」读出意图；长度越界按上限截断。
+///
+/// # Safety
+///
+/// `ptr` 必须是大小不少于 [`PAYLOAD_SIZE`] 的已映射可读视图。
+#[allow(unsafe_code)]
+unsafe fn read_payload(ptr: *mut c_void) -> AppIntent {
+    let base = ptr as *const u8;
+    let mut length_bytes = [0u8; 4];
+    std::ptr::copy_nonoverlapping(base, length_bytes.as_mut_ptr(), 4);
+    let capacity = PAYLOAD_SIZE - 4;
+    let len = u32::from_le_bytes(length_bytes) as usize;
+    let len = len.min(capacity);
+
+    let mut raw = vec![0u8; len];
+    std::ptr::copy_nonoverlapping(base.add(4), raw.as_mut_ptr(), len);
+
+    let target = String::from_utf8_lossy(&raw).into_owned();
+    let target = if target.is_empty() {
+        None
+    } else {
+        Some(target)
+    };
+    AppIntent::new(target)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -189,6 +234,18 @@ mod tests {
         assert_eq!(secondary.acquire()?, InstanceLock::AlreadyRunning);
 
         Ok(())
+    }
+
+    #[test]
+    #[allow(unsafe_code)]
+    fn payload_round_trip_preserves_target() {
+        let storage = vec![0xFFu8; PAYLOAD_SIZE];
+        let intent = AppIntent::new(Some("pomodoro".into()));
+        // SAFETY: storage 满足 PAYLOAD_SIZE 且可读写。
+        unsafe { write_payload(storage.as_ptr() as *mut c_void, &intent) };
+        // SAFETY: 同一 storage 满足 PAYLOAD_SIZE 且可读。
+        let decoded = unsafe { read_payload(storage.as_ptr() as *mut c_void) };
+        assert_eq!(decoded, intent);
     }
 
     #[test]
