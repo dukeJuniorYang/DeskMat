@@ -208,7 +208,7 @@ impl App {
 
         // 克隆一份投递器，避免在循环里同时借用 self.host 与 self.dispatcher
         let dispatcher = Arc::clone(&self.dispatcher);
-        pump_messages(dispatcher.as_ref(), &mut self.host)
+        pump_messages(dispatcher.as_ref(), &mut self.host, &*self.instance_guard)
     }
 
     /// 发布事件并顺带核对总线丢弃计数（F4.1）。
@@ -259,13 +259,21 @@ impl Drop for App {
 /// 每轮先清空投递队列，再阻塞等消息：`PostMessageW` 会立刻唤醒 `GetMessageW`，
 /// 所以跨线程任务的最坏延迟就是一次消息往返。退出前再清一次，避免句柄调用等超时。
 #[allow(unsafe_code)]
-fn pump_messages(dispatcher: &dyn UiDispatcher, host: &mut Host) -> Result<()> {
+fn pump_messages(
+    dispatcher: &dyn UiDispatcher,
+    host: &mut Host,
+    guard: &dyn SingleInstanceGuard,
+) -> Result<()> {
     let mut msg = MSG::default();
 
     // SAFETY: 参数合法，msg 指向有效本地变量；消息循环在本线程（UI 线程）上运行。
     unsafe {
         loop {
             dispatcher.drain(host)?;
+            // B4.2：每轮轮询第二实例转发的意图；具体打开动作随 UI / 插件接入。
+            if let Some(intent) = guard.poll_intent() {
+                tracing::info!(target = ?intent.target, "收到第二实例转发的启动意图");
+            }
             if !GetMessageW(&mut msg, None, 0, 0).as_bool() {
                 break;
             }
