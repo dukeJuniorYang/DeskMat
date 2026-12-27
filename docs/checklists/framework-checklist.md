@@ -520,7 +520,7 @@ E1 日志 ──> E3 结构化字段 ──> E4 性能埋点
 
 | 编号 | 现象 | 原因 | 处理 | 负责人 | 日期 |
 |---|---|---|---|---|---|
-| A1.2 / A1.3 | 双 rustc 版本互通、插件故障隔离尚未验证 | ADR-0001 已采纳（分层/WIT/JSON-RPC/仅 Rust/Win11）；L1 最小运行时 crate 已落地（ADR-0004），燃料预算与 trap 归类已接；上下文挂载模型定案（ADR-0006），`request_capability`、`notify`、`set_badge`、`set_progress`、`set_preview_actions`、`storage.set`、`storage.remove`、`storage.get` 已转发；core 类型化事件接缝 `on_app_event` 与注册表广播/定向派发已就位，WASM 侧事件名/负载骨架编码已转发到 guest 可选导出 `on_event`（WAT 单测）；shell 字节→适配器工厂端口与挂载接缝、L1 模块字节读取就位（组装单测）；严格出参编码、WIT 绑定、epoch 中断/配额未接 | 在 L1 运行时补齐中断/配额与 host function 后，做双版本互通与故障注入验证 | 待定 | 2026-12-27 |
+| A1.2 / A1.3 | 双 rustc 版本互通、插件故障隔离尚未验证 | ADR-0001 已采纳（分层/WIT/JSON-RPC/仅 Rust/Win11）；L1 最小运行时 crate 已落地（ADR-0004），燃料预算与 trap 归类已接；上下文挂载模型定案（ADR-0006），`request_capability`、`notify`、`set_badge`、`set_progress`、`set_preview_actions`、`storage.set`、`storage.remove`、`storage.get` 已转发；core 类型化事件接缝 `on_app_event` 与注册表广播/定向派发已就位，WASM 侧事件名/负载骨架编码已转发到 guest 可选导出 `on_event`（WAT 单测）；shell 字节→适配器工厂端口、挂载接缝与 L1 模块字节读取就位，启动期 L1 装配管线已接通（读字节→实例化→挂载，失败归集不中断，组装单测）；严格出参编码、WIT 绑定、epoch 中断/配额未接 | 在 L1 运行时补齐中断/配额与 host function 后，做双版本互通与故障注入验证 | 待定 | 2026-12-27 |
 | E3.1 / E4.3 / C1~C7 | 插件相关日志与插件激活耗时、插件系统全部阻塞 | 插件注册表与 host function 未落地；L1 引擎骨架已就位（ABI 决策已定型） | 随插件注册表、host function 接线后回填 plugin_id 与激活耗时 | 待定 | 2026-12-27 |
 | A4.1 | 组装集中未完全收口 | dispatcher/theme_source 已 trait 化；`main.rs`/`log.rs`/`crash.rs` 仍直调一次性平台函数（message_box/local_date/write_minidump） | 一次性 helper 是否端口化视后续需要；非可替换模块，不阻塞业务替身替换 | 待定 | 2026-12-27 |
 | E4.2 | 悬停延迟无法测量 | flyout 悬浮 UI 尚未实现 | 随 UI 层落地接入 | 待定 | 2026-12-26 |

@@ -20,7 +20,6 @@ use crate::plugin_storage::FilePluginStorage;
 ///
 /// 生产实现为持有复用 `WasmRuntime` 的 WASM 适配器工厂；测试替身返回录制适配器。注册表只
 /// 依赖本端口，不直接接触 wasmtime 与模块字节格式。
-#[allow(dead_code)] // 启动期资产加载管线接线后启用
 pub trait PluginAdapterFactory: Send {
     /// 由清单与模块字节构造适配器；构造失败返回 core 统一错误。
     fn build(&self, manifest: &Manifest, bytes: &[u8]) -> deskmat_core::Result<Box<dyn Plugin>>;
@@ -141,7 +140,6 @@ impl PluginRegistry {
     ///
     /// 与 [`attach_adapter`] 共用同一挂载接缝：未知 id / 重复挂载拒绝；工厂构造失败时不挂载、
     /// 错误原样返回。上下文转发器仍经 [`Plugin::attach_context`] 接缝交付。
-    #[allow(dead_code)] // 启动期资产加载管线接线后启用
     pub fn attach_adapter_from_bytes(
         &mut self,
         id: &str,
@@ -166,6 +164,34 @@ impl PluginRegistry {
         }
         entry.adapter = Some(adapter);
         Ok(())
+    }
+
+    /// 追加一条加载 / 实例化失败记录；单条失败不中断批次（C6.1 / C6.2）。
+    pub fn record_failure(&mut self, failure: LoadFailure) {
+        self.failures.push(failure);
+    }
+
+    /// 由字节经工厂挂载适配器；工厂构造失败时归集为加载失败记录并返回 `false`，不中断其余条目。
+    ///
+    /// 与 [`attach_adapter_from_bytes`] 同一接缝；失败条目保持未挂载，错误明细进入 [`Self::failures`]。
+    pub fn attach_from_bytes_or_record(
+        &mut self,
+        id: &str,
+        source: &str,
+        factory: &dyn PluginAdapterFactory,
+        bytes: &[u8],
+    ) -> bool {
+        match self.attach_adapter_from_bytes(id, factory, bytes) {
+            Ok(()) => true,
+            Err(err) => {
+                self.failures.push(LoadFailure::new(
+                    source,
+                    Some(id.to_string()),
+                    vec![err.to_string()],
+                ));
+                false
+            }
+        }
     }
 
     /// 逐个激活已挂载适配器；任一钩子失败记入 [`HookFailure`]，不中断其余条目。
@@ -263,7 +289,9 @@ mod tests {
     use super::*;
     use deskmat_core::bus::{AppEvent, CustomEvent, PluginActivated, PluginPreviewRequested};
     use deskmat_core::error::Error;
-    use deskmat_core::plugin::{LoadOutcome, Manifest, Plugin, PluginContext, PluginStorage};
+    use deskmat_core::plugin::{
+        LoadFailure, LoadOutcome, Manifest, Plugin, PluginContext, PluginStorage,
+    };
     use deskmat_core::testing::{FakePlugin, FakePluginContext};
     use std::any::Any;
     use std::fs;
@@ -725,6 +753,42 @@ mod tests {
             .is_ok());
         let duplicate = registry.attach_adapter_from_bytes("clock", &factory, b"x");
         assert!(duplicate.is_err(), "重复挂载必须拒绝");
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn attach_or_record_collects_failure_and_keeps_entry_unmounted() {
+        let root = test_dir("factory-record");
+        let mut report = LoadReport::new();
+        report.push(LoadOutcome::Loaded(manifest("clock")));
+        let mut registry = PluginRegistry::from_report(report, &root);
+
+        let attached = registry.attach_from_bytes_or_record(
+            "clock",
+            "clock",
+            &RecordingFactory::new().failing(),
+            b"x",
+        );
+        assert!(!attached, "工厂构造失败应返回未挂载");
+        assert_eq!(registry.failures().len(), 1);
+        let failure = &registry.failures()[0];
+        assert_eq!(failure.plugin_id, Some("clock".to_string()));
+        assert!(failure
+            .issues
+            .iter()
+            .any(|i| i.contains("模拟工厂构造失败")));
+
+        let unmounted = registry
+            .entries
+            .iter()
+            .find(|e| e.id() == "clock")
+            .and_then(|e| e.adapter.as_ref());
+        assert!(unmounted.is_none(), "失败条目必须保持未挂载");
+
+        // 手动追加一条失败记录（资产读取失败归集路径）。
+        registry.record_failure(LoadFailure::new("notes", None, vec!["缺失模块".into()]));
+        assert_eq!(registry.failures().len(), 2);
 
         let _ = fs::remove_dir_all(&root);
     }

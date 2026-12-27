@@ -20,6 +20,7 @@ mod plugin_storage;
 
 use deskmat_core::config::{ConfigStore, ValidatingConfigStore};
 use deskmat_core::crash::CrashTracker;
+use deskmat_core::plugin::{LoadFailure, PluginLayer};
 use deskmat_core::single_instance::{
     decide, AppIntent, HandshakeOutcome, InstanceLock, IntentForwarder, SingleInstanceGuard,
 };
@@ -100,16 +101,44 @@ fn run() -> deskmat_core::error::Result<()> {
     tracing::debug!(entries = entry_count, "配置存储就绪");
 
     // C6：扫描用户插件目录，成功 / 失败条目归集到报告；单条失败不中断批次。
-    // 注册表为每个成功清单建立命名空间私有存储；适配器实例化待资产加载接线（ADR-0005）。
+    // 注册表为每个成功清单建立命名空间私有存储；适配器实例化随下方 L1 装配管线接线。
     let plugin_root = plugin_dirs::resolve_plugins_root();
     let data_root = plugin_dirs::resolve_data_root();
     let plugin_report =
         plugin_loader::scan_plugins(&plugin_root, &plugin_loader::current_host_version());
-    let registry = plugin_registry::PluginRegistry::from_report(plugin_report, &data_root);
+    let mut registry = plugin_registry::PluginRegistry::from_report(plugin_report, &data_root);
+
+    // L1 装配：复用 WASM 运行时，逐条目读 `plugin.wasm` 字节 → 工厂实例化 → 挂载；
+    // 资产读取 / 实例化失败归集为加载失败记录，不中断其余插件。非 WASM 分层（L0/L2/L3）
+    // 跳过，待各自 ABI 接线。
+    match plugin_factory::WasmAdapterFactory::new() {
+        Ok(factory) => {
+            let wasm_ids: Vec<String> = registry
+                .loaded_manifests()
+                .into_iter()
+                .filter(|manifest| manifest.kind == PluginLayer::Wasm)
+                .map(|manifest| manifest.id.clone())
+                .collect();
+            for id in wasm_ids {
+                let dir = plugin_dirs::dir_for(&plugin_root, &id);
+                match plugin_loader::read_wasm_module(&dir) {
+                    Ok(bytes) => {
+                        registry.attach_from_bytes_or_record(&id, &id, &factory, &bytes);
+                    }
+                    Err(err) => {
+                        registry.record_failure(LoadFailure::new(&id, Some(id.clone()), vec![err]))
+                    }
+                }
+            }
+        }
+        Err(err) => {
+            tracing::warn!(error = %err, "WASM 运行时初始化失败，L1 插件暂不挂载");
+        }
+    }
     tracing::debug!(
         loaded = registry.loaded_ids().len(),
         failed = registry.failures().len(),
-        "插件扫描完成"
+        "插件扫描与 L1 装配完成"
     );
 
     // E6：panic 时写一份 minidump；SEH 故障转储待运行时接线。

@@ -11,14 +11,12 @@ use deskmat_plugin_wasm::WasmRuntime;
 use crate::plugin_registry::PluginAdapterFactory;
 
 /// 持有复用 WASM 引擎 / 链接器，把 L1 模块字节装配为 WASM 适配器。
-#[allow(dead_code)] // 启动期资产加载管线接线后启用
 pub struct WasmAdapterFactory {
     runtime: WasmRuntime,
 }
 
 impl WasmAdapterFactory {
     /// 创建工厂并初始化复用引擎与宿主函数链接器。
-    #[allow(dead_code)] // 启动期资产加载管线接线后启用
     pub fn new() -> deskmat_core::Result<Self> {
         let runtime = WasmRuntime::new()
             .map_err(|err| CoreError::InvalidState(format!("初始化 WASM 运行时失败: {err}")))?;

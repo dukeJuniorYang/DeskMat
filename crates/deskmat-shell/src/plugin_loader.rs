@@ -45,7 +45,6 @@ pub fn scan_plugins(plugins_root: &Path, host: &SemVer) -> LoadReport {
 ///
 /// 只读文件并回传字节，不做编译 / 实例化；模块合法性由运行时适配器判定。
 /// 非 WASM 分层（L0 / L2 / L3）不调用本函数。
-#[allow(dead_code)] // 启动期资产加载管线接线后启用
 pub fn read_wasm_module(dir: &Path) -> Result<Vec<u8>, String> {
     let path = wasm_asset_path(dir);
     fs::read(&path).map_err(|err| format!("读取 WASM 模块失败 ({}): {err}", path.display()))
