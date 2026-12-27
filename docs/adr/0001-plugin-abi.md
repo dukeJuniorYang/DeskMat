@@ -261,6 +261,6 @@ pub trait Plugin: Send {
 - [ ] `wasmtime` 具体版本选型与组件模型可行性验证
 - [ ] WIT 接口初稿（`deskmat:host` / `deskmat:plugin`）
 - [ ] JSON-RPC 方法清单与错误码表
-- [ ] 插件目录结构与安装包格式
+- [x] 插件目录结构与安装包格式（见 [ADR-0005](0005-plugin-directory-layout.md)）
 - [ ] `manifestVersion` 字段与插件 API 兼容性拒绝加载逻辑
 - [ ] 独立 `deskmat-plugin-api` crate 拆分（SDK 版本与宿主解耦）

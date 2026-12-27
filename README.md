@@ -132,5 +132,6 @@ cargo deny check
 - 更新日志：`CHANGELOG.md`
 - 线程模型：`docs/threading.md`
 - 插件 ABI 决策：ADR-0001（混合分层 L0~L3，已采纳）
+- 插件目录结构与安装包格式：ADR-0005（代码/数据分根、目录式安装）
 - 框架清单与验收：`docs/checklists/framework-checklist.md`
 - 本地环境记录：`docs/dev-environment.md`
