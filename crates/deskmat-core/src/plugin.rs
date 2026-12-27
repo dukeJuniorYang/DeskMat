@@ -261,6 +261,61 @@ pub struct ManifestCheck {
     pub issues: Vec<String>,
 }
 
+/// 插件与宿主的兼容状态（C7.2）。
+///
+/// 展示层据此决定入口是正常可点击还是降级为禁用态；core 只产出状态与原因，不渲染界面。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum CompatibilityStatus {
+    /// 清单合法且宿主满足版本要求，可正常加载显示。
+    Compatible,
+    /// 宿主版本低于插件 `engines.deskmat` 要求，降级为禁用态。
+    HostTooOld,
+    /// 清单非法（缺字段 / 版本非法 / schema 未知等），降级为禁用态。
+    ManifestInvalid,
+}
+
+impl CompatibilityStatus {
+    /// 稳定小写名称（用于日志与状态记录）。
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Compatible => "compatible",
+            Self::HostTooOld => "host_too_old",
+            Self::ManifestInvalid => "manifest_invalid",
+        }
+    }
+
+    /// 是否可正常启用；`false` 时入口应降级为禁用态，而非消失。
+    pub fn usable(self) -> bool {
+        matches!(self, Self::Compatible)
+    }
+
+    /// 面向用户的简短原因说明（可读文案；具体问题明细见 [`ManifestCheck::issues`]）。
+    pub fn reason(self) -> &'static str {
+        match self {
+            Self::Compatible => "兼容",
+            Self::HostTooOld => "宿主版本过低，建议升级宿主",
+            Self::ManifestInvalid => "清单非法或不兼容",
+        }
+    }
+}
+
+/// 判定清单与当前宿主的兼容状态（C7.2）。
+///
+/// 纯决策：不接触 IO 与序列化。`host` 为当前宿主 API 版本；清单完全通过校验为
+/// [`CompatibilityStatus::Compatible`]；版本不满足要求判为
+/// [`CompatibilityStatus::HostTooOld`]；其余清单问题判为 [`CompatibilityStatus::ManifestInvalid`]。
+pub fn compatibility(host: &SemVer, manifest: &Manifest) -> CompatibilityStatus {
+    let check = manifest.validate(host);
+    if check.accepted {
+        return CompatibilityStatus::Compatible;
+    }
+    match SemVer::parse(&manifest.engines.deskmat) {
+        Ok(requirement) if !requirement.satisfied_by(host) => CompatibilityStatus::HostTooOld,
+        _ => CompatibilityStatus::ManifestInvalid,
+    }
+}
+
 /// 宿主提供给插件的上下文。
 ///
 /// 插件想影响任务栏图标状态，只能通过这里的方法，不能自己画。
@@ -524,5 +579,34 @@ mod tests {
         assert_eq!(failure.plugin_id, "clock");
         assert_eq!(failure.hook, PluginHook::OnResume);
         assert_eq!(failure.error, "deadlock");
+    }
+
+    #[test]
+    fn compatible_manifest_is_usable() {
+        let host = host_0_1_0();
+        let manifest = Manifest::new("clock", "时钟", "1.0.0", "icon.png");
+        let status = compatibility(&host, &manifest);
+        assert_eq!(status, CompatibilityStatus::Compatible);
+        assert!(status.usable());
+    }
+
+    #[test]
+    fn too_old_host_is_degraded_not_hidden() {
+        let host = host_0_1_0();
+        let manifest = Manifest::new("clock", "时钟", "1.0.0", "icon.png")
+            .with_engines(EngineRequirement::new("0.2.0"));
+        let status = compatibility(&host, &manifest);
+        assert_eq!(status, CompatibilityStatus::HostTooOld);
+        assert!(!status.usable());
+        assert!(!status.reason().is_empty());
+    }
+
+    #[test]
+    fn invalid_manifest_is_degraded_not_hidden() {
+        let host = host_0_1_0();
+        let manifest = Manifest::new("   ", "  ", "1.0.0", "icon.png");
+        let status = compatibility(&host, &manifest);
+        assert_eq!(status, CompatibilityStatus::ManifestInvalid);
+        assert!(!status.usable());
     }
 }

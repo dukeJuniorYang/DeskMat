@@ -13,6 +13,7 @@
 #[non_exhaustive] pub enum deskmat_core::lifecycle::AppState
 #[non_exhaustive] pub enum deskmat_core::log::FieldValue
 #[non_exhaustive] pub enum deskmat_core::log::Level
+#[non_exhaustive] pub enum deskmat_core::plugin::CompatibilityStatus
 #[non_exhaustive] pub enum deskmat_core::plugin::PluginHook
 #[non_exhaustive] pub enum deskmat_core::plugin::PluginLayer
 #[non_exhaustive] pub enum deskmat_core::plugin::PreviewKind
@@ -104,6 +105,7 @@ impl deskmat_core::permission::PermissionAuthorizer for deskmat_core::permission
 impl deskmat_core::permission::PermissionAuthorizer for deskmat_core::permission::MemoryAuthorizer
 impl deskmat_core::permission::PermissionDecision
 impl deskmat_core::permission::PermissionDecision
+impl deskmat_core::plugin::CompatibilityStatus
 impl deskmat_core::plugin::EngineRequirement
 impl deskmat_core::plugin::HookFailure
 impl deskmat_core::plugin::Manifest
@@ -400,6 +402,9 @@ pub deskmat_core::permission::PermissionDecision::Denied
 pub deskmat_core::permission::PermissionState::Denied
 pub deskmat_core::permission::PermissionState::Granted
 pub deskmat_core::permission::PermissionState::Unknown
+pub deskmat_core::plugin::CompatibilityStatus::Compatible
+pub deskmat_core::plugin::CompatibilityStatus::HostTooOld
+pub deskmat_core::plugin::CompatibilityStatus::ManifestInvalid
 pub deskmat_core::plugin::EngineRequirement::deskmat: alloc::string::String
 pub deskmat_core::plugin::HookFailure::error: alloc::string::String
 pub deskmat_core::plugin::HookFailure::hook: deskmat_core::plugin::PluginHook
@@ -761,6 +766,9 @@ pub fn deskmat_core::permission::PermissionAuthorizer::revoke(&mut self, &str)
 pub fn deskmat_core::permission::PermissionAuthorizer::state(&self, &str) -> deskmat_core::permission::PermissionState
 pub fn deskmat_core::permission::PermissionDecision::is_allowed(&self) -> bool
 pub fn deskmat_core::permission::PermissionDecision::is_allowed(&self) -> bool
+pub fn deskmat_core::plugin::CompatibilityStatus::as_str(self) -> &'static str
+pub fn deskmat_core::plugin::CompatibilityStatus::reason(self) -> &'static str
+pub fn deskmat_core::plugin::CompatibilityStatus::usable(self) -> bool
 pub fn deskmat_core::plugin::EngineRequirement::new(impl core::convert::Into<alloc::string::String>) -> Self
 pub fn deskmat_core::plugin::HookFailure::new(impl core::convert::Into<alloc::string::String>, deskmat_core::plugin::PluginHook, impl core::convert::Into<alloc::string::String>) -> Self
 pub fn deskmat_core::plugin::Manifest::new(impl core::convert::Into<alloc::string::String>, impl core::convert::Into<alloc::string::String>, impl core::convert::Into<alloc::string::String>, impl core::convert::Into<alloc::string::String>) -> Self
@@ -792,6 +800,7 @@ pub fn deskmat_core::plugin::PluginStorage::set(&mut self, &str, &str)
 pub fn deskmat_core::plugin::SemVer::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 pub fn deskmat_core::plugin::SemVer::parse(&str) -> deskmat_core::error::Result<Self>
 pub fn deskmat_core::plugin::SemVer::satisfied_by(&self, &deskmat_core::plugin::SemVer) -> bool
+pub fn deskmat_core::plugin::compatibility(&deskmat_core::plugin::SemVer, &deskmat_core::plugin::Manifest) -> deskmat_core::plugin::CompatibilityStatus
 pub fn deskmat_core::request::Request<Req, Resp>::new(deskmat_core::request::RequestId, core::time::Duration, Req) -> Self
 pub fn deskmat_core::request::Request<Req, Resp>::new(deskmat_core::request::RequestId, core::time::Duration, Req) -> Self
 pub fn deskmat_core::request::Request<Req, Resp>::respond(self, deskmat_core::request::RequestCode, core::option::Option<Resp>) -> deskmat_core::request::Response<Resp>
