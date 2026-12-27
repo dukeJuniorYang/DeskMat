@@ -196,8 +196,7 @@ fn forward_actions(mut caller: Caller<'_, HostState>, ptr: i32) -> i32 {
 
 /// 宿主函数：转发 `storage.set(key, value)` 到上下文私有存储。
 ///
-/// 两段字符串任一不可读时不写入（返回 `0`）；写入成功返回 `1`。`storage.get` 出参读取
-/// 通路待定下写出编码后再落地（见 ADR-0006 §5）。
+/// 两段字符串任一不可读时不写入（返回 `0`）；写入成功返回 `1`。
 fn forward_storage_set(
     mut caller: Caller<'_, HostState>,
     key_ptr: i32,
@@ -234,6 +233,78 @@ fn forward_storage_remove(mut caller: Caller<'_, HostState>, key_ptr: i32, key_l
         .map(|context| context.storage().remove(&key))
         .is_some();
     i32::from(forwarded)
+}
+
+/// `storage_get` 状态位：命中并已把结果写出到 guest 缓冲区。
+const GET_OK: i32 = 1;
+/// `storage_get` 状态位：未命中（`get` 返回 `None`），长度回写 0。
+const GET_MISSING: i32 = 2;
+/// `storage_get` 状态位：输出缓冲区容量不足，未写入。
+const GET_BUFFER_TOO_SMALL: i32 = 3;
+
+/// 出参写回骨架编码（WIT 落地后替换）：guest 提供结果缓冲区 `out_ptr`（容量 `out_capacity`
+/// 字节），宿主把 UTF-8 结果写入缓冲区，并在 `out_len_ptr` 处回写 `u32 LE` 长度。宿主函数按
+/// [`GET_OK`] / [`GET_MISSING`] / [`GET_BUFFER_TOO_SMALL`] / 0 回写状态位；未装配或内存
+/// 非法一律返回 0（deny-by-default）。
+fn forward_storage_get(
+    mut caller: Caller<'_, HostState>,
+    key_ptr: i32,
+    key_len: i32,
+    out_ptr: i32,
+    out_len_ptr: i32,
+    out_capacity: i32,
+) -> i32 {
+    let Some(key) = read_guest_string(&mut caller, key_ptr, key_len) else {
+        return 0;
+    };
+    let Some(memory) = caller.get_export("memory").and_then(Extern::into_memory) else {
+        return 0;
+    };
+    let Some(value) = caller
+        .data_mut()
+        .context
+        .as_mut()
+        .map(|context| context.storage().get(&key))
+    else {
+        return 0;
+    };
+
+    let Some(value) = value else {
+        // 未命中：长度回写 0，便于 guest 区分“未命中”与“未装配/失败”。
+        let Ok(len_ptr) = usize::try_from(out_len_ptr) else {
+            return 0;
+        };
+        return match memory.write(&mut caller, len_ptr, &[0u8; 4]) {
+            Ok(()) => GET_MISSING,
+            Err(_) => 0,
+        };
+    };
+
+    let Ok(capacity) = usize::try_from(out_capacity) else {
+        return 0;
+    };
+    if value.len() > capacity {
+        return GET_BUFFER_TOO_SMALL;
+    }
+    let Ok(buf_ptr) = usize::try_from(out_ptr) else {
+        return 0;
+    };
+    if memory
+        .write(&mut caller, buf_ptr, value.as_bytes())
+        .is_err()
+    {
+        return 0;
+    }
+    let Ok(len_ptr) = usize::try_from(out_len_ptr) else {
+        return 0;
+    };
+    if memory
+        .write(&mut caller, len_ptr, &(value.len() as u32).to_le_bytes())
+        .is_err()
+    {
+        return 0;
+    }
+    GET_OK
 }
 
 /// WASM 实例导出的激活函数名。
@@ -279,9 +350,10 @@ impl WasmRuntime {
         linker.func_wrap("env", "set_progress", forward_progress)?;
         linker.func_wrap("env", "set_preview_actions", forward_actions)?;
 
-        // 私有存储写入转发：set / remove 经上下文私有存储落地；get 出参通路推迟。
+        // 私有存储写入转发：set / remove 经上下文私有存储落地；get 走出参写回通路。
         linker.func_wrap("env", "storage_set", forward_storage_set)?;
         linker.func_wrap("env", "storage_remove", forward_storage_remove)?;
+        linker.func_wrap("env", "storage_get", forward_storage_get)?;
 
         Ok(Self { engine, linker })
     }
@@ -356,6 +428,23 @@ impl WasmPlugin {
         }
     }
 
+    /// 读取 guest 线性内存指定区间（仅测试断言出参结果字节用）。
+    #[cfg(test)]
+    fn read_memory_slice(&mut self, offset: usize, len: usize) -> Vec<u8> {
+        let Some(memory) = self
+            .instance
+            .get_export(&mut self.store, "memory")
+            .and_then(Extern::into_memory)
+        else {
+            return Vec::new();
+        };
+        let mut buffer = vec![0u8; len];
+        match memory.read(&self.store, offset, &mut buffer) {
+            Ok(()) => buffer,
+            Err(_) => Vec::new(),
+        }
+    }
+
     /// 重置单次调用燃料预算并执行 guest 导出函数，错误按 [`classify_call`] 归类。
     fn call_with_fuel(
         store: &mut Store<HostState>,
@@ -406,8 +495,16 @@ mod tests {
     }
 
     impl PluginStorage for RecordingStorage {
-        fn get(&self, _key: &str) -> Option<String> {
-            None
+        fn get(&self, key: &str) -> Option<String> {
+            let Ok(state) = self.state.lock() else {
+                return None;
+            };
+            state
+                .entries
+                .iter()
+                .rev()
+                .find(|(stored_key, _)| stored_key == key)
+                .map(|(_, value)| value.clone())
         }
 
         fn set(&mut self, key: &str, value: &str) {
@@ -924,5 +1021,169 @@ mod tests {
         );
         assert_eq!(recorder.read_memory_byte(32), 1, "转发成功应回写 1");
         Ok(())
+    }
+
+    /// 私有存储读取（命中）：先 `storage_set(theme, dark)`，再 `storage_get` 把结果写到
+    /// 偏移 32 的缓冲区（容量 16），长度回写到偏移 48，状态位回写到偏移 52。
+    const STORAGE_GET_WAT: &str = r#"
+        (module
+            (import "env" "storage_set" (func $set (param i32 i32 i32 i32) (result i32)))
+            (import "env" "storage_get" (func $get (param i32 i32 i32 i32 i32) (result i32)))
+            (memory (export "memory") 1)
+            (data (i32.const 0) "theme")
+            (data (i32.const 16) "dark")
+            (func $activate (export "activate")
+                (i32.const 0)
+                (i32.const 5)
+                (i32.const 16)
+                (i32.const 4)
+                (call $set)
+                (drop)
+                (i32.const 52)
+                (i32.const 0)
+                (i32.const 5)
+                (i32.const 32)
+                (i32.const 48)
+                (i32.const 16)
+                (call $get)
+                (i32.store8))
+            (func $deactivate (export "deactivate"))
+        )"#;
+
+    #[test]
+    fn storage_get_returns_value_to_attached_context() -> wasmtime::Result<()> {
+        let runtime = WasmRuntime::new()?;
+        let bytes = wat::parse_str(STORAGE_GET_WAT)?;
+
+        let state = Arc::new(Mutex::new(RecordingState::default()));
+        let mut recorder = runtime.load(
+            Manifest::new("storage", "存储", "1.0.0", "icon.png"),
+            &bytes,
+        )?;
+        recorder.attach_context(Box::new(RecordingContext {
+            state: state.clone(),
+            storage: RecordingStorage {
+                state: state.clone(),
+            },
+        }));
+
+        let mut activation_ctx = FakePluginContext::new();
+        recorder.activate(&mut activation_ctx)?;
+
+        assert_eq!(recorder.read_memory_byte(52), 1, "命中应回写状态位 1");
+        assert_eq!(
+            recorder.read_memory_slice(32, 4),
+            b"dark",
+            "结果值必须按写出编码到达 guest 缓冲区"
+        );
+        let length = read_u32_le(&recorder.read_memory_slice(48, 4));
+        assert_eq!(length, 4, "回写长度必须与结果字节数一致");
+        Ok(())
+    }
+
+    /// 私有存储读取（未命中）：读取不存在的键，状态位应为 2，长度回写 0。
+    const STORAGE_GET_MISSING_WAT: &str = r#"
+        (module
+            (import "env" "storage_get" (func $get (param i32 i32 i32 i32 i32) (result i32)))
+            (memory (export "memory") 1)
+            (data (i32.const 0) "absent")
+            (func $activate (export "activate")
+                (i32.const 52)
+                (i32.const 0)
+                (i32.const 6)
+                (i32.const 32)
+                (i32.const 48)
+                (i32.const 16)
+                (call $get)
+                (i32.store8))
+            (func $deactivate (export "deactivate"))
+        )"#;
+
+    #[test]
+    fn storage_get_missing_writes_zero_length() -> wasmtime::Result<()> {
+        let runtime = WasmRuntime::new()?;
+        let bytes = wat::parse_str(STORAGE_GET_MISSING_WAT)?;
+
+        let state = Arc::new(Mutex::new(RecordingState::default()));
+        let mut recorder = runtime.load(
+            Manifest::new("storage", "存储", "1.0.0", "icon.png"),
+            &bytes,
+        )?;
+        recorder.attach_context(Box::new(RecordingContext {
+            state: state.clone(),
+            storage: RecordingStorage {
+                state: state.clone(),
+            },
+        }));
+
+        let mut activation_ctx = FakePluginContext::new();
+        recorder.activate(&mut activation_ctx)?;
+
+        assert_eq!(recorder.read_memory_byte(52), 2, "未命中应回写状态位 2");
+        assert_eq!(
+            read_u32_le(&recorder.read_memory_slice(48, 4)),
+            0,
+            "未命中长度必须回写 0"
+        );
+        Ok(())
+    }
+
+    /// 私有存储读取（容量不足）：缓冲区容量 2 小于结果长度 4，状态位应为 3，且不写入缓冲区。
+    const STORAGE_GET_SMALL_BUFFER_WAT: &str = r#"
+        (module
+            (import "env" "storage_set" (func $set (param i32 i32 i32 i32) (result i32)))
+            (import "env" "storage_get" (func $get (param i32 i32 i32 i32 i32) (result i32)))
+            (memory (export "memory") 1)
+            (data (i32.const 0) "theme")
+            (data (i32.const 16) "dark")
+            (func $activate (export "activate")
+                (i32.const 0)
+                (i32.const 5)
+                (i32.const 16)
+                (i32.const 4)
+                (call $set)
+                (drop)
+                (i32.const 52)
+                (i32.const 0)
+                (i32.const 5)
+                (i32.const 32)
+                (i32.const 48)
+                (i32.const 2)
+                (call $get)
+                (i32.store8))
+            (func $deactivate (export "deactivate"))
+        )"#;
+
+    #[test]
+    fn storage_get_rejects_small_buffer() -> wasmtime::Result<()> {
+        let runtime = WasmRuntime::new()?;
+        let bytes = wat::parse_str(STORAGE_GET_SMALL_BUFFER_WAT)?;
+
+        let state = Arc::new(Mutex::new(RecordingState::default()));
+        let mut recorder = runtime.load(
+            Manifest::new("storage", "存储", "1.0.0", "icon.png"),
+            &bytes,
+        )?;
+        recorder.attach_context(Box::new(RecordingContext {
+            state: state.clone(),
+            storage: RecordingStorage {
+                state: state.clone(),
+            },
+        }));
+
+        let mut activation_ctx = FakePluginContext::new();
+        recorder.activate(&mut activation_ctx)?;
+
+        assert_eq!(recorder.read_memory_byte(52), 3, "容量不足应回写状态位 3");
+        Ok(())
+    }
+
+    /// 把 4 字节小端序列还原为 `u32`（长度不足按 0 处理，测试断言用）。
+    fn read_u32_le(bytes: &[u8]) -> u32 {
+        if bytes.len() == 4 {
+            u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]])
+        } else {
+            0
+        }
     }
 }

@@ -80,7 +80,7 @@ ADR-0001 采纳混合分层：L1 插件跑在宿主进程内的 WASM 沙箱，�
 ## 6. 明确推迟（后续迭代）
 
 - WIT 组件模型绑定与类型桥接；
-- `PluginContext` 跨边界 host function 全集（权限、日志、事件、存储）：已打通 Linker → Caller → Store 状态注册通路；上下文挂载模型见 ADR-0006（Store 持有 owned 转发器 + `attach_context` 接缝），`request_capability` / `notify` / `set_badge` / `set_progress` / `set_preview_actions` / `storage.set` / `storage.remove` 已经转发器转发并做最小入参读取（按钮向量为骨架长度前缀编码）；`storage.get` 出参读取通路（需把字符串结果写回 guest 内存）、跨边界出参字符串与所有权编解码仍推迟；
+- `PluginContext` 跨边界 host function 全集（权限、日志、事件、存储）：已打通 Linker → Caller → Store 状态注册通路；上下文挂载模型见 ADR-0006（Store 持有 owned 转发器 + `attach_context` 接缝），`request_capability` / `notify` / `set_badge` / `set_progress` / `set_preview_actions` / `storage.set` / `storage.remove` / `storage.get` 已经转发器转发并做最小入参读取（按钮向量为骨架长度前缀编码，字符串返回值走出参缓冲区写回骨架编码）；跨边界严格 UTF-8 / 所有权 / 类型编解码仍推迟；
 - fuel 单次调用预算与 trap 归类已落地（耗尽/中断→`Timeout`，其余陷阱→`Plugin`，WAT 单测）；epoch 中断、内存配额计量与 abort/爆内存故障注入仍推迟（对应 A1.3 验证）；
 - `on_event` 实际事件桥接，骨架先保留接口返回 `Ok`；
 - 双 rustc 版本互通验证（A1.2）。
