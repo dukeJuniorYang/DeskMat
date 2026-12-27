@@ -23,7 +23,7 @@
 
 use crate::plugin_registry::PluginRegistry;
 use deskmat_core::appbar::AppBarHost;
-use deskmat_core::bus::{AppEvent, EventBus, EventPublisher, PluginActivated};
+use deskmat_core::bus::{AppEvent, EventBus, EventPublisher, EventSubscriber, PluginActivated};
 use deskmat_core::config::ConfigStore;
 use deskmat_core::dispatch::{
     AppBarHandle, AppBarId, SurfaceHandle, SurfaceId, UiDispatcher, UiHost,
@@ -102,6 +102,8 @@ pub struct App {
     registry: PluginRegistry,
     /// 事件总线。
     bus: Arc<EventBus>,
+    /// 本实例的总线订阅队列；事件经此泵到注册表适配器派发。
+    subscriber: Box<dyn EventSubscriber>,
     /// 已上报过的总线丢弃计数，避免就同一增量重复刷日志（F4.1）。
     last_dropped: usize,
     /// 进程入口时刻，用于冷启动耗时统计（E4.1）。
@@ -157,6 +159,10 @@ impl App {
             .ok_or_else(|| Error::InvalidState("appbar 登记失败".into()))?
             .set_bounds(bounds)?;
 
+        // 事件总线与本实例订阅队列：发布的事件经订阅队列泵到注册表适配器。
+        let bus = Arc::new(EventBus::new());
+        let subscriber = bus.subscribe();
+
         Ok(Self {
             host,
             dispatcher,
@@ -165,7 +171,8 @@ impl App {
             theme_source: Box::new(RegistryThemeSource::new()),
             config,
             registry,
-            bus: Arc::new(EventBus::new()),
+            bus,
+            subscriber,
             last_dropped: 0,
             started_at,
             instance_guard,
@@ -254,6 +261,24 @@ impl App {
         }
     }
 
+    /// 排空订阅队列，把待处理事件转交给注册表派发（事件泵调用点）。
+    ///
+    /// 目前在 UI 线程消息循环内同步排空；后台订阅泵线程与跨线程投递随 F3 调度模型接线。
+    /// 适配器失败由注册表归集为 `HookFailure`，这里落一条告警；结构化失败日志（C3.3）待补。
+    fn dispatch_pending_events(&mut self) {
+        while let Some(event) = self.subscriber.try_recv() {
+            let failures = self.registry.dispatch_event(&event);
+            for failure in failures {
+                tracing::warn!(
+                    plugin = %failure.plugin_id,
+                    hook = failure.hook.as_str(),
+                    error = %failure.error,
+                    "插件事件钩子失败"
+                );
+            }
+        }
+    }
+
     /// 当前主题快照，供 UI 层使用。
     #[allow(dead_code)] // UI 层接入后启用
     pub fn theme(&self) -> deskmat_core::theme::Theme {
@@ -283,6 +308,8 @@ impl App {
                 if let Some(intent) = self.instance_guard.poll_intent() {
                     self.handle_intent(intent);
                 }
+                // 事件泵调用点：排空订阅队列并派发给注册表适配器（后台线程化随 F3 接线）。
+                self.dispatch_pending_events();
                 if !GetMessageW(&mut msg, None, 0, 0).as_bool() {
                     break;
                 }

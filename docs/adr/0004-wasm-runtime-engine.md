@@ -82,7 +82,7 @@ ADR-0001 采纳混合分层：L1 插件跑在宿主进程内的 WASM 沙箱，�
 - WIT 组件模型绑定与类型桥接；
 - `PluginContext` 跨边界 host function 全集（权限、日志、事件、存储）：已打通 Linker → Caller → Store 状态注册通路；上下文挂载模型见 ADR-0006（Store 持有 owned 转发器 + `attach_context` 接缝），`request_capability` / `notify` / `set_badge` / `set_progress` / `set_preview_actions` / `storage.set` / `storage.remove` / `storage.get` 已经转发器转发并做最小入参读取（按钮向量为骨架长度前缀编码，字符串返回值走出参缓冲区写回骨架编码）；跨边界严格 UTF-8 / 所有权 / 类型编解码仍推迟；
 - fuel 单次调用预算与 trap 归类已落地（耗尽/中断→`Timeout`，其余陷阱→`Plugin`，WAT 单测）；epoch 中断、内存配额计量与 abort/爆内存故障注入仍推迟（对应 A1.3 验证）；
-- 事件桥接：core 类型化接缝 `Plugin::on_app_event(&AppEvent)` 与注册表派发（广播 / 定向单目标、失败归集）已就位；WASM 侧事件宿主函数、总线订阅到注册表的运行时接线仍推迟；
+- 事件桥接：core 类型化接缝 `Plugin::on_app_event(&AppEvent)`、注册表派发（广播 / 定向单目标、失败归集）与 App 订阅队列/UI 线程泵调用点已就位；WASM 侧事件宿主函数、后台泵线程与跨线程投递随 F3 调度模型接线，仍推迟；
 - 双 rustc 版本互通验证（A1.2）。
 
 ## 后果

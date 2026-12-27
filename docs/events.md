@@ -23,9 +23,9 @@
 | `ThemeChanged` | 无（unit） | — | 外壳启动 / 主题变更轮询 | 界面刷新、插件主题钩子 | 总线已就位；实际订阅派发待 UI 层 |
 | `DisplayChanged` | 无（unit） | — | 显示器 / DPI 变更监听 | 界面重排、AppBar 重定位 | 类型已定义；监听接线待后续 |
 | `QuitRequested` | 无（unit） | — | 用户退出动作 / 关闭消息 | 优雅关闭编排 | 总线已就位；关闭编排接线待后续 |
-| `PluginActivated(..)` | `PluginActivated` | `plugin_id: String` | 插件入口被点击 | 插件激活编排、界面反馈 | 注册表定向派发接缝已就位（单目标）；总线订阅与适配器事件投递接线待运行时 |
-| `PluginPreviewRequested(..)` | `PluginPreviewRequested` | `plugin_id: String` | 插件请求预览 | 预览面板 | 注册表定向派发接缝已就位（单目标）；总线订阅与适配器事件投递接线待运行时 |
-| `Custom(..)` | `CustomEvent` | `name: String`、`body: String` | 插件 / 宿主扩展事件 | 声明同名事件的模块 | 信封已就位；注册表广播派发接缝已就位；事件名注册表待落地 |
+| `PluginActivated(..)` | `PluginActivated` | `plugin_id: String` | 插件入口被点击 | 插件激活编排、界面反馈 | 注册表定向派发接缝已就位（单目标）；App 持有总线订阅队列并在 UI 线程泵调用点排空到注册表，后台泵线程与跨线程投递随 F3 接线 |
+| `PluginPreviewRequested(..)` | `PluginPreviewRequested` | `plugin_id: String` | 插件请求预览 | 预览面板 | 注册表定向派发接缝已就位（单目标）；App 订阅队列与 UI 线程泵调用点已就位，后台泵线程与跨线程投递随 F3 接线 |
+| `Custom(..)` | `CustomEvent` | `name: String`、`body: String` | 插件 / 宿主扩展事件 | 声明同名事件的模块 | 信封已就位；注册表广播派发接缝与 App 订阅泵调用点已就位；事件名注册表待落地 |
 
 ## 负载类型定义
 
