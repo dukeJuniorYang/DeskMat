@@ -80,7 +80,7 @@ ADR-0001 采纳混合分层：L1 插件跑在宿主进程内的 WASM 沙箱，�
 ## 6. 明确推迟（后续迭代）
 
 - WIT 组件模型绑定与类型桥接；
-- `PluginContext` 跨边界 host function 全集（权限、日志、事件、存储）；
+- `PluginContext` 跨边界 host function 全集（权限、日志、事件、存储）：已打通 Linker → Caller → Store 状态的注册通路与首个计数宿主函数；全集转发、跨边界字符串与 guest 内存编解码仍推迟；
 - fuel 单次调用预算与 trap 归类已落地（耗尽/中断→`Timeout`，其余陷阱→`Plugin`，WAT 单测）；epoch 中断、内存配额计量与 abort/爆内存故障注入仍推迟（对应 A1.3 验证）；
 - `on_event` 实际事件桥接，骨架先保留接口返回 `Ok`；
 - 双 rustc 版本互通验证（A1.2）。

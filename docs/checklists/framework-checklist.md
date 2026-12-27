@@ -53,7 +53,7 @@ E1 日志 ──> E3 结构化字段 ──> E4 性能埋点
 - [x] **A1.5** 决策已代码化
   - 验收：`core/src/plugin.rs` 中不再出现"直接动态加载 Rust trait"的写法；相关设计有注释指向 ADR（`Plugin` 重定义为宿主侧适配器，`PluginLayer` 枚举与 `Manifest.kind` 落地；无 dll 动态加载，注释指向 ADR-0001）
 
-> **L1 运行时骨架（2026-12-27）**：新增 `deskmat-plugin-wasm` crate，按 ADR-0004 采用 wasmtime 52（最小特性面 `runtime`+`cranelift`），完成引擎 / 模块 / 实例加载与 `activate`/`deactivate` 往返单测；core 不引入引擎依赖。已接入燃料计量（`Config::consume_fuel` + 单次调用 `set_fuel` 预算）并按陷阱归类错误（OutOfFuel/Interrupt→`Timeout`，其余 trap→`Plugin`）。WIT 绑定、host function 全集、epoch 中断与配额计量、`on_event` 桥接仍待后续，见 ADR-0004 §6。
+> **L1 运行时骨架（2026-12-27）**：新增 `deskmat-plugin-wasm` crate，按 ADR-0004 采用 wasmtime 52（最小特性面 `runtime`+`cranelift`），完成引擎 / 模块 / 实例加载与 `activate`/`deactivate` 往返单测；core 不引入引擎依赖。已接入燃料计量（`Config::consume_fuel` + 单次调用 `set_fuel` 预算）并按陷阱归类错误（OutOfFuel/Interrupt→`Timeout`，其余 trap→`Plugin`）；已打通 Linker→Caller→Store 状态通路并注册首个计数宿主函数。WIT 绑定、host function 全集转发、epoch 中断与配额计量、跨边界字符串/内存编解码、`on_event` 桥接仍待后续，见 ADR-0004 §6。
 
 ### A2 公开 API 稳定性（P0）
 
