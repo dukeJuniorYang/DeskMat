@@ -21,10 +21,12 @@
 //! 本 crate 不开 crate 级豁免；需要调 Win32 的地方各自标注 `#[allow(unsafe_code)]`，
 //! 且必须写明安全前提。
 
-use crate::config_pump::{ConfigInbox, ConfigPump};
+use crate::background_registry::ThreadBackgroundRegistry;
+use crate::config_pump::{spawn_config_pump, ConfigInbox};
 use crate::plugin_context::NullPluginContext;
 use crate::plugin_registry::PluginRegistry;
 use deskmat_core::appbar::AppBarHost;
+use deskmat_core::background::BACKGROUND_COLLECT_BUDGET;
 use deskmat_core::bus::{AppEvent, EventBus, EventPublisher, EventSubscriber, PluginActivated};
 use deskmat_core::config::ConfigStore;
 use deskmat_core::dispatch::{
@@ -105,10 +107,10 @@ pub struct App {
     config: Box<dyn ConfigStore>,
     /// 应用生命周期状态机；启动完成后进入 Running，电源挂起/恢复在其上转换。
     lifecycle: StateMachine,
-    /// 配置变更收件箱；后台订阅泵线程写入，UI 线程消息循环每轮排空并派发。
+    /// 配置变更收件箱；后台订阅泵任务写入，UI 线程消息循环每轮排空并派发。
     config_inbox: Arc<ConfigInbox>,
-    /// 配置变更后台订阅泵线程；随 App 持有，Drop 时先停止再清理界面。
-    config_pump: Option<ConfigPump>,
+    /// 通用后台任务注册表；配置订阅泵登记于此，退出时统一取消与按预算回收。
+    background: ThreadBackgroundRegistry,
     /// 已加载 / 失败插件注册表，用于把转发意图目标映射到插件（B4.2）。
     registry: PluginRegistry,
     /// 事件总线。
@@ -173,10 +175,13 @@ impl App {
         // 事件总线与本实例订阅队列：发布的事件经订阅队列泵到注册表适配器。
         let bus = Arc::new(EventBus::new());
         let subscriber = bus.subscribe();
-        // 配置变更后台泵：独立线程轮询订阅队列写入收件箱，并经 dispatcher 唤醒消息循环；
-        // 实际派发仍在 UI 线程排空收件箱后执行，避免后台线程触碰插件适配器。
+        // 配置变更后台泵：登记到通用后台任务注册表，独立线程轮询订阅队列写入收件箱，
+        // 并经 dispatcher 唤醒消息循环；实际派发仍在 UI 线程排空收件箱后执行，
+        // 避免后台线程触碰插件适配器；退出时由注册表统一取消与按预算回收。
         let config_inbox = Arc::new(ConfigInbox::new());
-        let config_pump = ConfigPump::start(
+        let mut background = ThreadBackgroundRegistry::new();
+        spawn_config_pump(
+            &mut background,
             config.subscribe(),
             Arc::clone(&dispatcher),
             Arc::clone(&config_inbox),
@@ -191,7 +196,7 @@ impl App {
             config,
             lifecycle: StateMachine::new(),
             config_inbox,
-            config_pump: Some(config_pump),
+            background,
             registry,
             bus,
             subscriber,
@@ -422,10 +427,9 @@ impl App {
 
 impl Drop for App {
     fn drop(&mut self) {
-        // 退出编排：先停止配置订阅泵并 join，避免后台线程继续向已退出消息循环投递。
-        if let Some(mut pump) = self.config_pump.take() {
-            pump.shutdown();
-        }
+        // 退出编排：先统一取消后台任务并按预算回收（超时项标记 Abandoned 后放弃），
+        // 避免后台线程继续向已退出消息循环投递。
+        let _ = self.background.shutdown(BACKGROUND_COLLECT_BUDGET);
         // 再反向停用已挂载适配器，失败落告警，不阻断后续界面清理。
         let failures = self.registry.deactivate();
         for failure in failures {
@@ -512,6 +516,7 @@ mod tests {
     use std::path::PathBuf;
     use std::sync::Mutex;
     use std::time::{Duration, SystemTime};
+    use windows::Win32::UI::WindowsAndMessaging::{PeekMessageW, PM_REMOVE, QS_ALLINPUT};
 
     /// 记录挂起 / 恢复 / 配置变更钩子调用的测试适配器。
     struct RecordingPlugin {
@@ -586,6 +591,47 @@ mod tests {
             .map(|d| d.as_nanos())
             .unwrap_or(0);
         std::env::temp_dir().join(format!("deskmat-app-{tag}-{stamp}"))
+    }
+
+    /// 真实窗口消息泵测试用的空 UI 宿主：唤醒任务为空操作，不需要表面 / AppBar 对象。
+    #[derive(Default)]
+    struct EmptyUiHost;
+
+    impl UiHost for EmptyUiHost {
+        fn surface_mut(&mut self, _id: SurfaceId) -> Option<&mut (dyn Surface + 'static)> {
+            None
+        }
+
+        fn appbar_mut(&mut self, _id: AppBarId) -> Option<&mut (dyn AppBarHost + 'static)> {
+            None
+        }
+    }
+
+    /// 等待本线程真实窗口消息队列被唤醒，超时后返回以便外层检查关闭截止时间。
+    #[allow(unsafe_code)]
+    fn wait_for_window_message(timeout_ms: u32) {
+        // SAFETY: 空句柄数组只等待当前 UI 线程消息队列，不访问其他对象。
+        unsafe {
+            let _ = windows::Win32::UI::WindowsAndMessaging::MsgWaitForMultipleObjects(
+                None::<&[windows::Win32::Foundation::HANDLE]>,
+                false,
+                timeout_ms,
+                QS_ALLINPUT,
+            );
+        }
+    }
+
+    /// 消费当前线程消息队列，模拟真实消息循环里的 Peek/Translate/Dispatch。
+    #[allow(unsafe_code)]
+    fn drain_window_messages() {
+        let mut msg = MSG::default();
+        // SAFETY: 只读取并分发当前 UI 线程自己的窗口消息。
+        unsafe {
+            while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                let _ = TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+        }
     }
 
     #[test]
@@ -826,7 +872,9 @@ mod tests {
         let mut store = FakeConfigStore::new();
         let dispatcher: Arc<dyn UiDispatcher> = Arc::new(FakeUiDispatcher::new());
         let inbox = Arc::new(ConfigInbox::new());
-        let Ok(mut pump) = ConfigPump::start(
+        let mut background = ThreadBackgroundRegistry::new();
+        let Ok(_id) = spawn_config_pump(
+            &mut background,
             store.subscribe(),
             Arc::clone(&dispatcher),
             Arc::clone(&inbox),
@@ -854,13 +902,162 @@ mod tests {
             }
             std::thread::sleep(Duration::from_millis(2));
         }
-        pump.shutdown();
+        let report = background.shutdown(Duration::from_secs(1));
         let _ = fs::remove_dir_all(&root);
 
+        assert!(report.succeeded, "配置泵必须被注册表在预算内回收");
         assert!(delivered, "配置变更必须在 1 秒内到达插件钩子");
         assert!(
             elapsed < Duration::from_secs(1),
             "配置变更到达耗时超过 1 秒 SLA: {elapsed:?}"
+        );
+    }
+
+    /// 高频配置变更 1 秒 SLA 压测：连续写入 256 条变更，必须按序全部到达插件钩子。
+    #[test]
+    fn high_frequency_config_changes_meet_one_second_sla() {
+        const COUNT: usize = 256;
+        let root = test_dir("config-burst");
+        let mut report = LoadReport::new();
+        report.push(LoadOutcome::Loaded(Manifest::new(
+            "clock", "时钟", "1.0.0", "icon.png",
+        )));
+        let mut registry = PluginRegistry::from_report(report, &root);
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        assert!(registry
+            .attach_adapter(
+                "clock",
+                Box::new(RecordingPlugin::new("clock", Arc::clone(&calls)))
+            )
+            .is_ok());
+
+        let mut store = FakeConfigStore::new();
+        let dispatcher: Arc<dyn UiDispatcher> = Arc::new(FakeUiDispatcher::new());
+        let inbox = Arc::new(ConfigInbox::new());
+        let mut background = ThreadBackgroundRegistry::new();
+        let Ok(_id) = spawn_config_pump(
+            &mut background,
+            store.subscribe(),
+            Arc::clone(&dispatcher),
+            Arc::clone(&inbox),
+        ) else {
+            let _ = fs::remove_dir_all(&root);
+            return;
+        };
+
+        let start = Instant::now();
+        let mut expected = Vec::with_capacity(COUNT);
+        for index in 0..COUNT {
+            let key = format!("k{index:03}");
+            let value = format!("v{index:03}");
+            expected.push(format!("config:{key}={value}"));
+            assert!(store.set(&key, value).is_ok());
+        }
+
+        let mut host = FakeUiHost::new();
+        let mut delivered = false;
+        let mut elapsed = Duration::ZERO;
+        while start.elapsed() < Duration::from_secs(1) {
+            let _ = dispatcher.drain(&mut host);
+            let failures = drain_config_changes(&inbox, &mut registry);
+            assert!(failures.is_empty(), "高频回调不应产生 HookFailure");
+            let done = calls.lock().is_ok_and(|guard| guard.len() >= COUNT);
+            if done {
+                delivered = true;
+                elapsed = start.elapsed();
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let report = background.shutdown(Duration::from_secs(1));
+        let recorded = calls.lock().map(|guard| guard.clone()).unwrap_or_default();
+        let _ = fs::remove_dir_all(&root);
+
+        eprintln!(
+            "high_frequency_config_changes_count={COUNT} latency_ms={}",
+            elapsed.as_millis()
+        );
+        assert!(report.succeeded, "配置泵必须被注册表在预算内回收");
+        assert!(delivered, "256 条高频配置变更必须在 1 秒内全部到达");
+        assert_eq!(recorded, expected, "高频变更必须按顺序完整到达");
+        assert!(
+            elapsed < Duration::from_secs(1),
+            "高频配置变更 SLA 超时: {elapsed:?}"
+        );
+    }
+
+    /// 真实 Windows 桌面窗口观测：Win32Window + Win32UiDispatcher + 后台配置泵，
+    /// 记录从配置写入到插件钩子的实际唤醒延迟并断言小于 1 秒 SLA。
+    #[test]
+    fn real_desktop_window_config_change_reaches_hook_within_one_second() {
+        let root = test_dir("config-window");
+        let mut report = LoadReport::new();
+        report.push(LoadOutcome::Loaded(Manifest::new(
+            "clock", "时钟", "1.0.0", "icon.png",
+        )));
+        let mut registry = PluginRegistry::from_report(report, &root);
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        assert!(registry
+            .attach_adapter(
+                "clock",
+                Box::new(RecordingPlugin::new("clock", Arc::clone(&calls)))
+            )
+            .is_ok());
+
+        let Ok(window) = Win32Window::create("DeskMat 配置延迟观测", Rect::new(0, 0, 160, 90))
+        else {
+            let _ = fs::remove_dir_all(&root);
+            return;
+        };
+        let hwnd = window.hwnd();
+        let Ok(()) = window.show() else {
+            let _ = fs::remove_dir_all(&root);
+            return;
+        };
+        let dispatcher: Arc<dyn UiDispatcher> = Arc::new(Win32UiDispatcher::new(hwnd));
+        let mut store = FakeConfigStore::new();
+        let inbox = Arc::new(ConfigInbox::new());
+        let mut background = ThreadBackgroundRegistry::new();
+        let Ok(_id) = spawn_config_pump(
+            &mut background,
+            store.subscribe(),
+            Arc::clone(&dispatcher),
+            Arc::clone(&inbox),
+        ) else {
+            let _ = fs::remove_dir_all(&root);
+            return;
+        };
+
+        let start = Instant::now();
+        assert!(store.set("theme_mode", "dark".to_string()).is_ok());
+        let mut host = EmptyUiHost;
+        let mut delivered = false;
+        let mut latency = Duration::ZERO;
+        while start.elapsed() < Duration::from_secs(1) {
+            let _ = dispatcher.drain(&mut host);
+            let failures = drain_config_changes(&inbox, &mut registry);
+            assert!(failures.is_empty(), "真实窗口路径不应产生 HookFailure");
+            let received = calls
+                .lock()
+                .is_ok_and(|guard| guard.iter().any(|call| call == "config:theme_mode=dark"));
+            if received {
+                delivered = true;
+                latency = start.elapsed();
+                break;
+            }
+            wait_for_window_message(20);
+            drain_window_messages();
+        }
+        let report = background.shutdown(Duration::from_secs(1));
+        let _ = window.hide();
+        let _ = fs::remove_dir_all(&root);
+
+        eprintln!("real_window_config_latency_ms={}", latency.as_millis());
+        assert!(report.succeeded, "配置泵必须被注册表在预算内回收");
+        assert!(delivered, "真实窗口下配置变更未在 1 秒内到达插件钩子");
+        assert!(
+            latency < Duration::from_secs(1),
+            "真实窗口延迟超出 1 秒 SLA: {latency:?}"
         );
     }
 }

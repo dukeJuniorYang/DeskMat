@@ -14,13 +14,53 @@ use deskmat_core::config::ConfigChange;
 use deskmat_core::error::Error as CoreError;
 use deskmat_core::plugin::{Manifest, Plugin, PluginContext};
 use std::any::Any;
-use wasmtime::{Caller, Config, Engine, Extern, Instance, Linker, Store, Trap, TypedFunc};
+use wasmtime::{
+    Caller, Config, Engine, Extern, Instance, Linker, Store, StoreLimits, StoreLimitsBuilder, Trap,
+    TypedFunc,
+};
 
-/// 每次钩子调用允许消耗的燃料上限（A1.3 隔离）。
+/// 每次钩子调用允许消耗的燃料上限（A1.3 隔离，默认值；可经 [`RuntimeLimits`] 覆盖）。
 ///
 /// 燃料是 wasmtime 的执行预算： guest 代码耗尽预算会触发 [`Trap::OutOfFuel`]，
 /// 由宿主归类为超时，避免死循环把宿主线程拖死。预算按每次调用重置，只约束单次钩子。
 const FUEL_BUDGET: u64 = 100_000;
+
+/// 单个线性内存允许增长到的默认字节上限（A1.3 爆内存防护）。
+///
+/// 64 KiB 为一个 WASM 页；默认按 16 页（1 MiB）封顶，超出的 `memory.grow` 被拒绝。
+const DEFAULT_MAX_MEMORY_BYTES: usize = 16 * 64 * 1024;
+
+/// 单个 WASM 插件实例的执行配额（host 侧、引擎专属；core 不感知 wasmtime）。
+///
+/// 这是 A1.3 隔离的端口：CPU 执行步数由燃料预算约束，线性内存由资源限额约束；
+/// 实际的超限处置（超时归类 / 增长拒绝）由运行时在调用边界统一完成。
+#[derive(Debug, Clone, Copy)]
+pub struct RuntimeLimits {
+    /// 单次钩子调用的燃料预算（执行步数）。
+    pub fuel_per_call: u64,
+    /// 单个线性内存允许增长到的最大字节数；`None` 不限制。
+    pub max_memory_bytes: Option<usize>,
+}
+
+impl Default for RuntimeLimits {
+    fn default() -> Self {
+        Self {
+            fuel_per_call: FUEL_BUDGET,
+            max_memory_bytes: Some(DEFAULT_MAX_MEMORY_BYTES),
+        }
+    }
+}
+
+impl RuntimeLimits {
+    /// 把内存上限转换为 wasmtime 资源限额（燃料不经过限额器，由 Store 燃料接口约束）。
+    fn store_limits(&self) -> StoreLimits {
+        let mut builder = StoreLimitsBuilder::new();
+        if let Some(max_memory) = self.max_memory_bytes {
+            builder = builder.memory_size(max_memory);
+        }
+        builder.build()
+    }
+}
 
 /// 单个插件实例的宿主侧状态，随 [`Store`] 隔离。
 ///
@@ -37,6 +77,8 @@ struct HostState {
     /// 归属模型见 ADR-0006：注册表为每个插件装配一个 owned `PluginContext`，适配器在激活前
     /// 把它装入实例 Store；宿主函数只经此转发器调用上下文，不直接持有上层借用。
     context: Option<Box<dyn PluginContext>>,
+    /// 本实例的线性内存 / 表资源限额；由 [`RuntimeLimits`] 装配，约束 guest 爆内存。
+    limits: StoreLimits,
 }
 
 /// 把 wasmtime 调用错误归类为 core 统一错误。
@@ -359,13 +401,21 @@ type ConfigChangedFunc = TypedFunc<(i32, i32, i32, i32, i32, i32, i32), ()>;
 pub struct WasmRuntime {
     engine: Engine,
     linker: Linker<HostState>,
+    limits: RuntimeLimits,
 }
 
 impl WasmRuntime {
-    /// 创建运行时，开启燃料计量、注册宿主函数并初始化默认引擎。
+    /// 创建运行时，开启燃料计量与 epoch 中断、注册宿主函数并初始化默认引擎。
     pub fn new() -> wasmtime::Result<Self> {
+        Self::with_limits(RuntimeLimits::default())
+    }
+
+    /// 按指定执行配额创建运行时（测试 / 后续按插件分级限额时使用）。
+    pub fn with_limits(limits: RuntimeLimits) -> wasmtime::Result<Self> {
         let mut config = Config::default();
         config.consume_fuel(true);
+        // epoch 中断作为燃料之外的外部终止通路：后台调度可经 [`interrupt_all`] 打断卡死实例。
+        config.epoch_interruption(true);
         let engine = Engine::new(&config)?;
         let mut linker: Linker<HostState> = Linker::new(&engine);
 
@@ -396,7 +446,20 @@ impl WasmRuntime {
         linker.func_wrap("env", "storage_remove", forward_storage_remove)?;
         linker.func_wrap("env", "storage_get", forward_storage_get)?;
 
-        Ok(Self { engine, linker })
+        Ok(Self {
+            engine,
+            linker,
+            limits,
+        })
+    }
+
+    /// 打断当前引擎上所有正在执行的 guest 实例（epoch 中断）。
+    ///
+    /// 被中断的实例在下一个 epoch 检查点收到 [`Trap::Interrupt`]，由 `classify_call`
+    /// 归类为 [`CoreError::Timeout`]。该入口供退出编排 / 看门狗终止卡死插件使用；与单次调用
+    /// 燃料预算互补：燃料保证确定性步数上限，epoch 提供外部主动终止通路。
+    pub fn interrupt_all(&self) {
+        self.engine.increment_epoch();
     }
 
     /// 加载一段 WASM 模块字节，编译并实例化为一个可驱动的 [`WasmPlugin`]。
@@ -404,10 +467,22 @@ impl WasmRuntime {
     /// 模块必须导出 `activate` / `deactivate` 两个无参函数；缺失或签名不符时返回错误。
     pub fn load(&self, manifest: Manifest, bytes: &[u8]) -> Result<WasmPlugin, wasmtime::Error> {
         let module = wasmtime::Module::new(&self.engine, bytes)?;
-        let mut store = Store::new(&self.engine, HostState::default());
+        let limits = self.limits.store_limits();
+        let mut store = Store::new(
+            &self.engine,
+            HostState {
+                limits,
+                ..HostState::default()
+            },
+        );
+        // 资源限额器约束线性内存 / 表增长；限额器挂在 Store 状态上，随实例隔离。
+        store.limiter(|data: &mut HostState| &mut data.limits);
+        // epoch 截止到期即陷阱；截止在加载时设定，中断由 [`interrupt_all`] 推进 epoch 触发。
+        store.set_epoch_deadline(1);
+        store.epoch_deadline_trap();
         // 实例化（含 active data 段初始化）也会消耗燃料；先注入一份预算，避免默认燃料为零。
         store
-            .set_fuel(FUEL_BUDGET)
+            .set_fuel(self.limits.fuel_per_call)
             .map_err(|e| CoreError::InvalidState(format!("燃料预算设置失败: {e}")))?;
         let instance = self.linker.instantiate(&mut store, &module)?;
         let activate = instance.get_typed_func::<(), ()>(&mut store, ACTIVATE_EXPORT)?;
@@ -443,6 +518,7 @@ impl WasmRuntime {
             on_resume,
             on_config_changed,
             on_theme_changed,
+            fuel_per_call: self.limits.fuel_per_call,
         })
     }
 }
@@ -464,6 +540,8 @@ pub struct WasmPlugin {
     on_config_changed: Option<ConfigChangedFunc>,
     /// guest 导出的主题切换钩子；未提供时为 [`None`]。
     on_theme_changed: Option<TypedFunc<(), ()>>,
+    /// 单次钩子调用的燃料预算（来自装配时的 [`RuntimeLimits`]）。
+    fuel_per_call: u64,
 }
 
 impl WasmPlugin {
@@ -524,12 +602,13 @@ impl WasmPlugin {
     fn call_optional_hook(
         store: &mut Store<HostState>,
         handler: Option<&TypedFunc<(), ()>>,
+        fuel: u64,
     ) -> deskmat_core::Result<()> {
         let Some(handler) = handler else {
             return Ok(());
         };
         store
-            .set_fuel(FUEL_BUDGET)
+            .set_fuel(fuel)
             .map_err(|e| CoreError::InvalidState(format!("燃料预算设置失败: {e}")))?;
         handler.call(store, ()).map_err(classify_call)
     }
@@ -538,9 +617,10 @@ impl WasmPlugin {
     fn call_with_fuel(
         store: &mut Store<HostState>,
         func: &TypedFunc<(), ()>,
+        fuel: u64,
     ) -> deskmat_core::Result<()> {
         store
-            .set_fuel(FUEL_BUDGET)
+            .set_fuel(fuel)
             .map_err(|e| CoreError::InvalidState(format!("燃料预算设置失败: {e}")))?;
         func.call(store, ()).map_err(classify_call)
     }
@@ -554,11 +634,11 @@ impl Plugin for WasmPlugin {
     fn activate(&mut self, _ctx: &mut dyn PluginContext) -> deskmat_core::Result<()> {
         // 宿主函数经 `attach_context` 装入 Store 的 owned 转发器访问上下文；`_ctx` 为激活批次
         // 借用参数，trait 签名收敛待装配层对齐（ADR-0006 §5），骨架阶段暂不使用。
-        Self::call_with_fuel(&mut self.store, &self.activate)
+        Self::call_with_fuel(&mut self.store, &self.activate, self.fuel_per_call)
     }
 
     fn deactivate(&mut self) -> deskmat_core::Result<()> {
-        Self::call_with_fuel(&mut self.store, &self.deactivate)
+        Self::call_with_fuel(&mut self.store, &self.deactivate, self.fuel_per_call)
     }
 
     /// 把宿主事件经骨架编码转发到 guest 导出的 `on_event` 处理函数。
@@ -590,7 +670,7 @@ impl Plugin for WasmPlugin {
             return Ok(());
         }
         self.store
-            .set_fuel(FUEL_BUDGET)
+            .set_fuel(self.fuel_per_call)
             .map_err(|e| CoreError::InvalidState(format!("燃料预算设置失败: {e}")))?;
         handler
             .call(
@@ -607,12 +687,16 @@ impl Plugin for WasmPlugin {
 
     /// 把挂起钩子转发到 guest 可选导出 `on_suspend()`；缺导出时按空操作处理。
     fn on_suspend(&mut self) -> deskmat_core::Result<()> {
-        Self::call_optional_hook(&mut self.store, self.on_suspend.as_ref())
+        Self::call_optional_hook(
+            &mut self.store,
+            self.on_suspend.as_ref(),
+            self.fuel_per_call,
+        )
     }
 
     /// 把恢复钩子转发到 guest 可选导出 `on_resume()`；缺导出时按空操作处理。
     fn on_resume(&mut self) -> deskmat_core::Result<()> {
-        Self::call_optional_hook(&mut self.store, self.on_resume.as_ref())
+        Self::call_optional_hook(&mut self.store, self.on_resume.as_ref(), self.fuel_per_call)
     }
 
     /// 把配置变更转发到 guest 可选导出 `on_config_changed`。
@@ -661,7 +745,7 @@ impl Plugin for WasmPlugin {
         let presence =
             i32::from(change.old_value.is_some()) | (i32::from(change.new_value.is_some()) << 1);
         self.store
-            .set_fuel(FUEL_BUDGET)
+            .set_fuel(self.fuel_per_call)
             .map_err(|e| CoreError::InvalidState(format!("燃料预算设置失败: {e}")))?;
         handler
             .call(
@@ -681,7 +765,11 @@ impl Plugin for WasmPlugin {
 
     /// 把主题切换钩子转发到 guest 可选导出 `on_theme_changed()`；缺导出时按空操作处理。
     fn on_theme_changed(&mut self) -> deskmat_core::Result<()> {
-        Self::call_optional_hook(&mut self.store, self.on_theme_changed.as_ref())
+        Self::call_optional_hook(
+            &mut self.store,
+            self.on_theme_changed.as_ref(),
+            self.fuel_per_call,
+        )
     }
 
     /// 满足 core 挂载接缝：把转发器装入实例 Store（委托给固有方法）。
@@ -702,6 +790,7 @@ mod tests {
     use deskmat_core::plugin::PluginStorage;
     use deskmat_core::testing::FakePluginContext;
     use std::sync::{Arc, Mutex};
+    use std::time::Duration;
 
     /// 测试录制存储：把 set / remove 追加到共享状态，供激活后断言；get 暂不返回数据。
     struct RecordingStorage {
@@ -1055,6 +1144,125 @@ mod tests {
             matches!(result, Err(CoreError::Plugin(_))),
             "unreachable 陷阱必须归类为插件故障: {result:?}"
         );
+        Ok(())
+    }
+
+    /// 内存上限拒绝：最小线性内存超过装配限额的模块必须在加载阶段被限额器拒绝，不能爆内存。
+    #[test]
+    fn oversized_memory_module_is_rejected_at_load() -> wasmtime::Result<()> {
+        // 限额压到 1 页（64 KiB）；模块声明 4 页（256 KiB），实例化创建内存即超限。
+        let limits = RuntimeLimits {
+            fuel_per_call: FUEL_BUDGET,
+            max_memory_bytes: Some(64 * 1024),
+        };
+        let runtime = WasmRuntime::with_limits(limits)?;
+        let wat = r#"
+            (module
+                (memory (export "memory") 4)
+                (func $activate (export "activate"))
+                (func $deactivate (export "deactivate"))
+            )"#;
+        let bytes = wat::parse_str(wat)?;
+
+        let result = runtime.load(
+            Manifest::new("bigmem", "大内存", "1.0.0", "icon.png"),
+            &bytes,
+        );
+        assert!(
+            result.is_err(),
+            "最小内存超出限额的模块必须在加载阶段被拒绝"
+        );
+        Ok(())
+    }
+
+    /// 跨实例内存隔离：两个独立 Store 实例的线性内存互不串扰，各自写入回读互不影响。
+    #[test]
+    fn linear_memory_isolated_between_instances() -> wasmtime::Result<()> {
+        let write_a = r#"
+            (module
+                (memory (export "memory") 1)
+                (func $activate (export "activate")
+                    (i32.const 0)
+                    (i32.const 122)
+                    (i32.store8))
+                (func $deactivate (export "deactivate"))
+            )"#;
+        let write_b = r#"
+            (module
+                (memory (export "memory") 1)
+                (func $activate (export "activate")
+                    (i32.const 0)
+                    (i32.const 85)
+                    (i32.store8))
+                (func $deactivate (export "deactivate"))
+            )"#;
+        let runtime = WasmRuntime::new()?;
+        let bytes_a = wat::parse_str(write_a)?;
+        let bytes_b = wat::parse_str(write_b)?;
+        let mut first = runtime.load(
+            Manifest::new("mem-a", "内存 A", "1.0.0", "icon.png"),
+            &bytes_a,
+        )?;
+        let mut second = runtime.load(
+            Manifest::new("mem-b", "内存 B", "1.0.0", "icon.png"),
+            &bytes_b,
+        )?;
+        let mut ctx = FakePluginContext::new();
+
+        first.activate(&mut ctx)?;
+        second.activate(&mut ctx)?;
+
+        assert_eq!(
+            first.read_memory_byte(0),
+            122,
+            "实例 A 内存应保留自己的写入"
+        );
+        assert_eq!(second.read_memory_byte(0), 85, "实例 B 内存不得被 A 串扰");
+        Ok(())
+    }
+
+    /// epoch 中断通路：后台线程推进 epoch 打断死循环实例，中断归类为超时而非插件故障。
+    ///
+    /// 燃料预算放到极大，避免 `OutOfFuel` 抢先；这里验证外部主动终止（epoch 中断）这条
+    /// 互补路径，被打断的实例在检查点收到 `Trap::Interrupt` 并归类为 [`CoreError::Timeout`]。
+    #[test]
+    fn epoch_interrupt_classified_as_timeout() -> wasmtime::Result<()> {
+        let limits = RuntimeLimits {
+            fuel_per_call: u64::MAX,
+            max_memory_bytes: Some(64 * 1024),
+        };
+        let runtime = Arc::new(WasmRuntime::with_limits(limits)?);
+        let wat = r#"
+            (module
+                (import "env" "bump_host_call" (func $bump (result i32)))
+                (memory (export "memory") 1)
+                (func $activate (export "activate")
+                    (loop $l
+                        (call $bump)
+                        (drop)
+                        (br $l))
+                )
+                (func $deactivate (export "deactivate"))
+            )"#;
+        let bytes = wat::parse_str(wat)?;
+        let mut plugin =
+            runtime.load(Manifest::new("hang", "卡死", "1.0.0", "icon.png"), &bytes)?;
+
+        let interruptor = {
+            let runtime = Arc::clone(&runtime);
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(20));
+                runtime.interrupt_all();
+            })
+        };
+
+        let mut ctx = FakePluginContext::new();
+        let result = plugin.activate(&mut ctx);
+        assert!(
+            matches!(result, Err(CoreError::Timeout(_))),
+            "epoch 中断必须归类为超时: {result:?}"
+        );
+        let _ = interruptor.join();
         Ok(())
     }
 

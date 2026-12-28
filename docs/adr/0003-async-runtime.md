@@ -64,10 +64,13 @@ F3 要求确定异步运行时方案，并保证它与 Win32 消息循环共存�
 ## 5. 采纳决策
 
 - **运行时**：当前阶段采用**方案 A**——标准库线程 + channel，不引入 tokio / async-std。
-- **落地边界**：F3.2（与消息循环共存）、F3.3（关闭清理）的通用实现仍推迟到 P4；
-  首个真实后台 worker——配置订阅泵 `ConfigPump` 已按本模型在 shell 落地：独立线程
-  10ms 轮询订阅队列、写入共享 `ConfigInbox` 后经 `UiDispatcher::post` 唤醒消息循环，
-  停止信号 + join 接入 App Drop，1 秒 SLA 由 shell 单测验证。
+- **落地边界**：F3.2（与消息循环共存）、F3.3（关闭清理）已在 shell 落地通用
+  `ThreadBackgroundRegistry`：每个任务对应标准库线程 + `JoinHandle`，`cancel_all` 置位
+  `CancellationToken`，`collect(budget)` 在总预算内轮询 join，超时项标记 `Abandoned`
+  并放弃等待（进程退出回收）；配置订阅泵 `spawn_config_pump` 登记为注册表任务，
+  10ms 轮询订阅队列、写入 `ConfigInbox` 后经 `UiDispatcher::post` 唤醒消息循环，
+  App Drop 统一 `shutdown(BACKGROUND_COLLECT_BUDGET)`；1 秒 SLA、真实 Win32 窗口延迟
+  观测与 256 条高频变更压测均由 shell 单测覆盖。
 
 ### 与消息循环共存（F3.2 模型，供后续实现遵循）
 
@@ -113,5 +116,5 @@ F3 要求确定异步运行时方案，并保证它与 Win32 消息循环共存�
 ## 8. 后续实现清单（待落地）
 
 - [x] F3.1 运行时选型已记录（方案 A：std 线程 + channel）
-- [~] F3.2 后台任务与 Win32 消息循环共存，UI 不卡顿、任务不饿死（core 登记契约与线程归属已就位；配置订阅泵真实 worker 线程 + `UiDispatcher` 唤醒已落地；通用后台任务注册表派生随 P4 接线）
-- [~] F3.3 退出时清理后台任务，无未完成任务导致进程挂起（core 取消信号 / 生命周期 / 带预算回收报告已就位；`ConfigPump` 停止信号 + join 已接入 App Drop；通用真实 join + 超时回收随 P4 接线）
+- [x] F3.2 后台任务与 Win32 消息循环共存，UI 不卡顿、任务不饿死（core 登记契约与线程归属 + shell `ThreadBackgroundRegistry` 真实线程派生；配置订阅泵经注册表运行并通过 `UiDispatcher` 唤醒，真实窗口延迟观测通过）
+- [x] F3.3 退出时清理后台任务，无未完成任务导致进程挂起（core 取消信号 / 生命周期 / 带预算回收报告 + shell `ThreadBackgroundRegistry` 统一 `cancel_all` + `collect(budget)` 超时标记 Abandoned；App Drop 统一回收，响应取消 / 超时放弃 / 幂等回收单测覆盖）

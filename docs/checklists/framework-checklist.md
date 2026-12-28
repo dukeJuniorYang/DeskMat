@@ -53,7 +53,7 @@ E1 日志 ──> E3 结构化字段 ──> E4 性能埋点
 - [x] **A1.5** 决策已代码化
   - 验收：`core/src/plugin.rs` 中不再出现"直接动态加载 Rust trait"的写法；相关设计有注释指向 ADR（`Plugin` 重定义为宿主侧适配器，`PluginLayer` 枚举与 `Manifest.kind` 落地；无 dll 动态加载，注释指向 ADR-0001）
 
-> **L1 运行时骨架（2026-12-27）**：新增 `deskmat-plugin-wasm` crate，按 ADR-0004 采用 wasmtime 52（最小特性面 `runtime`+`cranelift`），完成引擎 / 模块 / 实例加载与 `activate`/`deactivate` 往返单测；core 不引入引擎依赖。已接入燃料计量（`Config::consume_fuel` + 单次调用 `set_fuel` 预算，实例化前先注入预算）并按陷阱归类错误（OutOfFuel/Interrupt→`Timeout`，其余 trap→`Plugin`）；已打通 Linker→Caller→Store 状态通路并注册计数宿主函数。上下文挂载模型见 ADR-0006：Store 持有 owned 转发器（`attach_context` 接缝），shell 注册表按插件装配 owned `HostPluginContext`（私有存储 + 权限检查点）并在挂载适配器时经 core `Plugin::attach_context` 接缝交付；`env.request_capability` / `env.notify` / `env.set_badge` / `env.set_progress` / `env.set_preview_actions` / `env.storage_set` / `env.storage_remove` / `env.storage_get` 已转发到当前上下文，未装配/读取失败按拒绝兜底；按钮向量用长度前缀 + 哨兵骨架编码，字符串返回值走出参缓冲区写回骨架编码（命中/未命中/容量不足状态位）。严格 UTF-8 与所有权编码、WIT 绑定、epoch 中断与配额计量、WASM 侧事件宿主函数、通用后台任务注册表随 F3 接线，仍待后续，见 ADR-0004 §6、ADR-0006 §5。
+> **L1 运行时骨架（2026-12-27）**：新增 `deskmat-plugin-wasm` crate，按 ADR-0004 采用 wasmtime 52（最小特性面 `runtime`+`cranelift`），完成引擎 / 模块 / 实例加载与 `activate`/`deactivate` 往返单测；core 不引入引擎依赖。已接入燃料计量（`Config::consume_fuel` + 单次调用 `set_fuel` 预算，实例化前先注入预算）并按陷阱归类错误（OutOfFuel/Interrupt→`Timeout`，其余 trap→`Plugin`）；已打通 Linker→Caller→Store 状态通路并注册计数宿主函数。上下文挂载模型见 ADR-0006：Store 持有 owned 转发器（`attach_context` 接缝），shell 注册表按插件装配 owned `HostPluginContext`（私有存储 + 权限检查点）并在挂载适配器时经 core `Plugin::attach_context` 接缝交付；`env.request_capability` / `env.notify` / `env.set_badge` / `env.set_progress` / `env.set_preview_actions` / `env.storage_set` / `env.storage_remove` / `env.storage_get` 已转发到当前上下文，未装配/读取失败按拒绝兜底；按钮向量用长度前缀 + 哨兵骨架编码，字符串返回值走出参缓冲区写回骨架编码（命中/未命中/容量不足状态位）。严格 UTF-8 与所有权编码、WIT 绑定、运行期内存增长超限与 abort/爆内存完整故障注入仍待后续（通用后台任务注册表 `ThreadBackgroundRegistry` 与配置泵接入已随 F3 落地；epoch 中断与内存配额计量已落地，见 ADR-0004 §6、ADR-0006 §5）。
 
 ### A2 公开 API 稳定性（P0）
 
@@ -322,12 +322,12 @@ E1 日志 ──> E3 结构化字段 ──> E4 性能埋点
 
 - [x] **F3.1** 已选型
   - 验收：ADR 记录选择 `tokio` / 纯线程 + channel 的理由（ADR-0003 采纳 std 线程 + channel，不引入运行时）
-- [~] **F3.2** 与消息循环共存
-  - 验收：Win32 消息循环与异步运行时同时运行，UI 不卡顿，异步任务不饿死（模型见 ADR-0003，通用实现待 P4）
-  - 落地：core `background.rs` 立后台任务登记契约与线程归属规则（非 UI 线程、落界面经 `UiDispatcher` 投递）；配置订阅泵 `ConfigPump` 已按模型落地独立 worker 线程 + `UiDispatcher::post` 唤醒；通用后台任务注册表派生随 P4 接线。
-- [~] **F3.3** 关闭时异步任务被清理
-  - 验收：退出时无未完成的异步任务导致进程挂起（模型见 ADR-0003，通用实现待 P4）
-  - 落地：core 立 `CancellationToken`、生命周期状态、带预算回收报告与 `BackgroundRegistry` 端口（`cancel_all` → `collect(budget)`，超时项记 Abandoned）；`ConfigPump::shutdown`/Drop 停止信号 + join 已接入 App Drop；通用真实 join + 超时回收随 P4 接线。
+- [x] **F3.2** 与消息循环共存
+  - 验收：Win32 消息循环与后台任务同时运行，UI 不卡顿，异步任务不饿死
+  - 落地：core `background.rs` 立后台任务登记契约与线程归属规则；shell `ThreadBackgroundRegistry` 提供真实线程派生，配置订阅泵登记为注册表任务并通过 `UiDispatcher::post` 唤醒消息循环；真实 Win32 窗口下配置写入到插件钩子延迟观测通过（单次实测 ≤1ms）。
+- [x] **F3.3** 关闭时异步任务被清理
+  - 验收：退出时无未完成的异步任务导致进程挂起
+  - 落地：core 立 `CancellationToken`、生命周期状态、带预算回收报告与 `BackgroundRegistry` 端口；shell `ThreadBackgroundRegistry` 统一 `cancel_all` + `collect(budget)`，超时任务标记 `Abandoned` 并放弃等待；App Drop 以 `BACKGROUND_COLLECT_BUDGET` 统一回收，响应取消 / 超时放弃 / 自然完成 / 幂等回收均有 shell 单测。
 
 ### F4 事件总线背压（P6）
 
@@ -528,7 +528,7 @@ E1 日志 ──> E3 结构化字段 ──> E4 性能埋点
 | B4.2 / B4.3 | 适配器激活 / 打开插件界面、超时等待与应答未接线 | 意图已映射到插件并发布 PluginActivated 事件，未知命令记日志；平台互斥量/事件/共享段已落地，3s 预算已定义 | 激活与界面随 UI / 插件运行时；B4.3 超时等待与提示随 shell | 待定 | 2026-12-27 |
 | B5.3 | 安全模式禁用问题插件的动作未落地 | 依赖插件系统与 A1 ABI 决策 | 随插件运行时落地；计数清零与启动判定已就位 | 待定 | 2026-12-27 |
 | D5.1~D5.3 | 插件存储隔离/配额/清理 | 依赖插件系统与配置存储 | 随 P4 插件系统落地 | 待定 | 2026-12-26 |
-| D4.1 | 配置变更 1 秒时效 SLA | 订阅通道 + 后台 `ConfigPump` 线程 + UI 收件箱派发已接线，端到端单测通过 1 秒 SLA | 真实窗口下的延迟观测与高负载压测 | 2026-12-28 |
+| D4.1 | 配置变更 1 秒时效 SLA | 订阅通道 + `ThreadBackgroundRegistry` 配置泵 + UI 收件箱派发；替身端到端 / 真实窗口（实测 ≤1ms）/ 256 条高频压测（实测约 11ms）均通过 1 秒 SLA | — | 2026-12-28 |
 | F4.1 | 总线丢弃事件落日志 | 有界队列与丢弃计数已就位，shell 发布后比对增量并落警告日志 | 真实慢消费者触发路径待运行时消息接入后验证 | 待定 | 2026-12-27 |
 | F6.1/F6.2 | 周期任务调度线程与插件生命周期绑定 | core 调度端口与替身就位，调度器实现、插件注册/停用联动未接线 | 随 P6 调度器与插件系统落地 | 待定 | 2026-12-26 |
 

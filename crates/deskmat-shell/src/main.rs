@@ -4,6 +4,7 @@
 
 mod app;
 mod archive;
+mod background_registry;
 mod config_file;
 mod config_pump;
 mod config_schema;
