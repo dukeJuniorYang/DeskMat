@@ -139,7 +139,7 @@ impl PluginRegistry {
 
     /// 由模块字节经工厂构造适配器并挂载到指定条目。
     ///
-    /// 与 [`attach_adapter`] 共用同一挂载接缝：未知 id / 重复挂载拒绝；工厂构造失败时不挂载、
+    /// 与 `attach_adapter` 共用同一挂载接缝：未知 id / 重复挂载拒绝；工厂构造失败时不挂载、
     /// 错误原样返回。上下文转发器仍经 [`Plugin::attach_context`] 接缝交付。
     pub fn attach_adapter_from_bytes(
         &mut self,
@@ -174,7 +174,7 @@ impl PluginRegistry {
 
     /// 由字节经工厂挂载适配器；工厂构造失败时归集为加载失败记录并返回 `false`，不中断其余条目。
     ///
-    /// 与 [`attach_adapter_from_bytes`] 同一接缝；失败条目保持未挂载，错误明细进入 [`Self::failures`]。
+    /// 与 `attach_adapter_from_bytes` 同一接缝；失败条目保持未挂载，错误明细进入 `Self::failures`。
     pub fn attach_from_bytes_or_record(
         &mut self,
         id: &str,
@@ -278,7 +278,7 @@ impl PluginRegistry {
 
     /// 逐个通知已挂载适配器主题已切换；任一钩子失败记入 [`HookFailure`]，不中断其余条目。
     ///
-    /// 尚未挂载适配器的条目跳过。由 `ThemeChanged` 事件经 [`dispatch_event`] 联动触发。
+    /// 尚未挂载适配器的条目跳过。由 `ThemeChanged` 事件经 `dispatch_event` 联动触发。
     pub fn dispatch_theme_changed(&mut self) -> Vec<HookFailure> {
         self.dispatch_lifecycle_hook(PluginHook::OnThemeChanged, |adapter| {
             adapter.on_theme_changed()

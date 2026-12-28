@@ -311,6 +311,7 @@ dependencies = [
  "serde_json",
  "tracing",
  "tracing-subscriber",
+ "wat",
  "windows",
 ]
 

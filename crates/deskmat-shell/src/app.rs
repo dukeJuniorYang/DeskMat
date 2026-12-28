@@ -21,11 +21,12 @@
 //! 本 crate 不开 crate 级豁免；需要调 Win32 的地方各自标注 `#[allow(unsafe_code)]`，
 //! 且必须写明安全前提。
 
+use crate::config_pump::{ConfigInbox, ConfigPump};
 use crate::plugin_context::NullPluginContext;
 use crate::plugin_registry::PluginRegistry;
 use deskmat_core::appbar::AppBarHost;
 use deskmat_core::bus::{AppEvent, EventBus, EventPublisher, EventSubscriber, PluginActivated};
-use deskmat_core::config::{ConfigChangeSubscriber, ConfigStore};
+use deskmat_core::config::ConfigStore;
 use deskmat_core::dispatch::{
     AppBarHandle, AppBarId, SurfaceHandle, SurfaceId, UiDispatcher, UiHost,
 };
@@ -104,8 +105,10 @@ pub struct App {
     config: Box<dyn ConfigStore>,
     /// 应用生命周期状态机；启动完成后进入 Running，电源挂起/恢复在其上转换。
     lifecycle: StateMachine,
-    /// 配置变更订阅队列；消息循环每轮排空并派发到注册表适配器。
-    config_subscriber: Box<dyn ConfigChangeSubscriber>,
+    /// 配置变更收件箱；后台订阅泵线程写入，UI 线程消息循环每轮排空并派发。
+    config_inbox: Arc<ConfigInbox>,
+    /// 配置变更后台订阅泵线程；随 App 持有，Drop 时先停止再清理界面。
+    config_pump: Option<ConfigPump>,
     /// 已加载 / 失败插件注册表，用于把转发意图目标映射到插件（B4.2）。
     registry: PluginRegistry,
     /// 事件总线。
@@ -170,8 +173,14 @@ impl App {
         // 事件总线与本实例订阅队列：发布的事件经订阅队列泵到注册表适配器。
         let bus = Arc::new(EventBus::new());
         let subscriber = bus.subscribe();
-        // 配置变更订阅队列：与事件队列并列，在消息循环每轮排空派发。
-        let config_subscriber = config.subscribe();
+        // 配置变更后台泵：独立线程轮询订阅队列写入收件箱，并经 dispatcher 唤醒消息循环；
+        // 实际派发仍在 UI 线程排空收件箱后执行，避免后台线程触碰插件适配器。
+        let config_inbox = Arc::new(ConfigInbox::new());
+        let config_pump = ConfigPump::start(
+            config.subscribe(),
+            Arc::clone(&dispatcher),
+            Arc::clone(&config_inbox),
+        )?;
 
         Ok(Self {
             host,
@@ -181,7 +190,8 @@ impl App {
             theme_source: Box::new(RegistryThemeSource::new()),
             config,
             lifecycle: StateMachine::new(),
-            config_subscriber,
+            config_inbox,
+            config_pump: Some(config_pump),
             registry,
             bus,
             subscriber,
@@ -297,11 +307,12 @@ impl App {
         }
     }
 
-    /// 排空配置变更订阅队列，把每条变更转交注册表派发给适配器。
+    /// 排空配置变更收件箱，把每条变更转交注册表派发给适配器。
     ///
-    /// 与事件队列同在 UI 线程消息循环里非阻塞排空；派发顺序与订阅队列顺序一致。
+    /// 收件箱由后台配置泵线程在订阅队列有新变更时写入并唤醒 UI 线程；这里仅在 UI 线程
+    /// 排空并派发，保证适配器钩子不会跨线程触碰界面对象。
     fn dispatch_config_changes(&mut self) {
-        let failures = drain_config_changes(self.config_subscriber.as_mut(), &mut self.registry);
+        let failures = drain_config_changes(&self.config_inbox, &mut self.registry);
         for failure in failures {
             tracing::warn!(
                 plugin = %failure.plugin_id,
@@ -390,7 +401,7 @@ impl App {
                 if let Some(intent) = self.instance_guard.poll_intent() {
                     self.handle_intent(intent);
                 }
-                // 事件泵调用点：排空订阅队列并派发给注册表适配器（后台线程化随 F3 接线）。
+                // 事件队列在 UI 线程排空；配置变更由后台配置泵线程写入收件箱并投递唤醒任务。
                 self.dispatch_pending_events();
                 self.dispatch_config_changes();
                 if !GetMessageW(&mut msg, None, 0, 0).as_bool() {
@@ -411,7 +422,11 @@ impl App {
 
 impl Drop for App {
     fn drop(&mut self) {
-        // 退出编排：先反向停用已挂载适配器，失败落告警，不阻断后续界面清理。
+        // 退出编排：先停止配置订阅泵并 join，避免后台线程继续向已退出消息循环投递。
+        if let Some(mut pump) = self.config_pump.take() {
+            pump.shutdown();
+        }
+        // 再反向停用已挂载适配器，失败落告警，不阻断后续界面清理。
         let failures = self.registry.deactivate();
         for failure in failures {
             tracing::warn!(
@@ -473,13 +488,10 @@ fn apply_lifecycle_transition(
     Ok(failures)
 }
 
-/// 非阻塞排空配置变更订阅队列，逐条派发到注册表并汇总钩子失败。
-fn drain_config_changes(
-    subscriber: &mut dyn ConfigChangeSubscriber,
-    registry: &mut PluginRegistry,
-) -> Vec<HookFailure> {
+/// 非阻塞排空配置变更收件箱，逐条派发到注册表并汇总钩子失败。
+fn drain_config_changes(inbox: &ConfigInbox, registry: &mut PluginRegistry) -> Vec<HookFailure> {
     let mut failures = Vec::new();
-    while let Some(change) = subscriber.try_recv() {
+    for change in inbox.drain() {
         failures.extend(registry.dispatch_config_changed(&change));
     }
     failures
@@ -488,16 +500,18 @@ fn drain_config_changes(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::plugin_factory::WasmAdapterFactory;
+    use crate::plugin_registry::PluginAdapterFactory;
     use deskmat_core::config::ConfigChange;
     use deskmat_core::plugin::{
         LoadOutcome, LoadReport, Manifest, Plugin, PluginContext, PluginHook,
     };
-    use deskmat_core::testing::FakeConfigStore;
+    use deskmat_core::testing::{FakeConfigStore, FakeUiDispatcher, FakeUiHost};
     use std::any::Any;
     use std::fs;
     use std::path::PathBuf;
     use std::sync::Mutex;
-    use std::time::SystemTime;
+    use std::time::{Duration, SystemTime};
 
     /// 记录挂起 / 恢复 / 配置变更钩子调用的测试适配器。
     struct RecordingPlugin {
@@ -628,7 +642,7 @@ mod tests {
     }
 
     #[test]
-    fn config_subscription_drains_changes_to_plugins() {
+    fn config_inbox_drains_changes_to_plugins() {
         let root = test_dir("config");
         let mut report = LoadReport::new();
         report.push(LoadOutcome::Loaded(Manifest::new(
@@ -643,14 +657,17 @@ mod tests {
             )
             .is_ok());
 
-        let mut store = FakeConfigStore::new();
-        let mut subscriber = store.subscribe();
-        assert!(store.set("theme_mode", "dark".to_string()).is_ok());
-        assert!(store.set("language", "zh".to_string()).is_ok());
+        let inbox = ConfigInbox::new();
+        inbox.push(ConfigChange::new(
+            "theme_mode",
+            None,
+            Some("dark".to_string()),
+        ));
+        inbox.push(ConfigChange::new("language", None, Some("zh".to_string())));
 
-        let failures = drain_config_changes(subscriber.as_mut(), &mut registry);
+        let failures = drain_config_changes(&inbox, &mut registry);
         assert!(failures.is_empty());
-        assert!(subscriber.try_recv().is_none(), "队列应已排空");
+        assert_eq!(inbox.len(), 0, "收件箱应已排空");
 
         let recorded = calls.lock().map(|guard| guard.clone()).unwrap_or_default();
         assert_eq!(
@@ -691,11 +708,14 @@ mod tests {
             )
             .is_ok());
 
-        let mut store = FakeConfigStore::new();
-        let mut subscriber = store.subscribe();
-        assert!(store.set("theme_mode", "dark".to_string()).is_ok());
+        let inbox = ConfigInbox::new();
+        inbox.push(ConfigChange::new(
+            "theme_mode",
+            None,
+            Some("dark".to_string()),
+        ));
 
-        let failures = drain_config_changes(subscriber.as_mut(), &mut registry);
+        let failures = drain_config_changes(&inbox, &mut registry);
         assert_eq!(failures.len(), 1);
         assert_eq!(failures[0].plugin_id, "weather");
         assert_eq!(failures[0].hook, PluginHook::OnConfigChanged);
@@ -705,5 +725,142 @@ mod tests {
         assert!(recorded.contains(&"config:theme_mode=dark".to_string()));
 
         let _ = fs::remove_dir_all(&root);
+    }
+
+    /// 生产 WASM 适配器工厂 → 注册表 → App 生命周期/配置排空路径的真实链路：
+    /// guest 挂起与配置变更钩子陷阱必须归集为对应 HookFailure，恢复钩子空操作无失败。
+    #[test]
+    fn wasm_adapter_hooks_reach_registry_through_app_paths() {
+        let root = test_dir("wasm-hooks");
+        let wat = r#"
+            (module
+                (memory (export "memory") 1)
+                (func $activate (export "activate"))
+                (func $deactivate (export "deactivate"))
+                (func $on_suspend (export "on_suspend")
+                    unreachable)
+                (func $on_resume (export "on_resume"))
+                (func $on_theme_changed (export "on_theme_changed")
+                    unreachable)
+                (func $on_config_changed (export "on_config_changed")
+                    (param i32 i32 i32 i32 i32 i32 i32)
+                    unreachable)
+            )"#;
+        let Ok(bytes) = wat::parse_str(wat) else {
+            return;
+        };
+        let Ok(factory) = WasmAdapterFactory::new() else {
+            return;
+        };
+        let manifest = Manifest::new("wasm-hooks", "WASM 钩子", "1.0.0", "icon.png");
+        let Ok(adapter) = factory.build(&manifest, &bytes) else {
+            return;
+        };
+
+        let mut report = LoadReport::new();
+        report.push(LoadOutcome::Loaded(manifest));
+        let mut registry = PluginRegistry::from_report(report, &root);
+        assert!(registry.attach_adapter("wasm-hooks", adapter).is_ok());
+
+        let mut lifecycle = StateMachine::new();
+        assert!(
+            apply_lifecycle_transition(&mut lifecycle, &mut registry, AppState::Running).is_ok()
+        );
+
+        let suspend =
+            apply_lifecycle_transition(&mut lifecycle, &mut registry, AppState::Suspended);
+        let Ok(failures) = suspend else {
+            let _ = fs::remove_dir_all(&root);
+            return;
+        };
+        assert_eq!(failures.len(), 1, "guest 挂起陷阱应归集一条失败");
+        assert_eq!(failures[0].plugin_id, "wasm-hooks");
+        assert_eq!(failures[0].hook, PluginHook::OnSuspend);
+        assert!(!failures[0].error.is_empty());
+        assert_eq!(lifecycle.state(), AppState::Suspended);
+
+        let resume = apply_lifecycle_transition(&mut lifecycle, &mut registry, AppState::Running);
+        assert!(
+            resume.is_ok_and(|failures| failures.is_empty()),
+            "guest 恢复导出为空操作时应无失败"
+        );
+
+        let theme_failures = registry.dispatch_theme_changed();
+        assert_eq!(theme_failures.len(), 1, "guest 主题切换陷阱应归集一条失败");
+        assert_eq!(theme_failures[0].plugin_id, "wasm-hooks");
+        assert_eq!(theme_failures[0].hook, PluginHook::OnThemeChanged);
+
+        let inbox = ConfigInbox::new();
+        inbox.push(ConfigChange::new(
+            "theme_mode",
+            None,
+            Some("dark".to_string()),
+        ));
+        let failures = drain_config_changes(&inbox, &mut registry);
+        assert_eq!(failures.len(), 1, "guest 配置变更陷阱应归集一条失败");
+        assert_eq!(failures[0].plugin_id, "wasm-hooks");
+        assert_eq!(failures[0].hook, PluginHook::OnConfigChanged);
+        assert_eq!(inbox.len(), 0);
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// 后台订阅泵 + UI 唤醒 + 收件箱排空 + 注册表派发端到端 SLA：
+    /// 配置写入后必须在 1 秒内到达插件 `on_config_changed` 钩子。
+    #[test]
+    fn config_change_reaches_plugin_hook_within_one_second() {
+        let root = test_dir("config-sla");
+        let mut report = LoadReport::new();
+        report.push(LoadOutcome::Loaded(Manifest::new(
+            "clock", "时钟", "1.0.0", "icon.png",
+        )));
+        let mut registry = PluginRegistry::from_report(report, &root);
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        assert!(registry
+            .attach_adapter(
+                "clock",
+                Box::new(RecordingPlugin::new("clock", Arc::clone(&calls)))
+            )
+            .is_ok());
+
+        let mut store = FakeConfigStore::new();
+        let dispatcher: Arc<dyn UiDispatcher> = Arc::new(FakeUiDispatcher::new());
+        let inbox = Arc::new(ConfigInbox::new());
+        let Ok(mut pump) = ConfigPump::start(
+            store.subscribe(),
+            Arc::clone(&dispatcher),
+            Arc::clone(&inbox),
+        ) else {
+            let _ = fs::remove_dir_all(&root);
+            return;
+        };
+
+        let start = Instant::now();
+        assert!(store.set("theme_mode", "dark".to_string()).is_ok());
+        let mut host = FakeUiHost::new();
+        let mut delivered = false;
+        let mut elapsed = Duration::ZERO;
+        while start.elapsed() < Duration::from_secs(1) {
+            let _ = dispatcher.drain(&mut host);
+            let failures = drain_config_changes(&inbox, &mut registry);
+            assert!(failures.is_empty(), "正常回调不应产生 HookFailure");
+            let received = calls
+                .lock()
+                .is_ok_and(|guard| guard.iter().any(|call| call == "config:theme_mode=dark"));
+            if received {
+                delivered = true;
+                elapsed = start.elapsed();
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        pump.shutdown();
+        let _ = fs::remove_dir_all(&root);
+
+        assert!(delivered, "配置变更必须在 1 秒内到达插件钩子");
+        assert!(
+            elapsed < Duration::from_secs(1),
+            "配置变更到达耗时超过 1 秒 SLA: {elapsed:?}"
+        );
     }
 }

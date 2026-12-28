@@ -21,6 +21,7 @@ serde_json.workspace = true
 
 [dev-dependencies]
 deskmat-core = { workspace = true, features = ["testing"] }
+wat = "1"
 
 [lints]
 workspace = true

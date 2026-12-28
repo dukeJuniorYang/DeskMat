@@ -5,6 +5,7 @@
 mod app;
 mod archive;
 mod config_file;
+mod config_pump;
 mod config_schema;
 mod config_store;
 mod crash;

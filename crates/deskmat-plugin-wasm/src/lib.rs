@@ -10,6 +10,7 @@
 //! > ADR-0004 §6、ADR-0006。
 
 use deskmat_core::bus::AppEvent;
+use deskmat_core::config::ConfigChange;
 use deskmat_core::error::Error as CoreError;
 use deskmat_core::plugin::{Manifest, Plugin, PluginContext};
 use std::any::Any;
@@ -340,6 +341,17 @@ const ACTIVATE_EXPORT: &str = "activate";
 const DEACTIVATE_EXPORT: &str = "deactivate";
 /// WASM 实例导出的事件处理函数名；模块未导出时按"不处理事件"处理。
 const ON_EVENT_EXPORT: &str = "on_event";
+/// WASM 实例导出的挂起钩子名；模块未导出时按空操作处理。
+const ON_SUSPEND_EXPORT: &str = "on_suspend";
+/// WASM 实例导出的恢复钩子名；模块未导出时按空操作处理。
+const ON_RESUME_EXPORT: &str = "on_resume";
+/// WASM 实例导出的配置变更钩子名；模块未导出时按空操作处理。
+const ON_CONFIG_CHANGED_EXPORT: &str = "on_config_changed";
+/// WASM 实例导出的主题切换钩子名；模块未导出时按空操作处理。
+const ON_THEME_CHANGED_EXPORT: &str = "on_theme_changed";
+
+/// 配置变更 guest 导出函数类型：key/old/new 的指针-长度对加 presence 位。
+type ConfigChangedFunc = TypedFunc<(i32, i32, i32, i32, i32, i32, i32), ()>;
 
 /// 持有 wasmtime 引擎与宿主函数链接器的运行时。
 ///
@@ -404,6 +416,21 @@ impl WasmRuntime {
         let on_event = instance
             .get_typed_func::<(i32, i32, i32, i32), ()>(&mut store, ON_EVENT_EXPORT)
             .ok();
+        // 次要生命周期钩子同样为可选导出；缺导出时保持默认空操作语义。
+        let on_suspend = instance
+            .get_typed_func::<(), ()>(&mut store, ON_SUSPEND_EXPORT)
+            .ok();
+        let on_resume = instance
+            .get_typed_func::<(), ()>(&mut store, ON_RESUME_EXPORT)
+            .ok();
+        // 配置变更导出签名：key_ptr, key_len, old_ptr, old_len, new_ptr, new_len, presence。
+        // presence 低两位分别表示 old_value / new_value 是否为 Some（区分 None 与空字符串）。
+        let on_config_changed: Option<ConfigChangedFunc> = instance
+            .get_typed_func(&mut store, ON_CONFIG_CHANGED_EXPORT)
+            .ok();
+        let on_theme_changed = instance
+            .get_typed_func::<(), ()>(&mut store, ON_THEME_CHANGED_EXPORT)
+            .ok();
 
         Ok(WasmPlugin {
             manifest,
@@ -412,6 +439,10 @@ impl WasmRuntime {
             activate,
             deactivate,
             on_event,
+            on_suspend,
+            on_resume,
+            on_config_changed,
+            on_theme_changed,
         })
     }
 }
@@ -425,6 +456,14 @@ pub struct WasmPlugin {
     deactivate: TypedFunc<(), ()>,
     /// guest 导出的事件处理函数；未提供时为 [`None`]。
     on_event: Option<TypedFunc<(i32, i32, i32, i32), ()>>,
+    /// guest 导出的挂起钩子；未提供时为 [`None`]。
+    on_suspend: Option<TypedFunc<(), ()>>,
+    /// guest 导出的恢复钩子；未提供时为 [`None`]。
+    on_resume: Option<TypedFunc<(), ()>>,
+    /// guest 导出的配置变更钩子；未提供时为 [`None`]。
+    on_config_changed: Option<ConfigChangedFunc>,
+    /// guest 导出的主题切换钩子；未提供时为 [`None`]。
+    on_theme_changed: Option<TypedFunc<(), ()>>,
 }
 
 impl WasmPlugin {
@@ -481,6 +520,20 @@ impl WasmPlugin {
         }
     }
 
+    /// 无参 guest 钩子的统一调用：可选导出缺失时为空操作，陷阱 / 超时按 [`classify_call`] 归类。
+    fn call_optional_hook(
+        store: &mut Store<HostState>,
+        handler: Option<&TypedFunc<(), ()>>,
+    ) -> deskmat_core::Result<()> {
+        let Some(handler) = handler else {
+            return Ok(());
+        };
+        store
+            .set_fuel(FUEL_BUDGET)
+            .map_err(|e| CoreError::InvalidState(format!("燃料预算设置失败: {e}")))?;
+        handler.call(store, ()).map_err(classify_call)
+    }
+
     /// 重置单次调用燃料预算并执行 guest 导出函数，错误按 [`classify_call`] 归类。
     fn call_with_fuel(
         store: &mut Store<HostState>,
@@ -511,7 +564,7 @@ impl Plugin for WasmPlugin {
     /// 把宿主事件经骨架编码转发到 guest 导出的 `on_event` 处理函数。
     ///
     /// 事件名与负载写入固定槽位后，以（指针 / 长度）元组调用处理函数；模块未导出处理函数、
-    /// 缺内存或写出越界时按空操作处理。处理函数陷阱 / 超时仍按 [`classify_call`] 归类。
+    /// 缺内存或写出越界时按空操作处理。处理函数陷阱 / 超时仍按 `classify_call` 归类。
     fn on_app_event(&mut self, event: &AppEvent) -> deskmat_core::Result<()> {
         let Some(handler) = self.on_event.as_ref() else {
             return Ok(());
@@ -552,6 +605,85 @@ impl Plugin for WasmPlugin {
             .map_err(classify_call)
     }
 
+    /// 把挂起钩子转发到 guest 可选导出 `on_suspend()`；缺导出时按空操作处理。
+    fn on_suspend(&mut self) -> deskmat_core::Result<()> {
+        Self::call_optional_hook(&mut self.store, self.on_suspend.as_ref())
+    }
+
+    /// 把恢复钩子转发到 guest 可选导出 `on_resume()`；缺导出时按空操作处理。
+    fn on_resume(&mut self) -> deskmat_core::Result<()> {
+        Self::call_optional_hook(&mut self.store, self.on_resume.as_ref())
+    }
+
+    /// 把配置变更转发到 guest 可选导出 `on_config_changed`。
+    ///
+    /// 骨架编码把 key / 旧值 / 新值依次写入 guest 线性内存偏移 0 起的连续区间，并通过
+    /// 指针 / 长度参数传入；`presence` 低两位分别标记旧值 / 新值是否为 `Some`，用于区分
+    /// `None` 与空字符串。模块未导出处理函数、缺内存或写出越界时按空操作处理；处理函数
+    /// 陷阱 / 超时仍按 `classify_call` 归类。
+    fn on_config_changed(&mut self, change: &ConfigChange) -> deskmat_core::Result<()> {
+        let Some(handler) = self.on_config_changed.as_ref() else {
+            return Ok(());
+        };
+        let Some(memory) = self
+            .instance
+            .get_export(&mut self.store, "memory")
+            .and_then(Extern::into_memory)
+        else {
+            return Ok(());
+        };
+
+        let key = change.key.as_bytes();
+        let old_value = change.old_value.as_deref().unwrap_or("").as_bytes();
+        let new_value = change.new_value.as_deref().unwrap_or("").as_bytes();
+        let old_ptr = key.len();
+        let Some(new_ptr) = old_ptr.checked_add(old_value.len()) else {
+            return Ok(());
+        };
+        let total = new_ptr.checked_add(new_value.len());
+        let Some(total) = total else {
+            return Ok(());
+        };
+        if i32::try_from(total).is_err() {
+            return Ok(());
+        }
+
+        if !key.is_empty() && memory.write(&mut self.store, 0, key).is_err() {
+            return Ok(());
+        }
+        if !old_value.is_empty() && memory.write(&mut self.store, old_ptr, old_value).is_err() {
+            return Ok(());
+        }
+        if !new_value.is_empty() && memory.write(&mut self.store, new_ptr, new_value).is_err() {
+            return Ok(());
+        }
+
+        let presence =
+            i32::from(change.old_value.is_some()) | (i32::from(change.new_value.is_some()) << 1);
+        self.store
+            .set_fuel(FUEL_BUDGET)
+            .map_err(|e| CoreError::InvalidState(format!("燃料预算设置失败: {e}")))?;
+        handler
+            .call(
+                &mut self.store,
+                (
+                    0,
+                    key.len() as i32,
+                    old_ptr as i32,
+                    old_value.len() as i32,
+                    new_ptr as i32,
+                    new_value.len() as i32,
+                    presence,
+                ),
+            )
+            .map_err(classify_call)
+    }
+
+    /// 把主题切换钩子转发到 guest 可选导出 `on_theme_changed()`；缺导出时按空操作处理。
+    fn on_theme_changed(&mut self) -> deskmat_core::Result<()> {
+        Self::call_optional_hook(&mut self.store, self.on_theme_changed.as_ref())
+    }
+
     /// 满足 core 挂载接缝：把转发器装入实例 Store（委托给固有方法）。
     fn attach_context(&mut self, context: Box<dyn PluginContext>) {
         WasmPlugin::attach_context(self, context);
@@ -566,6 +698,7 @@ impl Plugin for WasmPlugin {
 mod tests {
     use super::*;
     use deskmat_core::bus::{CustomEvent, PluginActivated};
+    use deskmat_core::config::ConfigChange;
     use deskmat_core::plugin::PluginStorage;
     use deskmat_core::testing::FakePluginContext;
     use std::sync::{Arc, Mutex};
@@ -737,6 +870,140 @@ mod tests {
         )?;
         plugin.on_app_event(&AppEvent::ThemeChanged)?;
         plugin.on_app_event(&AppEvent::Custom(CustomEvent::new("tick", "body")))?;
+        Ok(())
+    }
+
+    /// 次要生命周期钩子模块：导出挂起 / 恢复 / 配置变更处理函数。
+    const LIFECYCLE_WAT: &str = r#"
+        (module
+            (memory (export "memory") 1)
+            (func $activate (export "activate"))
+            (func $deactivate (export "deactivate"))
+            (func $on_suspend (export "on_suspend")
+                (i32.const 64)
+                (i32.const 1)
+                (i32.store8))
+            (func $on_resume (export "on_resume")
+                (i32.const 65)
+                (i32.const 1)
+                (i32.store8))
+            (func $on_theme_changed (export "on_theme_changed")
+                (i32.const 66)
+                (i32.const 1)
+                (i32.store8))
+            (func $on_config_changed (export "on_config_changed")
+                (param i32 i32 i32 i32 i32 i32 i32)
+                (i32.const 80)
+                (local.get 1)
+                (i32.store8)
+                (i32.const 81)
+                (local.get 3)
+                (i32.store8)
+                (i32.const 82)
+                (local.get 5)
+                (i32.store8)
+                (i32.const 83)
+                (local.get 6)
+                (i32.store8))
+        )"#;
+
+    #[test]
+    fn on_theme_changed_forwards_to_optional_guest_export() -> wasmtime::Result<()> {
+        let runtime = WasmRuntime::new()?;
+        let bytes = wat::parse_str(LIFECYCLE_WAT)?;
+        let mut plugin =
+            runtime.load(Manifest::new("theme", "主题", "1.0.0", "icon.png"), &bytes)?;
+
+        assert_eq!(plugin.read_memory_byte(66), 0);
+        plugin.on_theme_changed()?;
+        assert_eq!(plugin.read_memory_byte(66), 1, "主题切换导出必须被调用");
+        Ok(())
+    }
+
+    #[test]
+    fn secondary_hooks_forward_to_guest_exports() -> wasmtime::Result<()> {
+        let runtime = WasmRuntime::new()?;
+        let bytes = wat::parse_str(LIFECYCLE_WAT)?;
+        let mut plugin = runtime.load(
+            Manifest::new("life", "生命周期", "1.0.0", "icon.png"),
+            &bytes,
+        )?;
+
+        assert_eq!(plugin.read_memory_byte(64), 0);
+        assert_eq!(plugin.read_memory_byte(65), 0);
+        assert_eq!(plugin.read_memory_byte(66), 0);
+        plugin.on_suspend()?;
+        assert_eq!(plugin.read_memory_byte(64), 1, "挂起导出必须被调用");
+        assert_eq!(plugin.read_memory_byte(65), 0);
+        plugin.on_resume()?;
+        assert_eq!(plugin.read_memory_byte(65), 1, "恢复导出必须被调用");
+        plugin.on_theme_changed()?;
+        assert_eq!(plugin.read_memory_byte(66), 1, "主题切换导出必须被调用");
+
+        let change = ConfigChange::new("theme_mode", Some("light".into()), Some("dark".into()));
+        plugin.on_config_changed(&change)?;
+        assert_eq!(plugin.read_memory_byte(80), "theme_mode".len() as u8);
+        assert_eq!(plugin.read_memory_byte(81), "light".len() as u8);
+        assert_eq!(plugin.read_memory_byte(82), "dark".len() as u8);
+        assert_eq!(plugin.read_memory_byte(83), 3, "旧值与新值都为 Some");
+        assert_eq!(
+            plugin.read_memory_slice(0, "theme_modelightdark".len()),
+            b"theme_modelightdark".to_vec(),
+            "key / 旧值 / 新值必须按顺序写入 guest 内存"
+        );
+
+        // None 与空字符串通过 presence 位区分。
+        let cleared = ConfigChange::new("flag", None, Some(String::new()));
+        plugin.on_config_changed(&cleared)?;
+        assert_eq!(plugin.read_memory_byte(80), "flag".len() as u8);
+        assert_eq!(plugin.read_memory_byte(81), 0);
+        assert_eq!(plugin.read_memory_byte(82), 0);
+        assert_eq!(plugin.read_memory_byte(83), 2, "仅新值为 Some");
+        assert_eq!(plugin.read_memory_slice(0, "flag".len()), b"flag".to_vec());
+        Ok(())
+    }
+
+    /// 未导出次要钩子的模块：三类调用均按空操作处理，不报错。
+    #[test]
+    fn secondary_hooks_without_exports_are_noop() -> wasmtime::Result<()> {
+        let runtime = WasmRuntime::new()?;
+        let bytes = wat::parse_str(MINIMAL_WAT)?;
+        let mut plugin =
+            runtime.load(Manifest::new("raw", "无钩子", "1.0.0", "icon.png"), &bytes)?;
+        plugin.on_suspend()?;
+        plugin.on_resume()?;
+        plugin.on_theme_changed()?;
+        plugin.on_config_changed(&ConfigChange::new("k", None, Some("v".into())))?;
+        Ok(())
+    }
+
+    /// guest 次要钩子陷阱按插件错误归类，供注册表汇总为 HookFailure。
+    #[test]
+    fn secondary_hook_trap_is_classified_as_plugin_error() -> wasmtime::Result<()> {
+        let wat = r#"
+            (module
+                (func $activate (export "activate"))
+                (func $deactivate (export "deactivate"))
+                (func $on_suspend (export "on_suspend")
+                    unreachable)
+                (func $on_theme_changed (export "on_theme_changed")
+                    unreachable)
+            )"#;
+        let runtime = WasmRuntime::new()?;
+        let bytes = wat::parse_str(wat)?;
+        let mut plugin =
+            runtime.load(Manifest::new("trap", "陷阱", "1.0.0", "icon.png"), &bytes)?;
+
+        let result = plugin.on_suspend();
+        assert!(
+            matches!(result, Err(CoreError::Plugin(_))),
+            "挂起钩子陷阱必须归类为插件错误: {result:?}"
+        );
+        let theme = plugin.on_theme_changed();
+        assert!(
+            matches!(theme, Err(CoreError::Plugin(_))),
+            "主题切换钩子陷阱必须归类为插件错误: {theme:?}"
+        );
         Ok(())
     }
 
