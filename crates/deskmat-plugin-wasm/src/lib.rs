@@ -5,9 +5,9 @@
 //!
 //! > 当前为最小骨架：完成引擎 / 模块 / 实例加载、生命周期函数往返，宿主函数经
 //! > Linker → Caller → Store 状态注册，`request_capability` 与 `notify` 经已装配的
-//! > 上下文转发器接通。WIT 组件模型绑定、徽标 / 进度 / 预览按钮 / 存储等其余上下文方法转发、
-//! > 跨边界字符串全集编解码、epoch 中断与配额计量随后续迭代补齐，见 ADR-0001 §11、
-//! > ADR-0004 §6、ADR-0006。
+//! > 上下文转发器接通。入参字符串走严格 UTF-8 解码 + 边界 / 所有权守卫，出参走缓冲区
+//! > 写回骨架；WIT 组件模型绑定、字符串 / 向量类型桥接与完整编解码随后续迭代补齐，
+//! > 见 ADR-0001 §11、ADR-0004 §6、ADR-0006。
 
 use deskmat_core::bus::AppEvent;
 use deskmat_core::config::ConfigChange;
@@ -15,8 +15,8 @@ use deskmat_core::error::Error as CoreError;
 use deskmat_core::plugin::{Manifest, Plugin, PluginContext};
 use std::any::Any;
 use wasmtime::{
-    Caller, Config, Engine, Extern, Instance, Linker, Store, StoreLimits, StoreLimitsBuilder, Trap,
-    TypedFunc,
+    Caller, Config, Engine, Extern, Instance, Linker, Memory, Store, StoreLimits,
+    StoreLimitsBuilder, Trap, TypedFunc,
 };
 
 /// 每次钩子调用允许消耗的燃料上限（A1.3 隔离，默认值；可经 [`RuntimeLimits`] 覆盖）。
@@ -96,17 +96,94 @@ fn classify_call(err: wasmtime::Error) -> CoreError {
     }
 }
 
-/// 从 guest 线性内存读取一段 UTF-8 字符串；内存缺失 / 越界 / 长度非法时返回 [`None`]。
+/// 跨边界缓冲区解码失败原因（骨架阶段；WIT 接线后由协议层统一归类到 core 错误）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum GuestDecodeError {
+    /// 实例未导出线性内存。
+    NoMemory,
+    /// 指针 / 长度为负或无法转换为宿主 usize。
+    OutOfRangePointer,
+    /// 读取区间越过线性内存边界。
+    OutOfRangeAccess,
+    /// 字节序列不是合法 UTF-8（严格解码，不做 U+FFFD 替换）。
+    InvalidUtf8,
+}
+
+impl std::fmt::Display for GuestDecodeError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let message = match self {
+            Self::NoMemory => "实例未导出线性内存",
+            Self::OutOfRangePointer => "指针或长度越界",
+            Self::OutOfRangeAccess => "访问区间越过线性内存边界",
+            Self::InvalidUtf8 => "非法 UTF-8 序列",
+        };
+        f.write_str(message)
+    }
+}
+
+/// 取实例导出的线性内存；未导出时返回 [`GuestDecodeError::NoMemory`]。
+fn guest_memory(caller: &mut Caller<'_, HostState>) -> Result<Memory, GuestDecodeError> {
+    caller
+        .get_export("memory")
+        .and_then(Extern::into_memory)
+        .ok_or(GuestDecodeError::NoMemory)
+}
+
+/// 读取 guest 线性内存一段字节；指针 / 长度非法或越界时返回解码错误。
 ///
-/// 这是跨边界字符串读取的最小路径（只入参、不出参）；回写字符串、所有权与编码校验随 WIT
-/// 协议统一落地，见 ADR-0004 §6。
-fn read_guest_string(caller: &mut Caller<'_, HostState>, ptr: i32, len: i32) -> Option<String> {
-    let memory = caller.get_export("memory").and_then(Extern::into_memory)?;
-    let ptr = usize::try_from(ptr).ok()?;
-    let len = usize::try_from(len).ok()?;
+/// 缓冲区所有权归 guest：宿主只在本次调用期间读取这段字节，不保留任何跨调用引用。
+fn read_guest_bytes(
+    caller: &mut Caller<'_, HostState>,
+    ptr: i32,
+    len: i32,
+) -> Result<Vec<u8>, GuestDecodeError> {
+    let memory = guest_memory(caller)?;
+    let ptr = usize::try_from(ptr).map_err(|_| GuestDecodeError::OutOfRangePointer)?;
+    let len = usize::try_from(len).map_err(|_| GuestDecodeError::OutOfRangePointer)?;
     let mut buffer = vec![0u8; len];
-    memory.read(caller, ptr, &mut buffer).ok()?;
-    Some(String::from_utf8_lossy(&buffer).into_owned())
+    memory
+        .read(caller, ptr, &mut buffer)
+        .map_err(|_| GuestDecodeError::OutOfRangeAccess)?;
+    Ok(buffer)
+}
+
+/// 严格 UTF-8 解码 guest 字符串；非法字节序列直接拒绝，不做有损替换。
+///
+/// 这是入参字符串读取的统一路径：容量 / 边界由 [`read_guest_bytes`] 守卫，解码失败按
+/// [`GuestDecodeError::InvalidUtf8`] 上报；出参字符串走缓冲区写回路径（见
+/// `forward_storage_get`）。WIT 类型桥接落地后，本路径替换为组件模型字符串类型。
+fn read_guest_str(
+    caller: &mut Caller<'_, HostState>,
+    ptr: i32,
+    len: i32,
+) -> Result<String, GuestDecodeError> {
+    let bytes = read_guest_bytes(caller, ptr, len)?;
+    String::from_utf8(bytes).map_err(|_| GuestDecodeError::InvalidUtf8)
+}
+
+/// 向 guest 线性内存写一段字节；指针非法或越界时返回解码错误。
+///
+/// 出参缓冲区所有权归 guest：宿主按调用方声明的容量写入结果字节，不增长也不释放缓冲区。
+fn write_guest_bytes(
+    memory: &Memory,
+    caller: &mut Caller<'_, HostState>,
+    ptr: i32,
+    bytes: &[u8],
+) -> Result<(), GuestDecodeError> {
+    let ptr = usize::try_from(ptr).map_err(|_| GuestDecodeError::OutOfRangePointer)?;
+    memory
+        .write(caller, ptr, bytes)
+        .map_err(|_| GuestDecodeError::OutOfRangeAccess)
+}
+
+/// 向 guest 线性内存写一个小端 u32（长度 / 计数前缀的统一编码）。
+fn write_u32_le(
+    memory: &Memory,
+    caller: &mut Caller<'_, HostState>,
+    ptr: i32,
+    value: u32,
+) -> Result<(), GuestDecodeError> {
+    write_guest_bytes(memory, caller, ptr, &value.to_le_bytes())
 }
 
 /// 事件名在 guest 线性内存中的固定槽位偏移（骨架编码；WIT 落地后替换为参数化缓冲区，
@@ -118,7 +195,7 @@ const EVENT_PAYLOAD_SLOT: usize = 32;
 /// 把类型化事件映射为骨架事件名与负载字符串。
 ///
 /// 这是跨边界事件编码的最小决策：unit 变体负载为空；定向事件负载为目标插件 id；
-/// `Custom` 事件取其 `name` / `body`。严格 UTF-8 校验、负载结构与 WIT 类型桥接仍推迟。
+/// `Custom` 事件取其 `name` / `body`。出参负载结构与 WIT 类型桥接仍推迟。
 fn event_parts(event: &AppEvent) -> (&str, &str) {
     match event {
         AppEvent::ThemeChanged => ("theme_changed", ""),
@@ -140,7 +217,7 @@ fn event_parts(event: &AppEvent) -> (&str, &str) {
 /// 未装配转发器、内存不可读或能力名非法时一律按未授予（`0`）处理，deny-by-default。
 /// 参数为 guest 内存中的能力名指针与字节长度；返回 `1` 表示已授予，`0` 表示未授予。
 fn forward_capability(mut caller: Caller<'_, HostState>, ptr: i32, len: i32) -> i32 {
-    let Some(name) = read_guest_string(&mut caller, ptr, len) else {
+    let Ok(name) = read_guest_str(&mut caller, ptr, len) else {
         return 0;
     };
     let granted = caller
@@ -163,10 +240,10 @@ fn forward_notify(
     body_ptr: i32,
     body_len: i32,
 ) -> i32 {
-    let Some(title) = read_guest_string(&mut caller, title_ptr, title_len) else {
+    let Ok(title) = read_guest_str(&mut caller, title_ptr, title_len) else {
         return 0;
     };
-    let Some(body) = read_guest_string(&mut caller, body_ptr, body_len) else {
+    let Ok(body) = read_guest_str(&mut caller, body_ptr, body_len) else {
         return 0;
     };
     let forwarded = caller
@@ -216,43 +293,45 @@ fn forward_progress(mut caller: Caller<'_, HostState>, has_value: i32, value: f3
     i32::from(forwarded)
 }
 
-/// 预览按钮向量在 guest 内存中的编码：连续记录，每条记录为
-/// `len: u32 LE`（4 字节）+ `len` 字节 UTF-8 文本；以一条 `len = u32::MAX` 的哨兵记录结束。
+/// 预览按钮向量在 guest 内存中的骨架编码：`count: u32 LE` 前缀，其后 `count` 条记录，
+/// 每条为 `len: u32 LE` + `len` 字节严格 UTF-8 文本。
 ///
-/// 这是 WIT 落地前的骨架编码，只入参、不出参；严格编码校验与所有权随组件模型统一替换。
-const ACTIONS_SENTINEL: u32 = u32::MAX;
-
-/// 宿主函数：按 [`ACTIONS_SENTINEL`] 编码读取按钮向量，转发 `set_preview_actions`。
-///
-/// 内存缺失 / 越界 / 记录长度非法时整批不转发（返回 `0`）；转发成功返回 `1`。
+/// 这是 WIT 落地前的类型化长度前缀骨架；缓冲区所有权、字符串类型与容错随组件模型统一替换。
 fn forward_actions(mut caller: Caller<'_, HostState>, ptr: i32) -> i32 {
-    let Some(memory) = caller.get_export("memory").and_then(Extern::into_memory) else {
+    let Ok(memory) = guest_memory(&mut caller) else {
         return 0;
     };
     let Ok(mut cursor) = usize::try_from(ptr) else {
         return 0;
     };
 
-    let mut actions = Vec::new();
-    loop {
+    let mut count_buffer = [0u8; 4];
+    if memory.read(&caller, cursor, &mut count_buffer).is_err() {
+        return 0;
+    }
+    let Ok(count) = usize::try_from(u32::from_le_bytes(count_buffer)) else {
+        return 0;
+    };
+    cursor += 4;
+
+    let mut actions = Vec::with_capacity(count);
+    for _ in 0..count {
         let mut length_buffer = [0u8; 4];
         if memory.read(&caller, cursor, &mut length_buffer).is_err() {
             return 0;
         }
-        let length = u32::from_le_bytes(length_buffer);
-        if length == ACTIONS_SENTINEL {
-            break;
-        }
-        let Ok(length) = usize::try_from(length) else {
+        let Ok(length) = usize::try_from(u32::from_le_bytes(length_buffer)) else {
             return 0;
         };
         cursor += 4;
-        let mut bytes = vec![0u8; length];
-        if memory.read(&caller, cursor, &mut bytes).is_err() {
+        let Ok(text) = read_guest_str(&mut caller, cursor as i32, length as i32) else {
             return 0;
-        }
-        actions.push(String::from_utf8_lossy(&bytes).into_owned());
-        cursor += length;
+        };
+        cursor = match cursor.checked_add(length) {
+            Some(next) => next,
+            None => return 0,
+        };
+        actions.push(text);
     }
 
     let forwarded = caller
@@ -274,10 +353,10 @@ fn forward_storage_set(
     value_ptr: i32,
     value_len: i32,
 ) -> i32 {
-    let Some(key) = read_guest_string(&mut caller, key_ptr, key_len) else {
+    let Ok(key) = read_guest_str(&mut caller, key_ptr, key_len) else {
         return 0;
     };
-    let Some(value) = read_guest_string(&mut caller, value_ptr, value_len) else {
+    let Ok(value) = read_guest_str(&mut caller, value_ptr, value_len) else {
         return 0;
     };
     let forwarded = caller
@@ -293,7 +372,7 @@ fn forward_storage_set(
 ///
 /// 键名不可读时不删除（返回 `0`）；删除成功返回 `1`。
 fn forward_storage_remove(mut caller: Caller<'_, HostState>, key_ptr: i32, key_len: i32) -> i32 {
-    let Some(key) = read_guest_string(&mut caller, key_ptr, key_len) else {
+    let Ok(key) = read_guest_str(&mut caller, key_ptr, key_len) else {
         return 0;
     };
     let forwarded = caller
@@ -312,8 +391,9 @@ const GET_MISSING: i32 = 2;
 /// `storage_get` 状态位：输出缓冲区容量不足，未写入。
 const GET_BUFFER_TOO_SMALL: i32 = 3;
 
-/// 出参写回骨架编码（WIT 落地后替换）：guest 提供结果缓冲区 `out_ptr`（容量 `out_capacity`
-/// 字节），宿主把 UTF-8 结果写入缓冲区，并在 `out_len_ptr` 处回写 `u32 LE` 长度。宿主函数按
+/// 出参写回骨架编码（WIT 落地后替换）：guest 拥有结果缓冲区，`out_ptr` 指向缓冲区、
+/// `out_capacity` 为容量；宿主只把 UTF-8 结果字节写入缓冲区，并在 `out_len_ptr` 处回写
+/// `u32 LE` 长度，不增长也不释放缓冲区。宿主函数按
 /// [`GET_OK`] / [`GET_MISSING`] / [`GET_BUFFER_TOO_SMALL`] / 0 回写状态位；未装配或内存
 /// 非法一律返回 0（deny-by-default）。
 fn forward_storage_get(
@@ -324,10 +404,10 @@ fn forward_storage_get(
     out_len_ptr: i32,
     out_capacity: i32,
 ) -> i32 {
-    let Some(key) = read_guest_string(&mut caller, key_ptr, key_len) else {
+    let Ok(key) = read_guest_str(&mut caller, key_ptr, key_len) else {
         return 0;
     };
-    let Some(memory) = caller.get_export("memory").and_then(Extern::into_memory) else {
+    let Ok(memory) = guest_memory(&mut caller) else {
         return 0;
     };
     let Some(value) = caller
@@ -341,10 +421,7 @@ fn forward_storage_get(
 
     let Some(value) = value else {
         // 未命中：长度回写 0，便于 guest 区分“未命中”与“未装配/失败”。
-        let Ok(len_ptr) = usize::try_from(out_len_ptr) else {
-            return 0;
-        };
-        return match memory.write(&mut caller, len_ptr, &[0u8; 4]) {
+        return match write_u32_le(&memory, &mut caller, out_len_ptr, 0) {
             Ok(()) => GET_MISSING,
             Err(_) => 0,
         };
@@ -353,25 +430,16 @@ fn forward_storage_get(
     let Ok(capacity) = usize::try_from(out_capacity) else {
         return 0;
     };
+    let Ok(value_len) = u32::try_from(value.len()) else {
+        return GET_BUFFER_TOO_SMALL;
+    };
     if value.len() > capacity {
         return GET_BUFFER_TOO_SMALL;
     }
-    let Ok(buf_ptr) = usize::try_from(out_ptr) else {
-        return 0;
-    };
-    if memory
-        .write(&mut caller, buf_ptr, value.as_bytes())
-        .is_err()
-    {
+    if write_guest_bytes(&memory, &mut caller, out_ptr, value.as_bytes()).is_err() {
         return 0;
     }
-    let Ok(len_ptr) = usize::try_from(out_len_ptr) else {
-        return 0;
-    };
-    if memory
-        .write(&mut caller, len_ptr, &(value.len() as u32).to_le_bytes())
-        .is_err()
-    {
+    if write_u32_le(&memory, &mut caller, out_len_ptr, value_len).is_err() {
         return 0;
     }
     GET_OK
@@ -1602,6 +1670,100 @@ mod tests {
         Ok(())
     }
 
+    /// 通知入参非法 UTF-8：标题为 `FF FE` 字节序列，严格解码拒绝投递（返回 0）。
+    const NOTIFY_INVALID_UTF8_WAT: &str = r#"
+        (module
+            (import "env" "notify" (func $notify (param i32 i32 i32 i32) (result i32)))
+            (memory (export "memory") 1)
+            (data (i32.const 0) "\FF\FE")
+            (data (i32.const 16) "World")
+            (func $activate (export "activate")
+                (i32.const 32)
+                (i32.const 0)
+                (i32.const 2)
+                (i32.const 16)
+                (i32.const 5)
+                (call $notify)
+                (i32.store8))
+            (func $deactivate (export "deactivate"))
+        )"#;
+
+    #[test]
+    fn notify_rejects_invalid_utf8_title() -> wasmtime::Result<()> {
+        let runtime = WasmRuntime::new()?;
+        let bytes = wat::parse_str(NOTIFY_INVALID_UTF8_WAT)?;
+
+        let state = Arc::new(Mutex::new(RecordingState::default()));
+        let mut recorder = runtime.load(
+            Manifest::new("notify-utf8", "非法 UTF-8", "1.0.0", "icon.png"),
+            &bytes,
+        )?;
+        recorder.attach_context(Box::new(RecordingContext {
+            state: state.clone(),
+            storage: RecordingStorage {
+                state: state.clone(),
+            },
+        }));
+
+        let mut activation_ctx = FakePluginContext::new();
+        recorder.activate(&mut activation_ctx)?;
+
+        let Ok(guard) = state.lock() else {
+            return Ok(());
+        };
+        assert!(
+            guard.notifications.is_empty(),
+            "非法 UTF-8 标题不应投递通知"
+        );
+        assert_eq!(recorder.read_memory_byte(32), 0, "解码失败应回写 0");
+        Ok(())
+    }
+
+    /// 通知入参负长度：长度为负时按越界拒绝，不投递（返回 0）。
+    const NOTIFY_NEGATIVE_LEN_WAT: &str = r#"
+        (module
+            (import "env" "notify" (func $notify (param i32 i32 i32 i32) (result i32)))
+            (memory (export "memory") 1)
+            (data (i32.const 16) "World")
+            (func $activate (export "activate")
+                (i32.const 32)
+                (i32.const 0)
+                (i32.const -1)
+                (i32.const 16)
+                (i32.const 5)
+                (call $notify)
+                (i32.store8))
+            (func $deactivate (export "deactivate"))
+        )"#;
+
+    #[test]
+    fn notify_rejects_negative_length() -> wasmtime::Result<()> {
+        let runtime = WasmRuntime::new()?;
+        let bytes = wat::parse_str(NOTIFY_NEGATIVE_LEN_WAT)?;
+
+        let state = Arc::new(Mutex::new(RecordingState::default()));
+        let mut recorder = runtime.load(
+            Manifest::new("notify-len", "负长度", "1.0.0", "icon.png"),
+            &bytes,
+        )?;
+        recorder.attach_context(Box::new(RecordingContext {
+            state: state.clone(),
+            storage: RecordingStorage {
+                state: state.clone(),
+            },
+        }));
+
+        let mut activation_ctx = FakePluginContext::new();
+        recorder.activate(&mut activation_ctx)?;
+
+        let Ok(guard) = state.lock() else {
+            return Ok(());
+        };
+        assert!(guard.notifications.is_empty(), "负长度不应投递通知");
+        assert_eq!(recorder.read_memory_byte(32), 0, "解码失败应回写 0");
+        Ok(())
+    }
+
     /// 徽标写入：调用 `env.set_badge(has_value, value)`，结果回写到偏移 32。
     const BADGE_WAT: &str = r#"
         (module
@@ -1682,13 +1844,13 @@ mod tests {
         Ok(())
     }
 
-    /// 预览按钮向量：内存按 `len: u32 LE + UTF-8` 记录、`u32::MAX` 哨兵结束；调用
+    /// 预览按钮向量：内存按 `count: u32 LE` + `len: u32 LE + UTF-8` 记录编码；调用
     /// `env.set_preview_actions(ptr)`，结果回写到偏移 32。
     const ACTIONS_WAT: &str = r#"
         (module
             (import "env" "set_preview_actions" (func $actions (param i32) (result i32)))
             (memory (export "memory") 1)
-            (data (i32.const 0) "\03\00\00\00Run\FF\FF\FF\FF")
+            (data (i32.const 0) "\01\00\00\00\03\00\00\00Run")
             (func $activate (export "activate")
                 (i32.const 32)
                 (i32.const 0)
@@ -1729,8 +1891,97 @@ mod tests {
         Ok(())
     }
 
+    /// 按钮向量两条记录：`count: u32 LE` 前缀 + 两条 `len: u32 LE + UTF-8` 记录，
+    /// 校验计数前缀与记录帧连续解析。
+    const ACTIONS_MULTI_WAT: &str = r#"
+        (module
+            (import "env" "set_preview_actions" (func $actions (param i32) (result i32)))
+            (memory (export "memory") 1)
+            (data (i32.const 0) "\02\00\00\00\03\00\00\00Run\04\00\00\00Save")
+            (func $activate (export "activate")
+                (i32.const 32)
+                (i32.const 0)
+                (call $actions)
+                (i32.store8))
+            (func $deactivate (export "deactivate"))
+        )"#;
+
+    #[test]
+    fn preview_actions_decodes_multiple_records() -> wasmtime::Result<()> {
+        let runtime = WasmRuntime::new()?;
+        let bytes = wat::parse_str(ACTIONS_MULTI_WAT)?;
+
+        let state = Arc::new(Mutex::new(RecordingState::default()));
+        let mut recorder = runtime.load(
+            Manifest::new("actions-multi", "多记录", "1.0.0", "icon.png"),
+            &bytes,
+        )?;
+        recorder.attach_context(Box::new(RecordingContext {
+            state: state.clone(),
+            storage: RecordingStorage {
+                state: state.clone(),
+            },
+        }));
+
+        let mut activation_ctx = FakePluginContext::new();
+        recorder.activate(&mut activation_ctx)?;
+
+        let Ok(guard) = state.lock() else {
+            return Ok(());
+        };
+        assert_eq!(
+            guard.actions,
+            &["Run".to_owned(), "Save".to_owned()],
+            "计数前缀后的每条记录都必须按长度帧解析"
+        );
+        assert_eq!(recorder.read_memory_byte(32), 1, "转发成功应回写 1");
+        Ok(())
+    }
+
+    /// 按钮向量记录含非法 UTF-8：整批不转发（返回 0），动作列表保持为空。
+    const ACTIONS_INVALID_UTF8_WAT: &str = r#"
+        (module
+            (import "env" "set_preview_actions" (func $actions (param i32) (result i32)))
+            (memory (export "memory") 1)
+            (data (i32.const 0) "\01\00\00\00\02\00\00\00\FF\FE")
+            (func $activate (export "activate")
+                (i32.const 32)
+                (i32.const 0)
+                (call $actions)
+                (i32.store8))
+            (func $deactivate (export "deactivate"))
+        )"#;
+
+    #[test]
+    fn preview_actions_rejects_invalid_utf8_record() -> wasmtime::Result<()> {
+        let runtime = WasmRuntime::new()?;
+        let bytes = wat::parse_str(ACTIONS_INVALID_UTF8_WAT)?;
+
+        let state = Arc::new(Mutex::new(RecordingState::default()));
+        let mut recorder = runtime.load(
+            Manifest::new("actions-utf8", "非法 UTF-8", "1.0.0", "icon.png"),
+            &bytes,
+        )?;
+        recorder.attach_context(Box::new(RecordingContext {
+            state: state.clone(),
+            storage: RecordingStorage {
+                state: state.clone(),
+            },
+        }));
+
+        let mut activation_ctx = FakePluginContext::new();
+        recorder.activate(&mut activation_ctx)?;
+
+        let Ok(guard) = state.lock() else {
+            return Ok(());
+        };
+        assert!(guard.actions.is_empty(), "非法 UTF-8 记录不应进入动作列表");
+        assert_eq!(recorder.read_memory_byte(32), 0, "解码失败应回写 0");
+        Ok(())
+    }
+
     /// 私有存储写入：内存偏移 0 为键名、16 为值；调用 `env.storage_set(key, key_len,
-    /// value, value_len)`，结果回写到偏移 32。`storage.get` 出参通路推迟。
+    /// value, value_len)`，结果回写到偏移 32。
     const STORAGE_SET_WAT: &str = r#"
         (module
             (import "env" "storage_set" (func $set (param i32 i32 i32 i32) (result i32)))

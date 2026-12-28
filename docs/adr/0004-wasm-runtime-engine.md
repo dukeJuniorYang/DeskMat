@@ -80,10 +80,10 @@ ADR-0001 采纳混合分层：L1 插件跑在宿主进程内的 WASM 沙箱，�
 ## 6. 明确推迟（后续迭代）
 
 - WIT 组件模型绑定与类型桥接；
-- `PluginContext` 跨边界 host function 全集（权限、日志、事件、存储）：已打通 Linker → Caller → Store 状态注册通路；上下文挂载模型见 ADR-0006（Store 持有 owned 转发器 + `attach_context` 接缝），`request_capability` / `notify` / `set_badge` / `set_progress` / `set_preview_actions` / `storage.set` / `storage.remove` / `storage.get` 已经转发器转发并做最小入参读取（按钮向量为骨架长度前缀编码，字符串返回值走出参缓冲区写回骨架编码）；跨边界严格 UTF-8 / 所有权 / 类型编解码仍推迟；
+- `PluginContext` 跨边界 host function 全集（权限、日志、事件、存储）：已打通 Linker → Caller → Store 状态注册通路；上下文挂载模型见 ADR-0006（Store 持有 owned 转发器 + `attach_context` 接缝），`request_capability` / `notify` / `set_badge` / `set_progress` / `set_preview_actions` / `storage.set` / `storage.remove` / `storage.get` 已经转发器转发并做最小入参读取（按钮向量为 `count` 前缀 + 长度记录的骨架编码，字符串返回值走出参缓冲区写回骨架编码）；入参严格 UTF-8 解码与缓冲区所有权归属已在骨架层落地（非法 UTF-8 / 越界 / 负长度拒绝，WAT 单测覆盖），剩余 WIT 组件模型字符串 / 列表类型桥接与完整编解码容错；
 - fuel 单次调用预算与 trap 归类已落地（耗尽/中断→`Timeout`，其余陷阱→`Plugin`，WAT 单测）；epoch 中断（`Engine::increment_epoch` 外部主动终止 + `Store::epoch_deadline_trap`，与燃料预算互补：燃料是确定性步数上限，epoch 是外部可打断通路）与内存配额计量（`StoreLimits` 限额器 + `RuntimeLimits.max_memory_bytes`）已落地。已覆盖的隔离 / 故障注入 WAT 断言：最小内存超限模块在加载阶段被拒绝、实例间线性内存互不串扰、epoch 后台线程打断死循环归类超时；运行期 `memory.grow` 未超限放行 / 超限返回 -1 且实例仍存活；越界内存访问 trap 归类为插件故障；有界循环增长到上限即被截住、宿主不崩溃；单实例故障不影响同一运行时的健康实例。仍推迟：真实 Rust guest 编译产物的 abort / 栈溢出、多插件并发崩溃下共享资源不被污染的更深故障注入（对应 A1.3 验证）；
 - 事件桥接：core 类型化接缝 `Plugin::on_app_event(&AppEvent)`、注册表派发（广播 / 定向单目标、失败归集）与 App 订阅队列/UI 线程泵调用点已就位；WASM 侧已把事件名 / 负载按骨架编码写入固定槽位并转发到 guest 可选导出 `on_event(name_ptr, name_len, payload_ptr, payload_len)`（WAT 单测覆盖无负载 / 定向 / 自定义事件，缺导出按空操作处理）；后台泵线程、跨线程投递与严格负载 schema 随 F3 调度模型 / WIT 接线，仍推迟；
-- 次要生命周期钩子桥接：WASM 侧把 `on_suspend()` / `on_resume()` / `on_config_changed(key_ptr, key_len, old_ptr, old_len, new_ptr, new_len, presence)` / `on_theme_changed()` 转发到 guest 可选导出，缺导出按空操作处理、guest 陷阱按 `Error::Plugin` 归类；配置变更的 key / 旧值 / 新值依次写入 guest 线性内存偏移 0 起的连续区间，`presence` 低两位标记旧值 / 新值是否为 `Some`（区分 `None` 与空串）；四类钩子 WAT 单测与 shell 生产适配器端到端失败归集已覆盖；严格编码与缓冲区所有权随 WIT 接线；
+- 次要生命周期钩子桥接：WASM 侧把 `on_suspend()` / `on_resume()` / `on_config_changed(key_ptr, key_len, old_ptr, old_len, new_ptr, new_len, presence)` / `on_theme_changed()` 转发到 guest 可选导出，缺导出按空操作处理、guest 陷阱按 `Error::Plugin` 归类；配置变更的 key / 旧值 / 新值依次写入 guest 线性内存偏移 0 起的连续区间，`presence` 低两位标记旧值 / 新值是否为 `Some`（区分 `None` 与空串）；四类钩子 WAT 单测与 shell 生产适配器端到端失败归集已覆盖；入参严格 UTF-8 与缓冲区所有权骨架已落地，完整类型编解码随 WIT 接线；
 - 双 rustc 版本互通验证（A1.2）。
 
 ## 后果

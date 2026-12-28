@@ -64,11 +64,13 @@ Store；宿主函数只经该转发器调用上下文，不直接持有上层借
   `env.storage_get(key_ptr, key_len, out_ptr, out_len_ptr, out_capacity)`
   经 `HostState.context` 转发到对应 `PluginContext` 方法；转发器缺失、内存不可读、长度或编码非法时
   按未授予 / 不投递处理。
-- **最小入参读取**：能力名 / 通知标题 / 正文为指针 + 字节长度（UTF-8 有损转码）；预览按钮向量在
-  guest 内存中按 `len: u32 LE + UTF-8` 记录、`u32::MAX` 哨兵结束（骨架编码，WIT 落地后替换）。
-- **出参写回骨架编码**：guest 提供结果缓冲区 `out_ptr`（容量 `out_capacity` 字节），宿主把 UTF-8
-  结果写入缓冲区、在 `out_len_ptr` 回写 `u32 LE` 长度；状态位 `1` 命中已写出 / `2` 未命中（长度回写 0）/
-  `3` 容量不足 / `0` 未装配或失败。所有权归属、严格 UTF-8 校验与组件模型类型桥接随 WIT 协议统一落地。
+- **最小入参读取**：能力名 / 通知标题 / 正文为指针 + 字节长度，按严格 UTF-8 解码（非法字节序列
+  直接拒绝，不做有损替换）；预览按钮向量在 guest 内存中按 `count: u32 LE` 前缀 + `len: u32 LE +
+  UTF-8` 记录编码（骨架编码，WIT 落地后替换为组件模型字符串 / 列表类型）。
+- **出参写回骨架编码**：guest 拥有结果缓冲区，`out_ptr` 指向缓冲区、`out_capacity` 为容量；宿主把
+  UTF-8 结果写入缓冲区、在 `out_len_ptr` 回写 `u32 LE` 长度，不增长也不释放缓冲区。状态位 `1` 命中
+  已写出 / `2` 未命中（长度回写 0）/ `3` 容量不足 / `0` 未装配或失败。组件模型类型桥接与完整容错
+  随 WIT 协议统一落地。
 
 ## 5. 已落地与遗留点
 
@@ -80,9 +82,9 @@ Store；宿主函数只经该转发器调用上下文，不直接持有上层借
   骨架阶段宿主函数走 `attach_context` 装入的转发器，该借用参数暂未使用。owned 上下文装配就位后，
   再决定是收敛 trait 签名（去掉借用参数）还是让转发器与借用参数指向同一实例。
 - 私有存储 `storage.set` / `storage.remove` / `storage.get` 均已经转发器落地；`storage.get` 走
-  §4 的出参写回骨架编码。严格 UTF-8 校验、结果缓冲区所有权与 WIT 类型桥接随组件模型统一落地
-  （`request_capability`、`notify`、`set_badge`、`set_progress`、`set_preview_actions`、
-  `storage.set`、`storage.remove`、`storage.get` 已转发）。
+  §4 的出参写回骨架编码。入参严格 UTF-8 解码与缓冲区所有权归属已在骨架层落地；剩余 WIT 类型桥接与
+  完整编解码容错随组件模型统一落地（`request_capability`、`notify`、`set_badge`、`set_progress`、
+  `set_preview_actions`、`storage.set`、`storage.remove`、`storage.get` 已转发）。
 
 ## 后果
 
@@ -95,7 +97,8 @@ Store；宿主函数只经该转发器调用上下文，不直接持有上层借
 **代价 / 负面**
 
 - 装配层必须在激活前完成上下文挂载；缺少该装配时能力查询全部拒绝，行为上等价于"未授权"。
-- 当前入参字符串为有损 UTF-8 读取；严格编码校验与 WIT 类型对齐推迟到组件模型落地阶段。
+- 入参字符串在骨架层已按严格 UTF-8 解码并明确 guest 缓冲区所有权；组件模型类型对齐与完整编解码
+  容错推迟到 WIT 落地阶段。
 
 ## 6. 何时重新评估
 
