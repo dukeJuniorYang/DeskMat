@@ -598,6 +598,28 @@ impl WasmPlugin {
         }
     }
 
+    /// 读取 guest 线性内存偏移处的小端 i32（仅测试断言 grow 结果用）。
+    #[cfg(test)]
+    fn read_memory_i32(&mut self, offset: usize) -> i32 {
+        let bytes = self.read_memory_slice(offset, 4);
+        let mut raw = [0u8; 4];
+        raw.copy_from_slice(&bytes[..4.min(bytes.len())]);
+        i32::from_le_bytes(raw)
+    }
+
+    /// guest 线性内存当前页数（64 KiB/页，仅测试断言内存上限用）。
+    #[cfg(test)]
+    fn memory_pages(&mut self) -> u64 {
+        let Some(memory) = self
+            .instance
+            .get_export(&mut self.store, "memory")
+            .and_then(Extern::into_memory)
+        else {
+            return 0;
+        };
+        memory.size(&self.store)
+    }
+
     /// 无参 guest 钩子的统一调用：可选导出缺失时为空操作，陷阱 / 超时按 [`classify_call`] 归类。
     fn call_optional_hook(
         store: &mut Store<HostState>,
@@ -1218,6 +1240,180 @@ mod tests {
             "实例 A 内存应保留自己的写入"
         );
         assert_eq!(second.read_memory_byte(0), 85, "实例 B 内存不得被 A 串扰");
+        Ok(())
+    }
+
+    /// 运行期 `memory.grow` 超限拒绝：未超限额的增长放行，超出内存上限的增长返回 -1 而非
+    /// 爆内存或陷阱，实例在被拒增长后仍可正常运行并写回标记。
+    #[test]
+    fn memory_grow_rejected_when_exceeding_limit() -> wasmtime::Result<()> {
+        // 上限 2 页（128 KiB）；最小内存 1 页。
+        let limits = RuntimeLimits {
+            fuel_per_call: FUEL_BUDGET,
+            max_memory_bytes: Some(2 * 64 * 1024),
+        };
+        let runtime = WasmRuntime::with_limits(limits)?;
+        let wat = r#"
+            (module
+                (memory (export "memory") 1)
+                (func $activate (export "activate")
+                    ;; 增长 1 页：达到 2 页上限，放行，返回原页数 1（地址先入栈，grow 结果作为值）
+                    (i32.const 0)
+                    (i32.const 1)
+                    (memory.grow)
+                    (i32.store)
+                    ;; 再增长 20 页：超出上限，被拒绝，返回 -1
+                    (i32.const 4)
+                    (i32.const 20)
+                    (memory.grow)
+                    (i32.store)
+                    ;; 被拒后实例仍存活，写回存活标记
+                    (i32.const 8)
+                    (i32.const 122)
+                    (i32.store8))
+                (func $deactivate (export "deactivate"))
+            )"#;
+        let bytes = wat::parse_str(wat)?;
+        let mut plugin = runtime.load(
+            Manifest::new("grow", "增长限额", "1.0.0", "icon.png"),
+            &bytes,
+        )?;
+        let mut ctx = FakePluginContext::new();
+
+        plugin.activate(&mut ctx)?;
+
+        assert_eq!(plugin.read_memory_i32(0), 1, "未超限增长应放行并返回原页数");
+        assert_eq!(plugin.read_memory_i32(4), -1, "超限增长应被拒绝并返回 -1");
+        assert_eq!(plugin.read_memory_byte(8), 122, "被拒增长后实例应仍存活");
+        assert_eq!(plugin.memory_pages(), 2, "内存不得突破装配上限");
+        Ok(())
+    }
+
+    /// 越界内存访问故障注入：guest 读写线性内存之外的地址触发陷阱，归类为插件故障。
+    ///
+    /// 这代表 guest 主动 abort / 越界类故障（WAT 无独立 abort 指令，崩溃 guest 经引擎 trap
+    /// 上抛）；宿主不被拖垮，陷阱在调用边界统一归类。
+    #[test]
+    fn out_of_bounds_access_traps_as_plugin_error() -> wasmtime::Result<()> {
+        let wat = r#"
+            (module
+                (memory (export "memory") 1)
+                (func $activate (export "activate")
+                    (i32.const 1000000)
+                    (i32.const 7)
+                    (i32.store8))
+                (func $deactivate (export "deactivate"))
+            )"#;
+        let runtime = WasmRuntime::new()?;
+        let bytes = wat::parse_str(wat)?;
+        let mut plugin = runtime.load(
+            Manifest::new("oob", "越界访问", "1.0.0", "icon.png"),
+            &bytes,
+        )?;
+        let mut ctx = FakePluginContext::new();
+
+        let result = plugin.activate(&mut ctx);
+        assert!(
+            matches!(result, Err(CoreError::Plugin(_))),
+            "越界内存访问应归类为插件故障: {result:?}"
+        );
+        Ok(())
+    }
+
+    /// 爆内存防护：guest 在有界循环内反复增长内存直到被限额拒绝，宿主进程不崩溃，
+    /// 实例内存停在上限以内，实例在循环结束后仍可写回标记。
+    #[test]
+    fn bounded_growth_is_capped_and_host_survives() -> wasmtime::Result<()> {
+        // 上限 2 页；循环 8 次各增长 1 页，后 6 次均应被限额拒绝。
+        let limits = RuntimeLimits {
+            fuel_per_call: FUEL_BUDGET,
+            max_memory_bytes: Some(2 * 64 * 1024),
+        };
+        let runtime = WasmRuntime::with_limits(limits)?;
+        let wat = r#"
+            (module
+                (memory (export "memory") 1)
+                (func $activate (export "activate")
+                    (local $i i32)
+                    (local.set $i (i32.const 0))
+                    (loop $l
+                        (i32.const 1)
+                        (memory.grow)
+                        drop
+                        (local.get $i)
+                        (i32.const 1)
+                        (i32.add)
+                        (local.set $i)
+                        (local.get $i)
+                        (i32.const 8)
+                        (i32.lt_u)
+                        (br_if $l))
+                    (i32.const 0)
+                    (i32.const 122)
+                    (i32.store8))
+                (func $deactivate (export "deactivate"))
+            )"#;
+        let bytes = wat::parse_str(wat)?;
+        let mut plugin = runtime.load(
+            Manifest::new("flood", "爆内存", "1.0.0", "icon.png"),
+            &bytes,
+        )?;
+        let mut ctx = FakePluginContext::new();
+
+        plugin.activate(&mut ctx)?;
+
+        assert_eq!(plugin.read_memory_byte(0), 122, "循环结束后实例应仍存活");
+        assert!(
+            plugin.memory_pages() <= 2,
+            "内存必须被限制在上限以内: {}",
+            plugin.memory_pages()
+        );
+        Ok(())
+    }
+
+    /// 多实例互不影响：一个实例激活即陷阱，不影响同一运行时下另一个健康实例的激活与内存读写。
+    #[test]
+    fn faulty_instance_does_not_affect_healthy_instance() -> wasmtime::Result<()> {
+        let faulty_wat = r#"
+            (module
+                (memory (export "memory") 1)
+                (func $activate (export "activate") unreachable)
+                (func $deactivate (export "deactivate"))
+            )"#;
+        let healthy_wat = r#"
+            (module
+                (memory (export "memory") 1)
+                (func $activate (export "activate")
+                    (i32.const 0)
+                    (i32.const 85)
+                    (i32.store8))
+                (func $deactivate (export "deactivate"))
+            )"#;
+        let runtime = WasmRuntime::new()?;
+        let faulty_bytes = wat::parse_str(faulty_wat)?;
+        let healthy_bytes = wat::parse_str(healthy_wat)?;
+        let mut faulty = runtime.load(
+            Manifest::new("faulty", "故障实例", "1.0.0", "icon.png"),
+            &faulty_bytes,
+        )?;
+        let mut healthy = runtime.load(
+            Manifest::new("healthy", "健康实例", "1.0.0", "icon.png"),
+            &healthy_bytes,
+        )?;
+        let mut ctx = FakePluginContext::new();
+
+        let faulty_result = faulty.activate(&mut ctx);
+        assert!(
+            matches!(faulty_result, Err(CoreError::Plugin(_))),
+            "故障实例应归类为插件故障: {faulty_result:?}"
+        );
+
+        healthy.activate(&mut ctx)?;
+        assert_eq!(
+            healthy.read_memory_byte(0),
+            85,
+            "故障实例不应影响健康实例的内存读写"
+        );
         Ok(())
     }
 
