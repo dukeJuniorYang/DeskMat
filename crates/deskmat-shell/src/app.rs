@@ -35,7 +35,7 @@ use deskmat_core::dispatch::{
 use deskmat_core::error::{Error, Result};
 use deskmat_core::lifecycle::{AppState, StateMachine};
 use deskmat_core::plugin::HookFailure;
-use deskmat_core::single_instance::{AppIntent, SingleInstanceGuard};
+use deskmat_core::single_instance::{AppIntent, ConfigAssignment, SingleInstanceGuard};
 use deskmat_core::surface::Surface;
 use deskmat_core::theme::ThemeSource;
 use deskmat_core::types::{Edge, Rect};
@@ -254,10 +254,12 @@ impl App {
         self.pump_messages()
     }
 
-    /// 处理第二实例转发来的启动意图：命中已加载插件则发布激活事件，否则记为未知命令。
-    ///
-    /// 真正激活适配器 / 打开插件界面随 UI 与插件运行时接入；本方法只做目标映射与事件发布。
+    /// 处理第二实例转发来的启动意图：配置写入命令落到配置存储，打开目标映射到插件。
     fn handle_intent(&mut self, intent: AppIntent) {
+        if let Some(assignment) = intent.config_assignment {
+            self.apply_config_assignment(assignment);
+            return;
+        }
         match intent.target {
             Some(target) => {
                 if self.registry.has_plugin(&target) {
@@ -271,6 +273,25 @@ impl App {
                 }
             }
             None => tracing::debug!("收到无目标的纯启动意图"),
+        }
+    }
+
+    /// 在 UI 线程执行一次配置写入；订阅队列会把变更交给后台泵，随后回到消息循环派发。
+    fn apply_config_assignment(&mut self, assignment: ConfigAssignment) {
+        let old_value = self.config.get(&assignment.key);
+        match self.config.set(&assignment.key, assignment.value.clone()) {
+            Ok(()) => tracing::info!(
+                key = %assignment.key,
+                old_value = ?old_value,
+                new_value = %assignment.value,
+                "手动配置写入成功，等待后台订阅泵与 UI 消息循环派发"
+            ),
+            Err(err) => tracing::warn!(
+                key = %assignment.key,
+                new_value = %assignment.value,
+                error = %err,
+                "手动配置写入被拒绝"
+            ),
         }
     }
 
@@ -317,14 +338,31 @@ impl App {
     /// 收件箱由后台配置泵线程在订阅队列有新变更时写入并唤醒 UI 线程；这里仅在 UI 线程
     /// 排空并派发，保证适配器钩子不会跨线程触碰界面对象。
     fn dispatch_config_changes(&mut self) {
-        let failures = drain_config_changes(&self.config_inbox, &mut self.registry);
-        for failure in failures {
-            tracing::warn!(
-                plugin = %failure.plugin_id,
-                hook = failure.hook.as_str(),
-                error = %failure.error,
-                "插件配置变更钩子失败"
-            );
+        let loaded_plugins = self.registry.loaded_ids().len();
+        for (change, waited) in self.config_inbox.drain_timed() {
+            let failures = self.registry.dispatch_config_changed(&change);
+            let waited_ms = waited.as_millis() as u64;
+            if failures.is_empty() {
+                tracing::info!(
+                    key = %change.key,
+                    old_value = ?change.old_value,
+                    new_value = ?change.new_value,
+                    waited_ms,
+                    plugins = loaded_plugins,
+                    "配置变更已派发到插件钩子"
+                );
+            }
+            for failure in failures {
+                tracing::warn!(
+                    plugin = %failure.plugin_id,
+                    hook = failure.hook.as_str(),
+                    key = %change.key,
+                    error = %failure.error,
+                    waited_ms,
+                    plugins = loaded_plugins,
+                    "插件配置变更钩子失败"
+                );
+            }
         }
     }
 
@@ -493,6 +531,7 @@ fn apply_lifecycle_transition(
 }
 
 /// 非阻塞排空配置变更收件箱，逐条派发到注册表并汇总钩子失败。
+#[cfg(test)]
 fn drain_config_changes(inbox: &ConfigInbox, registry: &mut PluginRegistry) -> Vec<HookFailure> {
     let mut failures = Vec::new();
     for change in inbox.drain() {
@@ -506,12 +545,16 @@ mod tests {
     use super::*;
     use crate::plugin_factory::WasmAdapterFactory;
     use crate::plugin_registry::PluginAdapterFactory;
-    use deskmat_core::config::ConfigChange;
+    use deskmat_core::config::{ConfigChange, ValidatingConfigStore};
     use deskmat_core::plugin::{
         LoadOutcome, LoadReport, Manifest, Plugin, PluginContext, PluginHook,
     };
-    use deskmat_core::testing::{FakeConfigStore, FakeUiDispatcher, FakeUiHost};
+    use deskmat_core::single_instance::InstanceLock;
+    use deskmat_core::testing::{
+        FakeConfigStore, FakeSingleInstanceGuard, FakeUiDispatcher, FakeUiHost,
+    };
     use std::any::Any;
+    use std::collections::BTreeMap;
     use std::fs;
     use std::path::PathBuf;
     use std::sync::Mutex;
@@ -983,6 +1026,69 @@ mod tests {
         assert!(
             elapsed < Duration::from_secs(1),
             "高频配置变更 SLA 超时: {elapsed:?}"
+        );
+    }
+
+    /// 单实例转发的 `--set-config` 意图必须在 UI 线程写入文件配置，并经后台泵与
+    /// 收件箱派发到已加载插件的 `on_config_changed`。
+    #[test]
+    fn set_config_intent_writes_store_and_reaches_plugin_hook() {
+        let root = test_dir("config-intent");
+        let path = root.join("config.json");
+        let Ok(schema) = crate::config_schema::baseline_schema() else {
+            return;
+        };
+        let file_store =
+            crate::config_store::FileConfigStore::open_entries(path.clone(), BTreeMap::new());
+        let config = Box::new(ValidatingConfigStore::new(schema, file_store));
+
+        let mut report = LoadReport::new();
+        report.push(LoadOutcome::Loaded(Manifest::new(
+            "clock", "时钟", "1.0.0", "icon.png",
+        )));
+        let mut registry = PluginRegistry::from_report(report, &root);
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        assert!(registry
+            .attach_adapter(
+                "clock",
+                Box::new(RecordingPlugin::new("clock", Arc::clone(&calls)))
+            )
+            .is_ok());
+
+        let Ok(mut app) = App::build(
+            Instant::now(),
+            config,
+            registry,
+            Box::new(FakeSingleInstanceGuard::new(InstanceLock::Acquired)),
+        ) else {
+            let _ = fs::remove_dir_all(&root);
+            return;
+        };
+
+        app.handle_intent(AppIntent::set_config("theme", "light"));
+
+        let deadline = Instant::now() + Duration::from_secs(1);
+        let mut delivered = false;
+        while Instant::now() < deadline {
+            let _ = app.dispatcher.drain(&mut app.host);
+            app.dispatch_config_changes();
+            delivered = calls
+                .lock()
+                .is_ok_and(|guard| guard.iter().any(|call| call == "config:theme=light"));
+            if delivered {
+                break;
+            }
+            wait_for_window_message(10);
+            drain_window_messages();
+        }
+        drop(app);
+        let persisted = fs::read_to_string(&path).unwrap_or_default();
+        let _ = fs::remove_dir_all(&root);
+
+        assert!(delivered, "配置写入必须在 1 秒内到达插件 on_config_changed");
+        assert!(
+            persisted.contains("\"theme\"") && persisted.contains("\"light\""),
+            "文件配置应落盘为新值: {persisted}"
         );
     }
 

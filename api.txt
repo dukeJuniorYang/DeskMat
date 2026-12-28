@@ -135,6 +135,7 @@ impl deskmat_core::shutdown::ShutdownController
 impl deskmat_core::shutdown::ShutdownController
 impl deskmat_core::single_instance::AppIntent
 impl deskmat_core::single_instance::AppIntent
+impl deskmat_core::single_instance::ConfigAssignment
 impl deskmat_core::startup::StartupStep
 impl deskmat_core::startup::StartupStep
 impl deskmat_core::startup::StepResult
@@ -173,6 +174,7 @@ pub const fn deskmat_core::request::RequestId::as_u64(self) -> u64
 pub const fn deskmat_core::request::RequestId::as_u64(self) -> u64
 pub const fn deskmat_core::request::RequestId::from_u64(u64) -> Self
 pub const fn deskmat_core::request::RequestId::from_u64(u64) -> Self
+pub deskmat_core::AppIntent::config_assignment: core::option::Option<deskmat_core::single_instance::ConfigAssignment>
 pub deskmat_core::AppIntent::target: core::option::Option<alloc::string::String>
 pub deskmat_core::AppState::Crashed
 pub deskmat_core::AppState::Running
@@ -488,7 +490,10 @@ pub deskmat_core::shutdown::ShutdownRecord::name: alloc::string::String
 pub deskmat_core::shutdown::ShutdownRecord::status: deskmat_core::shutdown::ShutdownStatus
 pub deskmat_core::shutdown::ShutdownStatus::Succeeded
 pub deskmat_core::shutdown::ShutdownStatus::TimedOut
+pub deskmat_core::single_instance::AppIntent::config_assignment: core::option::Option<deskmat_core::single_instance::ConfigAssignment>
 pub deskmat_core::single_instance::AppIntent::target: core::option::Option<alloc::string::String>
+pub deskmat_core::single_instance::ConfigAssignment::key: alloc::string::String
+pub deskmat_core::single_instance::ConfigAssignment::value: alloc::string::String
 pub deskmat_core::single_instance::ForwardResult::Delivered
 pub deskmat_core::single_instance::ForwardResult::TimedOut
 pub deskmat_core::single_instance::HandshakeOutcome::BecomePrimary
@@ -882,10 +887,17 @@ pub fn deskmat_core::shutdown::ShutdownController::new(alloc::vec::Vec<deskmat_c
 pub fn deskmat_core::shutdown::ShutdownController::new(alloc::vec::Vec<deskmat_core::shutdown::ShutdownAction>) -> Self
 pub fn deskmat_core::shutdown::ShutdownController::shutdown(&mut self) -> deskmat_core::shutdown::ShutdownOutcome
 pub fn deskmat_core::shutdown::ShutdownController::shutdown(&mut self) -> deskmat_core::shutdown::ShutdownOutcome
+pub fn deskmat_core::single_instance::AppIntent::decode_payload(&str) -> Self
+pub fn deskmat_core::single_instance::AppIntent::decode_payload(&str) -> Self
+pub fn deskmat_core::single_instance::AppIntent::encode_payload(&self) -> alloc::string::String
+pub fn deskmat_core::single_instance::AppIntent::encode_payload(&self) -> alloc::string::String
 pub fn deskmat_core::single_instance::AppIntent::from_args(&[alloc::string::String]) -> Self
 pub fn deskmat_core::single_instance::AppIntent::from_args(&[alloc::string::String]) -> Self
 pub fn deskmat_core::single_instance::AppIntent::new(core::option::Option<alloc::string::String>) -> Self
 pub fn deskmat_core::single_instance::AppIntent::new(core::option::Option<alloc::string::String>) -> Self
+pub fn deskmat_core::single_instance::AppIntent::set_config(impl core::convert::Into<alloc::string::String>, impl core::convert::Into<alloc::string::String>) -> Self
+pub fn deskmat_core::single_instance::AppIntent::set_config(impl core::convert::Into<alloc::string::String>, impl core::convert::Into<alloc::string::String>) -> Self
+pub fn deskmat_core::single_instance::ConfigAssignment::parse(&str) -> core::option::Option<Self>
 pub fn deskmat_core::single_instance::IntentForwarder::forward(&self, &deskmat_core::single_instance::AppIntent) -> deskmat_core::error::Result<deskmat_core::single_instance::ForwardResult>
 pub fn deskmat_core::single_instance::SingleInstanceGuard::acquire(&mut self) -> deskmat_core::error::Result<deskmat_core::single_instance::InstanceLock>
 pub fn deskmat_core::single_instance::SingleInstanceGuard::poll_intent(&self) -> core::option::Option<deskmat_core::single_instance::AppIntent>
@@ -1010,6 +1022,7 @@ pub struct deskmat_core::shutdown::ShutdownController
 pub struct deskmat_core::shutdown::ShutdownOutcome
 pub struct deskmat_core::shutdown::ShutdownRecord
 pub struct deskmat_core::single_instance::AppIntent
+pub struct deskmat_core::single_instance::ConfigAssignment
 pub struct deskmat_core::startup::StartupOutcome
 pub struct deskmat_core::startup::StartupStep
 pub struct deskmat_core::startup::StepRecord

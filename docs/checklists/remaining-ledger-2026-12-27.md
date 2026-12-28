@@ -133,7 +133,7 @@
 | C7.2 不兼容降级 | 兼容规则与拒绝状态模型就位 | 图标禁用态并说明原因随 UI 落地 |
 | D3.1 配置带版本号 | `VersionedConfig.version` + 文件信封 `configVersion` | 后续 v2 版本演进 |
 | D3.3 迁移失败可回退 | 工作副本迁移、失败不改原值；shell 回退空默认、不覆写原文件 | 损坏 JSON `.bak` 由 D6.2 兜底 |
-| D4.1 变更可订阅（1s SLA） | `ConfigStore::subscribe` + 同步推送；`spawn_config_pump` 登记到 `ThreadBackgroundRegistry`，10ms 轮询订阅写入 `ConfigInbox` 后经 `UiDispatcher::post` 唤醒消息循环，UI 线程排空派发 `on_config_changed`；App Drop 统一 `shutdown(BACKGROUND_COLLECT_BUDGET)` 取消 + 超时回收；shell 单测覆盖替身端到端 1 秒 SLA、真实 Win32 窗口延迟观测（实测 ≤1ms）与 256 条高频变更按序 1 秒 SLA 压测（实测约 11ms） | — |
+| D4.1 变更可订阅（1s SLA） | `ConfigStore::subscribe` + 同步推送；`spawn_config_pump` 登记到 `ThreadBackgroundRegistry`，10ms 轮询订阅写入 `ConfigInbox` 后经 `UiDispatcher::post` 唤醒消息循环，UI 线程排空派发 `on_config_changed`；App Drop 统一 `shutdown(BACKGROUND_COLLECT_BUDGET)` 取消 + 超时回收；shell 单测覆盖替身端到端 1 秒 SLA、真实 Win32 窗口延迟观测（实测 ≤1ms）与 256 条高频变更按序 1 秒 SLA 压测（实测约 11ms）；单实例 `--set-config key=value` 手动写入通路已在真实 `deskmat.exe` 进程冒烟（`theme=light`，日志 `waited_ms=1`、`plugins=1`，插件钩子落盘 `theme=ok`） | — |
 | D5.1 物理隔离 | 命名空间 + `FilePluginStorage` 目录隔离 | 真实跨目录读取验证随插件运行时 |
 | D5.2 有配额 | `check_storage_quota` 50MiB + shell 写入前统计拒绝超额 | 面板级提示待 UI |
 | D5.3 卸载清理 | `cleanup_plugin_dirs` 删 `data\<id>`/`cache\<id>`，缺目录容忍 | 卸载触发动作 / 安装源目录删除待卸载流程 |

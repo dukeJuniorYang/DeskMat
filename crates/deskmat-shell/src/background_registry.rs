@@ -43,14 +43,17 @@ impl ThreadBackgroundRegistry {
     /// 这是 shell 关闭路径的统一入口：先 `cancel_all` 再 `collect(BACKGROUND_COLLECT_BUDGET)`，
     /// 把超时未退出的任务记录为 `Abandoned`；返回回收报告供调用方 / 测试断言。
     pub fn shutdown(&mut self, budget: Duration) -> BackgroundCloseReport {
+        let close_started = Instant::now();
         self.cancel_all();
         let report = self.collect(budget);
+        let close_ms = close_started.elapsed().as_millis() as u64;
         for record in &report.records {
             tracing::debug!(
                 task = %record.name,
                 state = ?record.state,
                 outcome = ?record.outcome,
-                elapsed_ms = record.elapsed.as_millis() as u64,
+                task_age_ms = record.elapsed.as_millis() as u64,
+                close_ms,
                 "后台任务关闭回收"
             );
         }

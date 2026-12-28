@@ -21,10 +21,17 @@ pub const CONFIG_PUMP_POLL_INTERVAL: Duration = Duration::from_millis(10);
 /// 配置订阅泵在后台任务注册表中的任务名。
 pub const CONFIG_PUMP_TASK_NAME: &str = "config-pump";
 
+/// 收件箱条目：变更记录 + 后台泵观察时刻，用于日志记录排队到派发的延迟。
+#[derive(Debug)]
+struct InboxEntry {
+    change: ConfigChange,
+    observed_at: Instant,
+}
+
 /// UI 线程与后台订阅泵任务共享的配置变更收件箱。
 #[derive(Debug, Default)]
 pub struct ConfigInbox {
-    queue: Mutex<VecDeque<ConfigChange>>,
+    queue: Mutex<VecDeque<InboxEntry>>,
 }
 
 impl ConfigInbox {
@@ -38,16 +45,31 @@ impl ConfigInbox {
         self.queue
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .push_back(change);
+            .push_back(InboxEntry {
+                change,
+                observed_at: Instant::now(),
+            });
     }
 
     /// UI 线程一次性取走当前全部待派发变更（FIFO）。
+    #[cfg(test)]
     pub fn drain(&self) -> Vec<ConfigChange> {
+        self.drain_timed()
+            .into_iter()
+            .map(|(change, _)| change)
+            .collect()
+    }
+
+    /// UI 线程取走当前全部待派发变更，附带自入箱起等待的时长，供观测日志记录。
+    pub(crate) fn drain_timed(&self) -> Vec<(ConfigChange, Duration)> {
         let mut guard = self
             .queue
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        guard.drain(..).collect()
+        guard
+            .drain(..)
+            .map(|entry| (entry.change, entry.observed_at.elapsed()))
+            .collect()
     }
 
     /// 当前待派发变更数量（仅测试断言使用）。
@@ -87,6 +109,12 @@ fn config_pump_loop(
     while !token.is_cancelled() {
         let mut drained = false;
         while let Some(change) = subscriber.try_recv() {
+            tracing::info!(
+                key = %change.key,
+                old_value = ?change.old_value,
+                new_value = ?change.new_value,
+                "后台配置订阅泵收到变更并投递 UI 收件箱"
+            );
             inbox.push(change);
             drained = true;
         }

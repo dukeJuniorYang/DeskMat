@@ -17,39 +17,113 @@ use std::time::Duration;
 /// 转发意图给主实例的超时预算（B4.3：主实例无响应时，第二实例在 3 秒内退出）。
 pub const FORWARD_TIMEOUT: Duration = Duration::from_secs(3);
 
+/// 启动意图携带的配置写入命令：`key=value`。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConfigAssignment {
+    /// 配置键。
+    pub key: String,
+    /// 写入的新值（已由命令行明文传入，交由 `ConfigStore` 校验）。
+    pub value: String,
+}
+
+impl ConfigAssignment {
+    /// 解析 `key=value`；键为空或缺少 `=` 时返回 `None`。
+    pub fn parse(raw: &str) -> Option<Self> {
+        let (key, value) = raw.split_once('=')?;
+        if key.is_empty() {
+            return None;
+        }
+        Some(Self {
+            key: key.to_string(),
+            value: value.to_string(),
+        })
+    }
+}
+
 /// 启动意图：第二实例希望主实例执行的动作。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AppIntent {
     /// 要打开的目标（插件 id / 命令等）；为空表示纯启动，不带动作。
     pub target: Option<String>,
+    /// 手动冒烟 / 运维用的配置写入命令；与 `target` 互斥，`--set-config` 优先生效。
+    pub config_assignment: Option<ConfigAssignment>,
 }
+
+/// 配置写入命令的负载前缀：以控制字符包裹，避免与插件 id / 普通目标串冲突。
+const CONFIG_PAYLOAD_PREFIX: &str = "\u{1}set-config\u{1}";
 
 impl AppIntent {
     /// 用目标构造意图。
     pub fn new(target: Option<String>) -> Self {
-        Self { target }
+        Self {
+            target,
+            config_assignment: None,
+        }
+    }
+
+    /// 构造配置写入意图。
+    pub fn set_config(key: impl Into<String>, value: impl Into<String>) -> Self {
+        Self {
+            target: None,
+            config_assignment: Some(ConfigAssignment {
+                key: key.into(),
+                value: value.into(),
+            }),
+        }
     }
 
     /// 从命令行参数解析意图。
     ///
-    /// 识别 `--open <target>`；其余未知参数忽略。`--open` 后缺少目标时记为空意图。
+    /// 识别 `--open <target>` 与 `--set-config <key>=<value>`；其余未知参数忽略。
+    /// 同一命令行出现多个动作时，以最后一个合法动作为准。
     pub fn from_args(args: &[String]) -> Self {
-        let mut target: Option<String> = None;
+        let mut intent = Self::new(None);
         let mut i = 0;
         while i < args.len() {
             if args[i] == "--open" {
                 let next = args.get(i + 1).cloned();
                 if let Some(next) = next {
                     if !next.starts_with("--") {
-                        target = Some(next);
+                        intent.target = Some(next);
+                        intent.config_assignment = None;
                     }
+                }
+                i += 2;
+            } else if args[i] == "--set-config" {
+                if let Some(assignment) = args.get(i + 1).and_then(|v| ConfigAssignment::parse(v)) {
+                    intent.target = None;
+                    intent.config_assignment = Some(assignment);
                 }
                 i += 2;
             } else {
                 i += 1;
             }
         }
-        Self { target }
+        intent
+    }
+
+    /// 编码为单实例共享内存负载：普通意图保持原目标串，配置写入使用控制字符前缀。
+    pub fn encode_payload(&self) -> String {
+        match &self.config_assignment {
+            Some(assignment) => format!(
+                "{CONFIG_PAYLOAD_PREFIX}{}={}",
+                assignment.key, assignment.value
+            ),
+            None => self.target.clone().unwrap_or_default(),
+        }
+    }
+
+    /// 从共享内存负载还原意图；空串或非法配置负载回退为空意图。
+    pub fn decode_payload(raw: &str) -> Self {
+        if let Some(rest) = raw.strip_prefix(CONFIG_PAYLOAD_PREFIX) {
+            return ConfigAssignment::parse(rest)
+                .map(|assignment| Self {
+                    target: None,
+                    config_assignment: Some(assignment),
+                })
+                .unwrap_or_else(|| Self::new(None));
+        }
+        Self::new((!raw.is_empty()).then(|| raw.to_string()))
     }
 }
 
@@ -141,6 +215,77 @@ mod tests {
         let args = vec!["deskmat".to_string(), "--open".to_string()];
         let intent = AppIntent::from_args(&args);
         assert_eq!(intent.target, None);
+    }
+
+    #[test]
+    fn parses_set_config_assignment() {
+        let args = vec![
+            "deskmat".to_string(),
+            "--set-config".to_string(),
+            "theme=light".to_string(),
+        ];
+        let intent = AppIntent::from_args(&args);
+        assert_eq!(intent.target, None);
+        assert_eq!(
+            intent.config_assignment,
+            Some(ConfigAssignment {
+                key: "theme".to_string(),
+                value: "light".to_string(),
+            })
+        );
+    }
+
+    #[test]
+    fn set_config_keeps_equals_in_value() {
+        let parsed = ConfigAssignment::parse("token=a=b=c");
+        assert!(parsed.is_some(), "应解析成功");
+        if let Some(assignment) = parsed {
+            assert_eq!(assignment.key, "token");
+            assert_eq!(assignment.value, "a=b=c");
+        }
+        assert!(ConfigAssignment::parse("theme").is_none());
+        assert!(ConfigAssignment::parse("=light").is_none());
+    }
+
+    #[test]
+    fn last_valid_action_wins_between_open_and_set_config() {
+        let args = vec![
+            "deskmat".to_string(),
+            "--open".to_string(),
+            "pomodoro".to_string(),
+            "--set-config".to_string(),
+            "opacity=0.5".to_string(),
+        ];
+        let intent = AppIntent::from_args(&args);
+        assert_eq!(intent.target, None);
+        assert_eq!(
+            intent.config_assignment.as_ref().map(|a| a.key.as_str()),
+            Some("opacity")
+        );
+
+        let args = vec![
+            "deskmat".to_string(),
+            "--set-config".to_string(),
+            "opacity=0.5".to_string(),
+            "--open".to_string(),
+            "clock".to_string(),
+        ];
+        let intent = AppIntent::from_args(&args);
+        assert_eq!(intent.target.as_deref(), Some("clock"));
+        assert_eq!(intent.config_assignment, None);
+    }
+
+    #[test]
+    fn payload_roundtrips_plain_open_and_config_assignment() {
+        for intent in [
+            AppIntent::new(Some("pomodoro".to_string())),
+            AppIntent::new(None),
+            AppIntent::set_config("theme", "light"),
+            AppIntent::set_config("secret", "a=b=c"),
+        ] {
+            let raw = intent.encode_payload();
+            assert_eq!(AppIntent::decode_payload(&raw), intent);
+        }
     }
 
     #[test]

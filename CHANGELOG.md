@@ -15,6 +15,7 @@
 - **shell（组装层）**：次要生命周期钩子批量派发与 App 调度接线——注册表补 `dispatch_suspend` / `dispatch_resume` / `dispatch_config_changed` / `dispatch_theme_changed`，按登记顺序广播到已挂载适配器并归集对应 `HookFailure`，不中断其余条目；总线 `ThemeChanged` 事件在通用事件派发后联动触发 `on_theme_changed`。App 持有生命周期状态机与配置订阅队列：启动进入 Running，监听 `WM_POWERBROADCAST` 在 Running↔Suspended 合法转换时派发 `dispatch_suspend` / `dispatch_resume`，失败落告警；WASM 侧四类次要钩子已转发到 guest 可选导出，端到端失败归集有 shell 单测。
 - **shell（组装层）**：生产后台任务注册表 `ThreadBackgroundRegistry` 落地——实现 core `BackgroundRegistry` 的真实线程 `spawn` / `cancel` / `cancel_all` / `collect(budget)`，按全局预算轮询 join，预算内未退出的任务标记 `BackgroundOutcome::Abandoned` 并记录告警后放弃等待；`shutdown` 统一执行取消 + 回收并输出任务记录，覆盖响应取消、超时放弃、自然完成与 core 契约单测。
 - **shell（组装层）**：配置变更后台订阅泵接入通用注册表——`ConfigPump` 逻辑改为通过 `spawn_config_pump` 登记到 `ThreadBackgroundRegistry`，按 10ms 轮询 `ConfigChangeSubscriber` 写入共享 `ConfigInbox` 并经 `UiDispatcher::post` 唤醒消息循环，UI 线程每轮排空收件箱派发 `dispatch_config_changed`；App Drop 用注册表 `shutdown(BACKGROUND_COLLECT_BUDGET)` 统一取消与超时回收；单测覆盖真实 Win32 窗口下配置写入到插件钩子延迟观测（实测 ≤1ms）、256 条高频变更按序 1 秒 SLA 压测（实测约 11ms）、停止 join 时效与注册表回收。
+- **shell / core / platform-win32**：手动冒烟观测通路——单实例 `AppIntent` 支持 `--set-config <key>=<value>`，第二实例经共享内存负载转发给主实例，由 UI 线程经 `ValidatingConfigStore` 写入文件配置；配置泵、UI 派发与后台任务关闭回收输出结构化日志（`key` / `old_value` / `new_value` / `waited_ms` / `plugins` / `close_ms`）。真实 `deskmat.exe` 进程冒烟：第二实例写入 `theme=light` 后，配置文件落盘、日志依次记录写入成功→泵投递→派发到插件钩子（`waited_ms=1`、`plugins=1`），WASM 冒烟插件 `on_config_changed` 落盘私有存储标记 `theme=ok`，正常退出回收 `config-pump`。
 - **plugin-wasm（插件引擎）**：隔离配额与 epoch 中断端口——新增 `RuntimeLimits`（`fuel_per_call` / `max_memory_bytes`）与 `with_limits` 构造器，`StoreLimits` 限额器挂到实例 Store；`WasmRuntime::interrupt_all` 经 `Engine::increment_epoch` 外部主动终止卡死实例，配合 `epoch_deadline_trap`（与燃料预算互补：燃料是确定性步数上限，epoch 是外部可打断通路）。WAT 单测覆盖：最小内存超限模块在加载阶段被限额器拒绝、两个实例线性内存写入回读互不串扰、后台线程推进 epoch 打断死循环实例并归类为 `Timeout`。运行期 `memory.grow` 超限拒绝与 abort / 爆内存完整故障注入仍待后续。
 
 ### 变更
@@ -24,6 +25,8 @@
 ### 移除
 
 ### 修复
+
+- **platform-win32（单实例意图唤醒）**：第二实例写入共享负载并置位事件后，额外向主实例窗口类 `DeskMatBarWindow` 投递 `WM_NULL` 唤醒阻塞在 `GetMessageW` 的消息循环，避免转发意图（`--open` / `--set-config`）滞留到下一次偶然的窗口消息才被 `poll_intent` 读取；真实桌面进程冒烟已验证 `--set-config` 立即生效。
 
 ### 安全
 

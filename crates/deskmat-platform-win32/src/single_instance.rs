@@ -5,7 +5,8 @@
 //!
 //! 主实例创建：命名互斥量 + 唤醒事件 + 意图负载共享内存段。第二实例打开事件与内存段，
 //! 写入启动目标后置位事件通知主实例；主实例在事件循环中读取负载并派发意图，属运行时
-//! 接线（B4.2 / B4.3）。本模块不引入跨进程 RPC / 命名管道，负载仅承载目标字符串；
+//! 接线（B4.2 / B4.3）。本模块不引入跨进程 RPC / 命名管道，负载承载启动目标或
+//! `--set-config key=value` 配置写入命令（由 core 的负载编解码统一处理）；
 //! 握手与超时判定由 core 决策（`decide` / `FORWARD_TIMEOUT`）。
 
 use deskmat_core::error::Result;
@@ -24,6 +25,10 @@ use windows::Win32::System::Memory::{
 use windows::Win32::System::Threading::{
     CreateEventW, CreateMutexW, OpenEventW, SetEvent, WaitForSingleObject, EVENT_MODIFY_STATE,
 };
+use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, PostMessageW, WM_NULL};
+
+/// 主窗口窗口类名（与 `window` 模块注册的类名保持一致），用于意图转发后唤醒消息循环。
+const WINDOW_CLASS_NAME: PCWSTR = w!("DeskMatBarWindow");
 
 /// 会话内互斥量名（`Local\` 命名空间，按用户会话隔离）。
 const MUTEX_NAME: PCWSTR = w!("Local\\DeskMat-SingleInstance-v1");
@@ -171,19 +176,41 @@ impl IntentForwarder for Win32IntentForwarder {
                 Err(_) => ForwardResult::TimedOut,
             };
             let _ = CloseHandle(event);
+            if result == ForwardResult::Delivered {
+                // 主实例阻塞在 GetMessageW：共享事件不会被消息循环直接等待，必须向主窗口
+                // 投递一条消息唤醒它，下一轮 poll_intent 才能读取负载并派发意图。
+                wake_primary_window();
+            }
             Ok(result)
         }
     }
 }
 
-/// 把目标串按「4 字节小端长度 + UTF-8 字节」写入映射视图，尾部清零。
+/// 向主实例窗口投递空消息唤醒消息循环；窗口尚未创建时忽略（事件已置位，下一轮可读到）。
+#[allow(unsafe_code)]
+fn wake_primary_window() {
+    // SAFETY: 窗口类名是静态宽串；FindWindowW 返回的句柄仅用于 PostMessageW，不持有。
+    unsafe {
+        if let Ok(hwnd) = FindWindowW(WINDOW_CLASS_NAME, PCWSTR::null()) {
+            let _ = PostMessageW(
+                hwnd,
+                WM_NULL,
+                windows::Win32::Foundation::WPARAM(0),
+                windows::Win32::Foundation::LPARAM(0),
+            );
+        }
+    }
+}
+
+/// 把意图按「4 字节小端长度 + UTF-8 负载字节」写入映射视图，尾部清零。
 ///
 /// # Safety
 ///
 /// `ptr` 必须是大小不少于 [`PAYLOAD_SIZE`] 的已映射可读可写视图。
 #[allow(unsafe_code)]
 unsafe fn write_payload(ptr: *mut c_void, intent: &AppIntent) {
-    let raw = intent.target.as_deref().unwrap_or_default().as_bytes();
+    let encoded = intent.encode_payload();
+    let raw = encoded.as_bytes();
     let capacity = PAYLOAD_SIZE - 4;
     let len = raw.len().min(capacity);
     let base = ptr as *mut u8;
@@ -211,13 +238,8 @@ unsafe fn read_payload(ptr: *mut c_void) -> AppIntent {
     let mut raw = vec![0u8; len];
     std::ptr::copy_nonoverlapping(base.add(4), raw.as_mut_ptr(), len);
 
-    let target = String::from_utf8_lossy(&raw).into_owned();
-    let target = if target.is_empty() {
-        None
-    } else {
-        Some(target)
-    };
-    AppIntent::new(target)
+    let raw = String::from_utf8_lossy(&raw).into_owned();
+    AppIntent::decode_payload(&raw)
 }
 
 #[cfg(test)]
@@ -241,6 +263,18 @@ mod tests {
     fn payload_round_trip_preserves_target() {
         let storage = vec![0xFFu8; PAYLOAD_SIZE];
         let intent = AppIntent::new(Some("pomodoro".into()));
+        // SAFETY: storage 满足 PAYLOAD_SIZE 且可读写。
+        unsafe { write_payload(storage.as_ptr() as *mut c_void, &intent) };
+        // SAFETY: 同一 storage 满足 PAYLOAD_SIZE 且可读。
+        let decoded = unsafe { read_payload(storage.as_ptr() as *mut c_void) };
+        assert_eq!(decoded, intent);
+    }
+
+    #[test]
+    #[allow(unsafe_code)]
+    fn payload_round_trip_preserves_config_assignment() {
+        let storage = vec![0xFFu8; PAYLOAD_SIZE];
+        let intent = AppIntent::set_config("theme", "light");
         // SAFETY: storage 满足 PAYLOAD_SIZE 且可读写。
         unsafe { write_payload(storage.as_ptr() as *mut c_void, &intent) };
         // SAFETY: 同一 storage 满足 PAYLOAD_SIZE 且可读。
