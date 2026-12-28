@@ -213,8 +213,8 @@ E1 日志 ──> E3 结构化字段 ──> E4 性能埋点
   - 验收：配置项定义含类型、默认值、取值范围、说明文案（`ConfigSchemaEntry` + `ConfigType` / `ValueRange`，注册进 `ConfigSchema`）
 - [x] **D2.2** 非法值被拒绝
   - 验收：写入越界值时被拒绝并保留原值（`ValidatingConfigStore` 先经 `ConfigSchema::validate` 校验，失败不落库；shell 基线 schema `theme`/`opacity`/`enabled` 已注册并包入文件存储，含合法/非法用例单测）
-- [ ] **D2.3** 配置 UI 自动生成
-  - 验收：根据 schema 自动生成对应控件（enum → 下拉，bool → 开关）（阻塞于 UI 层，待界面框架接入后落地）
+- [x] **D2.3** 配置 UI 自动生成
+  - 验收：根据 schema 自动生成对应控件（enum → 下拉，bool → 开关，其余文本输入；`SettingsPanel` 按 `SettingsFieldKind` 生成原生控件，`App` 右键边栏打开并同步当前值，保存先整批 schema 校验再写 `ValidatingConfigStore`，复用配置泵与插件钩子链路；支持 Tab/Shift+Tab 循环、Enter 保存、Esc 关闭、保存后自动回刷控件与状态，主题令牌与 DPI 缩放/`WM_DPICHANGED` 重排已接入；控件经 MSAA 动态注记暴露读屏名称/说明/快捷键提示并挂接 Tooltip，成功与失败状态用独立语义颜色；字段标签、枚举显示文案、面板与弹窗文案统一接入 `i18n` 资源；真实 `deskmat.exe` 进程冒烟键盘导航、关闭/重开、Enter 保存、状态刷新与落盘均验证通过）
 
 ### D3 配置版本与迁移（P3，必须第一个版本就做）
 
@@ -228,7 +228,7 @@ E1 日志 ──> E3 结构化字段 ──> E4 性能埋点
 ### D4 热更新（P3）
 
 - [x] **D4.1** 变更可订阅
-  - 验收：修改配置后，订阅方在 1 秒内收到通知（`ConfigStore::subscribe` 通道 + 同步推送；`ConfigPump` 后台线程轮询订阅投递到 `ConfigInbox` 并经 `UiDispatcher::post` 唤醒 UI 线程，消息循环排空后派发插件钩子；shell 单测覆盖订阅→收件箱→唤醒→`on_config_changed` 端到端 1 秒 SLA；真实 `deskmat.exe` 进程经第二实例 `--set-config theme=light` 写入，日志记录 `waited_ms=1`、`plugins=1`，冒烟插件私有存储落盘 `theme=ok`）
+  - 验收：修改配置后，订阅方在 1 秒内收到通知（`ConfigStore::subscribe` 通道 + 同步推送；`ConfigPump` 后台线程轮询订阅投递到 `ConfigInbox` 并经 `UiDispatcher::post` 唤醒 UI 线程，消息循环排空后派发插件钩子；shell 单测覆盖订阅→收件箱→唤醒→`on_config_changed` 端到端 1 秒 SLA；真实 `deskmat.exe` 进程经第二实例 `--set-config theme=light` 写入，日志记录 `waited_ms=1`、`plugins=1`，冒烟插件私有存储落盘 `theme=ok`；设置面板保存同样经该链路，日志 `waited_ms=1`、`plugins=1`，配置与插件存储均落盘）
 - [x] **D4.2** 变更可定位
   - 验收：通知中包含变更的 key、旧值、新值（`ConfigChange` 携带 `key` / `old_value` / `new_value`，契约测试已覆盖）
 
@@ -440,17 +440,17 @@ E1 日志 ──> E3 结构化字段 ──> E4 性能埋点
 
 ### I1 国际化（P6）
 
-- [ ] **I1.1** 文案不硬编码
-  - 验收：代码中无面向用户的硬编码中文字符串，全部走资源文件
-- [ ] **I1.2** 可切换语言
-  - 验收：切换语言后全部界面文案随之变化，无需重启
+- [~] **I1.1** 文案不硬编码
+  - 验收：代码中无面向用户的硬编码中文字符串，全部走资源文件（shell 新增 `i18n` 模块与内嵌 `zh-CN` / `en-US` JSON 资源，支持 `DESKMAT_LOCALE` 与系统区域语言检测、占位符格式化；设置面板、配置 schema 标签/枚举显示文案、状态提示与启动弹窗/错误已统一取词，枚举原始配置值保持不变；剩余：内部错误字符串与 appbar 等后续 UI 文案继续迁移）
+- [~] **I1.2** 可切换语言
+  - 验收：切换语言后全部界面文案随之变化，无需重启（当前仅启动时按环境变量/系统区域选语言；运行时切换与界面即时跟随待后续）
 
 ### I2 无障碍（P6）
 
-- [ ] **I2.1** 可被读屏识别
-  - 验收：Windows 讲述人能读出 appbar 上的图标名称与状态
-- [ ] **I2.2** 键盘可操作
-  - 验收：仅用键盘可完成图标导航与激活
+- [~] **I2.1** 可被读屏识别
+  - 验收：Windows 讲述人能读出 appbar 上的图标名称与状态（设置面板控件已通过 MSAA 动态注记提供读屏名称/说明/快捷键提示，含中英文资源；剩余：appbar 图标名称与状态）
+- [~] **I2.2** 键盘可操作
+  - 验收：仅用键盘可完成图标导航与激活（设置面板已支持 Tab/Shift+Tab 焦点循环、Enter 保存、Esc 关闭，控件 Tooltip 与读屏说明给出快捷键提示；剩余：appbar 图标导航与激活）
 
 ### I3 主题令牌（P6）
 

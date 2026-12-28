@@ -11,6 +11,7 @@ mod config_schema;
 mod config_store;
 mod crash;
 mod diag;
+mod i18n;
 mod log;
 mod optional;
 mod plugin_context;
@@ -30,13 +31,18 @@ use deskmat_platform_win32::{Win32IntentForwarder, Win32SingleInstanceGuard};
 use std::time::Instant;
 
 fn main() {
-    if let Err(err) = run() {
-        eprintln!("DeskMat 启动失败: {err}");
+    let messages = i18n::Messages::detect();
+    if let Err(err) = run(&messages) {
+        let error_text = err.to_string();
+        eprintln!(
+            "{}",
+            messages.format("error.startup_failed", &[("error", &error_text)])
+        );
         std::process::exit(1);
     }
 }
 
-fn run() -> deskmat_core::error::Result<()> {
+fn run(messages: &i18n::Messages) -> deskmat_core::error::Result<()> {
     // B4.1：启动早期先抢占单实例锁，第二实例不做配置 / 插件扫描等后续工作。
     let intent = AppIntent::from_args(&std::env::args().collect::<Vec<_>>());
     let mut guard = Win32SingleInstanceGuard::new()?;
@@ -49,8 +55,8 @@ fn run() -> deskmat_core::error::Result<()> {
             HandshakeOutcome::Forwarded => std::process::exit(0),
             HandshakeOutcome::PrimaryUnresponsive => {
                 let _ = deskmat_platform_win32::message_box(
-                    "DeskMat",
-                    "已有实例运行但无响应，未能转发启动意图。",
+                    messages.text("app.window_title").as_str(),
+                    messages.text("dialog.instance_unresponsive.body").as_str(),
                     deskmat_platform_win32::DialogIcon::Warning,
                 );
                 std::process::exit(1);
@@ -60,8 +66,11 @@ fn run() -> deskmat_core::error::Result<()> {
     }
 
     let started = Instant::now();
-    log::init_logging()
-        .map_err(|e| deskmat_core::error::Error::InvalidState(format!("初始化日志失败: {e}")))?;
+    log::init_logging().map_err(|e| {
+        deskmat_core::error::Error::InvalidState(
+            messages.format("error.init_logging_failed", &[("error", &e.to_string())]),
+        )
+    })?;
 
     // D6：读取配置；损坏时备份原文件并回退默认值，不中断启动流程。
     let config_path = config_file::resolve_config_path()?;
@@ -75,9 +84,9 @@ fn run() -> deskmat_core::error::Result<()> {
             .as_deref()
             .map(|path| path.display().to_string())
             .unwrap_or_default();
-        let prompt = format!("配置文件已损坏，已备份到：{backup}\n将使用默认设置启动。");
+        let prompt = messages.format("dialog.config_corrupted.body", &[("backup", &backup)]);
         if let Err(err) = deskmat_platform_win32::message_box(
-            "DeskMat 配置异常",
+            messages.text("dialog.config_corrupted.title").as_str(),
             &prompt,
             deskmat_platform_win32::DialogIcon::Warning,
         ) {
@@ -96,10 +105,10 @@ fn run() -> deskmat_core::error::Result<()> {
     };
 
     // D2/D1.2：基线 schema 校验包装层包裹文件存储，注入组装层（trait 对象持有）。
-    let schema = config_schema::baseline_schema()?;
+    let schema = config_schema::baseline_schema(messages)?;
     let inner = config_store::FileConfigStore::open_entries(config_path, migrated.entries);
     let entry_count = inner.len();
-    let config: Box<dyn ConfigStore> = Box::new(ValidatingConfigStore::new(schema, inner));
+    let config: Box<dyn ConfigStore> = Box::new(ValidatingConfigStore::new(schema.clone(), inner));
     tracing::debug!(entries = entry_count, "配置存储就绪");
 
     // C6：扫描用户插件目录，成功 / 失败条目归集到报告；单条失败不中断批次。
@@ -144,17 +153,25 @@ fn run() -> deskmat_core::error::Result<()> {
     );
 
     // E6：panic 时写一份 minidump；SEH 故障转储待运行时接线。
-    crash::install_panic_dumper()
-        .map_err(|e| deskmat_core::error::Error::InvalidState(format!("安装崩溃钩子失败: {e}")))?;
+    crash::install_panic_dumper().map_err(|e| {
+        deskmat_core::error::Error::InvalidState(messages.format(
+            "error.install_crash_hook_failed",
+            &[("error", &e.to_string())],
+        ))
+    })?;
 
     // B5.2：读取持久化的连续崩溃次数，达到阈值时给出安全模式提示。
     // 实际禁用可疑插件的动作属 B5.3，待插件 ABI 落地。
     let consecutive = crash::read_consecutive().unwrap_or(0);
     let mut tracker = CrashTracker::from_consecutive(consecutive);
     if tracker.should_enter_safe_mode() {
-        let prompt = format!("检测到连续崩溃 {consecutive} 次，已进入安全模式。");
+        let consecutive_text = consecutive.to_string();
+        let prompt = messages.format(
+            "dialog.safe_mode.body",
+            &[("consecutive", &consecutive_text)],
+        );
         if let Err(err) = deskmat_platform_win32::message_box(
-            "DeskMat 安全模式",
+            messages.text("dialog.safe_mode.title").as_str(),
             &prompt,
             deskmat_platform_win32::DialogIcon::Warning,
         ) {
@@ -162,7 +179,14 @@ fn run() -> deskmat_core::error::Result<()> {
         }
     }
 
-    let mut app = app::App::build(started, config, registry, Box::new(guard))?;
+    let mut app = app::App::build(
+        started,
+        schema,
+        config,
+        registry,
+        Box::new(guard),
+        messages.clone(),
+    )?;
     app.run()?;
 
     // 正常完成一个会话后清零连续崩溃计数（B5.2 恢复判定）。

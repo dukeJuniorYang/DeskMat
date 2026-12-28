@@ -133,7 +133,7 @@
 | C7.2 不兼容降级 | 兼容规则与拒绝状态模型就位 | 图标禁用态并说明原因随 UI 落地 |
 | D3.1 配置带版本号 | `VersionedConfig.version` + 文件信封 `configVersion` | 后续 v2 版本演进 |
 | D3.3 迁移失败可回退 | 工作副本迁移、失败不改原值；shell 回退空默认、不覆写原文件 | 损坏 JSON `.bak` 由 D6.2 兜底 |
-| D4.1 变更可订阅（1s SLA） | `ConfigStore::subscribe` + 同步推送；`spawn_config_pump` 登记到 `ThreadBackgroundRegistry`，10ms 轮询订阅写入 `ConfigInbox` 后经 `UiDispatcher::post` 唤醒消息循环，UI 线程排空派发 `on_config_changed`；App Drop 统一 `shutdown(BACKGROUND_COLLECT_BUDGET)` 取消 + 超时回收；shell 单测覆盖替身端到端 1 秒 SLA、真实 Win32 窗口延迟观测（实测 ≤1ms）与 256 条高频变更按序 1 秒 SLA 压测（实测约 11ms）；单实例 `--set-config key=value` 手动写入通路已在真实 `deskmat.exe` 进程冒烟（`theme=light`，日志 `waited_ms=1`、`plugins=1`，插件钩子落盘 `theme=ok`） | — |
+| D4.1 变更可订阅（1s SLA） | `ConfigStore::subscribe` + 同步推送；`spawn_config_pump` 登记到 `ThreadBackgroundRegistry`，10ms 轮询订阅写入 `ConfigInbox` 后经 `UiDispatcher::post` 唤醒消息循环，UI 线程排空派发 `on_config_changed`；App Drop 统一 `shutdown(BACKGROUND_COLLECT_BUDGET)` 取消 + 超时回收；shell 单测覆盖替身端到端 1 秒 SLA、真实 Win32 窗口延迟观测（实测 ≤1ms）与 256 条高频变更按序 1 秒 SLA 压测（实测约 11ms）；单实例 `--set-config key=value` 手动写入通路已在真实 `deskmat.exe` 进程冒烟（`theme=light`，日志 `waited_ms=1`、`plugins=1`，插件钩子落盘 `theme=ok`）；R2 最小原生设置面板（右键打开、按 schema 生成控件）保存复用同一写入/泵/派发链路，真实进程冒烟三项配置落盘且插件存储落盘 `ok` | — |
 | D5.1 物理隔离 | 命名空间 + `FilePluginStorage` 目录隔离 | 真实跨目录读取验证随插件运行时 |
 | D5.2 有配额 | `check_storage_quota` 50MiB + shell 写入前统计拒绝超额 | 面板级提示待 UI |
 | D5.3 卸载清理 | `cleanup_plugin_dirs` 删 `data\<id>`/`cache\<id>`，缺目录容忍 | 卸载触发动作 / 安装源目录删除待卸载流程 |
@@ -182,12 +182,12 @@
 | 条目 | 验收目标 | 归属 |
 |---|---|---|
 | B3.4 强杀无残留 | 强杀后窗口铺满、无边缘占位残留 | 平台 / UI |
-| D2.3 配置 UI 自动生成 | 按 schema 自动生成控件（enum→下拉，bool→开关） | UI |
+| D2.3 配置 UI 自动生成 | 最小原生设置面板已落地（右键打开、按 schema 生成枚举下拉 / Bool 复选框 / 文本框，保存走 schema 整批校验与配置泵派发；Tab/Shift+Tab 焦点循环、Enter 保存、Esc 关闭、保存后控件/状态回刷、主题令牌与 DPI/`WM_DPICHANGED` 重排已接入，真实进程冒烟通过）；文案资源化与 `i18n` 模块（zh-CN/en-US）、MSAA 读屏名称/说明/快捷键提示、Tooltip、成功/错误状态色已接入；剩余：运行时语言切换与 appbar 等完整无障碍 | UI |
 | E4.2 悬停延迟可测 | 鼠标移入到 flyout 可见耗时 | flyout UI |
-| I1.1 文案不硬编码 | 面向用户文案走资源文件 | 国际化 / UI |
-| I1.2 可切换语言 | 切换语言全界面跟随，无需重启 | 国际化 / UI |
-| I2.1 读屏可识别 | 讲述人读出图标名称与状态 | 无障碍 / UI |
-| I2.2 键盘可操作 | 仅键盘完成导航与激活 | 无障碍 / UI |
+| I1.1 文案不硬编码 | 面向用户文案走资源文件（设置面板、schema 标签/枚举显示文案、状态提示、启动弹窗已统一走 `i18n` 资源；内部错误字符串与后续 UI 待迁移） | 国际化 / UI |
+| I1.2 可切换语言 | 切换语言全界面跟随，无需重启（当前仅启动时按 `DESKMAT_LOCALE`/系统区域选语言） | 国际化 / UI |
+| I2.1 读屏可识别 | 讲述人读出图标名称与状态（设置面板控件已通过 MSAA 动态注记暴露名称/说明/快捷键提示；appbar 图标待补） | 无障碍 / UI |
+| I2.2 键盘可操作 | 仅键盘完成导航与激活（设置面板 Tab/Shift+Tab/Enter/Esc 与快捷键提示已完成；appbar 图标导航待补） | 无障碍 / UI |
 | I3.1 主题令牌完整 | 间距/圆角/字号/动效令牌，无魔法数字 | UI |
 | I3.2 深浅色切换完整 | 切换后所有元素颜色正确，无残留旧色 | UI |
 | I4.1 高对比度令牌集 | 高对比度模式下文字可读 | UI |
@@ -218,7 +218,7 @@
 - D5.1 跨目录隔离真实验证
 
 ### 阻塞面 R2：UI 层（界面与交互委托）
-**缺口**：配置面板、悬停 flyout、图标禁用态、预览/通知/徽标委托、快捷键触发、控件自动生成、无障碍 / 国际化 / 主题令牌 / 高对比度 / DPI 缩放。
+**缺口**：配置面板高级交互（输入控件自动生成已有最小原生面板落地，设置面板文案资源化、MSAA 读屏名称/快捷键提示、Tooltip、错误状态色、主题令牌与 DPI 适配已接入；剩余运行时语言切换、appbar 无障碍、悬停 flyout、图标禁用态、预览/通知/徽标委托、快捷键触发、完整高对比度 / 缩放适配）。
 **被阻塞条目**：
 - B4.2 插件界面打开、C7.2 禁用态图标
 - D2.3 配置控件自动生成、D5.2 面板提示、D6.1 面板级集成

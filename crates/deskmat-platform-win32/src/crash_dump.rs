@@ -48,6 +48,9 @@ mod tests {
 
     #[test]
     fn writes_nonempty_minidump() -> Result<()> {
+        let _guard = crate::UI_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         let stamp = SystemTime::now()
             .duration_since(SystemTime::UNIX_EPOCH)
             .map_err(|e| Error::InvalidState(e.to_string()))?

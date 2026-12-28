@@ -32,16 +32,24 @@ pub mod crash_dump;
 pub mod dialog;
 pub mod dispatcher;
 pub mod error;
+pub mod settings_panel;
 pub mod single_instance;
 pub mod theme;
 pub mod time;
 pub mod window;
 
+/// 串行化创建顶层窗口的平台单测，避免并行测试相互抢占前台窗口与焦点。
+#[cfg(test)]
+pub(crate) static UI_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 pub use appbar::Win32AppBar;
 pub use crash_dump::write_minidump;
 pub use dialog::{message_box, DialogIcon};
 pub use dispatcher::Win32UiDispatcher;
+pub use settings_panel::{
+    PanelStatusKind, SettingsField, SettingsFieldKind, SettingsPanel, SettingsPanelStrings,
+};
 pub use single_instance::{Win32IntentForwarder, Win32SingleInstanceGuard};
 pub use theme::RegistryThemeSource;
 pub use time::local_date;
-pub use window::Win32Window;
+pub use window::{Win32Window, WindowEvent, WindowEvents};

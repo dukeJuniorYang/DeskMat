@@ -4,13 +4,14 @@
 //! 新增配置键时在此补充类型、默认值、取值范围与说明文案。
 //! 非法值在写入 [`deskmat_core::config::ValidatingConfigStore`] 时、持久化之前被拒绝。
 
+use crate::i18n::Messages;
 use deskmat_core::config::{ConfigSchema, ConfigSchemaEntry, ConfigType, ValueRange};
 use deskmat_core::error::Result;
 
-/// 构造基线配置 schema。
+/// 构造基线配置 schema（字段标签从国际化资源取词）。
 ///
 /// 任一基线条目的默认值都必须合法；注册失败（重复键 / 默认值越界）会向上返回错误。
-pub fn baseline_schema() -> Result<ConfigSchema> {
+pub fn baseline_schema(messages: &Messages) -> Result<ConfigSchema> {
     let mut schema = ConfigSchema::new();
 
     schema.register(ConfigSchemaEntry::new(
@@ -18,7 +19,7 @@ pub fn baseline_schema() -> Result<ConfigSchema> {
         ConfigType::Enum,
         Some("dark".into()),
         ValueRange::Variants(vec!["dark".into(), "light".into()]),
-        "界面主题",
+        messages.text("config.theme.label"),
     ))?;
 
     schema.register(ConfigSchemaEntry::new(
@@ -26,7 +27,7 @@ pub fn baseline_schema() -> Result<ConfigSchema> {
         ConfigType::Float,
         Some("0.8".into()),
         ValueRange::MinMax { min: 0.0, max: 1.0 },
-        "不透明度",
+        messages.text("config.opacity.label"),
     ))?;
 
     schema.register(ConfigSchemaEntry::new(
@@ -34,7 +35,7 @@ pub fn baseline_schema() -> Result<ConfigSchema> {
         ConfigType::Bool,
         Some("true".into()),
         ValueRange::Free,
-        "启用开关",
+        messages.text("config.enabled.label"),
     ))?;
 
     Ok(schema)
@@ -43,10 +44,12 @@ pub fn baseline_schema() -> Result<ConfigSchema> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::i18n::Locale;
 
     #[test]
     fn baseline_schema_accepts_valid_values() -> Result<()> {
-        let schema = baseline_schema()?;
+        let messages = Messages::for_locale(Locale::ZhCn);
+        let schema = baseline_schema(&messages)?;
         schema.validate("theme", "light")?;
         schema.validate("opacity", "0.5")?;
         schema.validate("enabled", "false")?;
@@ -55,7 +58,8 @@ mod tests {
 
     #[test]
     fn baseline_schema_rejects_invalid_values() -> Result<()> {
-        let schema = baseline_schema()?;
+        let messages = Messages::for_locale(Locale::ZhCn);
+        let schema = baseline_schema(&messages)?;
         assert!(schema.validate("theme", "blue").is_err());
         assert!(schema.validate("opacity", "1.5").is_err());
         assert!(schema.validate("enabled", "yes").is_err());

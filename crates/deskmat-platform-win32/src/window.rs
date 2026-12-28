@@ -6,6 +6,7 @@ use deskmat_core::error::{Error, Result};
 use deskmat_core::surface::Surface;
 use deskmat_core::types::Rect;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::thread::ThreadId;
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM};
@@ -14,9 +15,10 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, GetWindowRect, LoadCursorW,
-    PostQuitMessage, RegisterClassExW, SetWindowPos, ShowWindow, IDC_ARROW, SWP_NOZORDER, SW_HIDE,
-    SW_SHOWNA, WINDOW_EX_STYLE, WINDOW_STYLE, WM_DESTROY, WM_ERASEBKGND, WM_PAINT, WNDCLASSEXW,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, GetWindowLongPtrW,
+    GetWindowRect, LoadCursorW, PostQuitMessage, RegisterClassExW, SetWindowLongPtrW, SetWindowPos,
+    ShowWindow, GWLP_USERDATA, IDC_ARROW, SWP_NOZORDER, SW_HIDE, SW_SHOWNA, WINDOW_EX_STYLE,
+    WINDOW_STYLE, WM_DESTROY, WM_ERASEBKGND, WM_NCDESTROY, WM_PAINT, WM_RBUTTONUP, WNDCLASSEXW,
 };
 
 /// 窗口类名。
@@ -30,6 +32,41 @@ const EX_STYLE: WINDOW_EX_STYLE = WINDOW_EX_STYLE(
 
 /// 背景色（深色，接近 Win11 任务栏）。
 const BG_COLOR: COLORREF = COLORREF(0x0020_2020);
+
+/// 窗口交互事件：由窗口过程写入，UI 线程消息循环在每轮开头取走处理。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WindowEvent {
+    /// 用户在边栏窗口上点击了右键，请求打开设置面板。
+    SettingsRequested,
+}
+
+/// 可由 UI 线程非阻塞读取的窗口事件队列；窗口过程与 App 共享同一队列。
+#[derive(Debug, Clone, Default)]
+pub struct WindowEvents {
+    queue: Arc<Mutex<Vec<WindowEvent>>>,
+}
+
+impl WindowEvents {
+    /// 取出一条待处理事件；队列为空时返回 `None`。
+    pub fn try_pop(&self) -> Option<WindowEvent> {
+        self.queue
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .pop()
+    }
+
+    fn push(&self, event: WindowEvent) {
+        self.queue
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .push(event);
+    }
+}
+
+/// 每个边栏窗口在 `GWLP_USERDATA` 中挂接的窗口过程状态。
+struct WindowProcState {
+    events: WindowEvents,
+}
 
 /// Win32 窗口实现。
 ///
@@ -47,6 +84,12 @@ pub struct Win32Window {
 impl Win32Window {
     /// 创建窗口（不显示）。**必须在 UI 线程上调用。**
     pub fn create(title: &str, bounds: Rect) -> Result<Self> {
+        Self::create_with_events(title, bounds).map(|(window, _events)| window)
+    }
+
+    /// 创建窗口并返回其交互事件队列，供消息循环接收右键等窗口事件。
+    pub fn create_with_events(title: &str, bounds: Rect) -> Result<(Self, WindowEvents)> {
+        let events = WindowEvents::default();
         // SAFETY: 传入的指针均指向有效静态字符串，尺寸参数由调用方保证非负。
         unsafe {
             let hinstance = crate::error::map_result(GetModuleHandleW(None))?;
@@ -78,11 +121,18 @@ impl Win32Window {
                 HINSTANCE::from(hinstance),
                 None,
             ))?;
-            Ok(Self {
-                hwnd,
-                visible: AtomicBool::new(false),
-                ui_thread: std::thread::current().id(),
-            })
+            let state = Box::into_raw(Box::new(WindowProcState {
+                events: events.clone(),
+            }));
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, state as isize);
+            Ok((
+                Self {
+                    hwnd,
+                    visible: AtomicBool::new(false),
+                    ui_thread: std::thread::current().id(),
+                },
+                events,
+            ))
         }
     }
 
@@ -192,6 +242,7 @@ impl Drop for Win32Window {
 /// 由系统调用，参数由系统保证有效。
 #[allow(unsafe_code)]
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    let state = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut WindowProcState;
     match msg {
         WM_ERASEBKGND => LRESULT(1), // 自绘背景，避免闪烁
         WM_PAINT => {
@@ -209,12 +260,54 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             }
             LRESULT(0)
         }
+        WM_RBUTTONUP => {
+            if !state.is_null() {
+                // SAFETY: state 来自 create_with_events 的 Box::into_raw，在 WM_NCDESTROY 前有效。
+                (*state).events.push(WindowEvent::SettingsRequested);
+            }
+            LRESULT(0)
+        }
         WM_DESTROY => {
             PostQuitMessage(0);
+            LRESULT(0)
+        }
+        WM_NCDESTROY => {
+            if !state.is_null() {
+                // SAFETY: 清除挂接指针并回收创建时泄漏的 Box，每个窗口只执行一次。
+                SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+                drop(Box::from_raw(state));
+            }
             LRESULT(0)
         }
         // 任务队列已在消息循环侧 drain，这里只负责吃掉消息，避免进入 DefWindowProcW。
         crate::dispatcher::WM_DESKMAT_JOB => LRESULT(0),
         _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[allow(unsafe_code)]
+    fn right_click_enqueues_settings_requested() -> Result<()> {
+        let _guard = crate::UI_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let (window, events) =
+            Win32Window::create_with_events("窗口事件测试", Rect::new(0, 0, 48, 100))?;
+        // SAFETY: hwnd 有效；WM_RBUTTONUP 同步进入窗口过程，仅向事件队列推入请求。
+        unsafe {
+            windows::Win32::UI::WindowsAndMessaging::SendMessageW(
+                window.hwnd(),
+                WM_RBUTTONUP,
+                WPARAM(0),
+                LPARAM(0),
+            );
+        }
+        assert_eq!(events.try_pop(), Some(WindowEvent::SettingsRequested));
+        assert_eq!(events.try_pop(), None);
+        Ok(())
     }
 }

@@ -1,0 +1,1453 @@
+//! 最小原生设置面板（R2 UI）：按 schema 字段渲染系统控件，并把保存结果交给持有者。
+//!
+//! 面板本身不直接触碰 `ConfigStore`：点击“保存”或按 Enter 时从控件采集 `(key, value)` 列表
+//! 放入共享待提交槽，再向 owner 窗口投递 `WM_NULL` 唤醒 UI 消息循环；由 shell 取出后经
+//! `ValidatingConfigStore` 写入并复用现有后台订阅泵 / 插件钩子派发链路。
+//!
+//! 交互与外观：支持 Tab / Shift+Tab 在字段和保存按钮间循环移动焦点、Esc 关闭面板、Enter
+//! 提交保存；主题色与间距取自 `PanelTokens`（由 `deskmat_core::theme::Theme` 与窗口 DPI
+//! 派生），窗口收到 `WM_DPICHANGED` 时重建字体并按新 DPI 重排控件。
+
+use deskmat_core::error::{Error, Result};
+use deskmat_core::theme::Theme;
+use deskmat_core::types::ThemeMode;
+use std::ffi::c_void;
+use std::sync::{Arc, Mutex};
+use windows::core::{w, PCWSTR, PWSTR};
+use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::Win32::Graphics::Gdi::{
+    BeginPaint, CreateFontW, CreateSolidBrush, DeleteObject, EndPaint, FillRect, InvalidateRect,
+    SetBkColor, SetTextColor, CLEARTYPE_QUALITY, DEFAULT_CHARSET, FF_DONTCARE, FW_NORMAL, HBRUSH,
+    HDC, HFONT, PAINTSTRUCT,
+};
+use windows::Win32::System::Com::{
+    CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER,
+    COINIT_APARTMENTTHREADED,
+};
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::Accessibility::{
+    CLSID_AccPropServices, IAccPropServices, PROPID_ACC_DESCRIPTION, PROPID_ACC_KEYBOARDSHORTCUT,
+    PROPID_ACC_NAME,
+};
+use windows::Win32::UI::Controls::{
+    TOOLTIPS_CLASS, TTF_IDISHWND, TTF_SUBCLASS, TTM_ADDTOOLW, TTM_SETMAXTIPWIDTH, TTS_ALWAYSTIP,
+    TTS_NOPREFIX, TTTOOLINFOW,
+};
+use windows::Win32::UI::HiDpi::{GetDpiForSystem, GetDpiForWindow};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    GetFocus, GetKeyState, SetFocus, VIRTUAL_KEY, VK_ESCAPE, VK_RETURN, VK_SHIFT, VK_TAB,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, GetSystemMetrics,
+    GetWindowLongPtrW, GetWindowTextLengthW, GetWindowTextW, IsChild, LoadCursorW, MoveWindow,
+    PostMessageW, RegisterClassExW, SendMessageW, SetForegroundWindow, SetWindowLongPtrW,
+    SetWindowTextW, ShowWindow, BM_GETCHECK, BM_SETCHECK, BS_AUTOCHECKBOX, BS_PUSHBUTTON,
+    CBS_DROPDOWNLIST, CB_ADDSTRING, CB_GETCURSEL, CB_GETDROPPEDSTATE, CB_SETCURSEL, ES_AUTOHSCROLL,
+    GWLP_USERDATA, HMENU, IDC_ARROW, MSG, OBJID_CLIENT, SM_CXSCREEN, SW_HIDE, SW_SHOW,
+    WINDOW_EX_STYLE, WINDOW_STYLE, WM_CLOSE, WM_COMMAND, WM_CTLCOLORBTN, WM_CTLCOLOREDIT,
+    WM_CTLCOLORLISTBOX, WM_CTLCOLORSTATIC, WM_DPICHANGED, WM_ERASEBKGND, WM_KEYDOWN, WM_NCDESTROY,
+    WM_NULL, WM_PAINT, WM_SETFONT, WNDCLASSEXW, WS_BORDER, WS_CAPTION, WS_CHILD, WS_POPUP,
+    WS_SYSMENU, WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
+};
+
+/// 设置面板窗口类名。
+const PANEL_CLASS_NAME: PCWSTR = w!("DeskMatSettingsWindow");
+/// 保存按钮控件 ID。
+const ID_SAVE: u32 = 1001;
+
+// 设计令牌（96 DPI 基准值，实际布局经 `PanelTokens::scale` 按 DPI 缩放）。
+const OUTER_WIDTH: i32 = 440;
+const OUTER_HEIGHT_BASE: i32 = 124;
+const ROW_HEIGHT: i32 = 38;
+const WINDOW_TOP: i32 = 100;
+const SCREEN_RIGHT_GAP: i32 = 90;
+const SCREEN_LEFT_GAP: i32 = 20;
+const SPACE_XS: i32 = 4;
+const LABEL_X: i32 = 16;
+const LABEL_WIDTH: i32 = 125;
+const LABEL_HEIGHT: i32 = 20;
+const CONTROL_X: i32 = 150;
+const CONTROL_WIDTH: i32 = 260;
+const COMBO_HEIGHT: i32 = 180;
+const BOOL_HEIGHT: i32 = 22;
+const EDIT_HEIGHT: i32 = 24;
+const BUTTON_GAP: i32 = 8;
+const BUTTON_WIDTH: i32 = 90;
+const BUTTON_HEIGHT: i32 = 26;
+const STATUS_OFFSET_Y: i32 = 34;
+const STATUS_WIDTH: i32 = 400;
+const STATUS_HEIGHT: i32 = 22;
+const FONT_HEIGHT: i32 = 15;
+
+/// 设置字段的控件类型。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SettingsFieldKind {
+    /// 枚举字段：下拉框，取值限定在给定选项中。
+    Enum(Vec<String>),
+    /// 布尔字段：复选框。
+    Bool,
+    /// 文本 / 数值字段：单行编辑框。
+    Text,
+}
+
+/// 一条设置字段的视图描述（由 shell 按 `ConfigSchema` 生成）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SettingsField {
+    /// 配置键，用于把控件值映射回 `ConfigStore::set`。
+    pub key: String,
+    /// 界面显示标签（来自 schema 描述）。
+    pub label: String,
+    /// 字段控件类型。
+    pub kind: SettingsFieldKind,
+    /// 枚举项显示文案（与 [`SettingsFieldKind::Enum`] 的取值一一对应；缺失时回退显示取值）。
+    pub option_labels: Vec<String>,
+}
+
+/// 设置面板面向用户的文案集合（由 shell 的国际化资源注入，平台层不硬编码语言）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SettingsPanelStrings {
+    /// 面板窗口标题与读屏名称。
+    pub title: String,
+    /// 保存按钮文字与读屏名称。
+    pub save_button: String,
+    /// 提交后、写入完成前的状态文案。
+    pub saving_status: String,
+    /// 布尔复选框旁的启用文字。
+    pub bool_checked_text: String,
+    /// 字段控件 Tooltip / 读屏说明中的快捷键提示后缀。
+    pub field_tooltip_suffix: String,
+    /// 保存按钮 Tooltip / 读屏说明。
+    pub save_tooltip: String,
+    /// 面板自身的读屏说明（概括 Tab / Enter / Esc 操作）。
+    pub panel_description: String,
+}
+
+/// 设置面板底部状态提示的语义类别，用于区分文字颜色。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PanelStatusKind {
+    /// 普通 / 清空状态，使用强调色。
+    #[default]
+    Neutral,
+    /// 保存成功，使用成功色。
+    Success,
+    /// 校验或写入失败，使用错误色。
+    Error,
+}
+
+struct PanelField {
+    key: String,
+    kind: SettingsFieldKind,
+    label_text: String,
+    label: HWND,
+    control: HWND,
+}
+
+type PendingSubmission = Arc<Mutex<Option<Vec<(String, String)>>>>;
+
+/// 面板主题令牌与 DPI 缩放上下文。
+#[derive(Debug, Clone, Copy)]
+struct PanelTokens {
+    dpi: u32,
+    background: COLORREF,
+    surface: COLORREF,
+    text: COLORREF,
+    accent: COLORREF,
+    success: COLORREF,
+    error: COLORREF,
+}
+
+impl PanelTokens {
+    /// 由系统主题与窗口 DPI 派生面板配色和缩放比例。
+    fn for_theme(theme: Theme, dpi: u32) -> Self {
+        let dpi = if dpi == 0 { 96 } else { dpi };
+        let (background, surface, text, success, error) = match theme.mode {
+            ThemeMode::Light => (
+                COLORREF(0x00F3_F3F3),
+                COLORREF(0x00FF_FFFF),
+                COLORREF(0x0020_2020),
+                rgb_to_colorref(0x0010_7C10),
+                rgb_to_colorref(0x00C4_2B1C),
+            ),
+            ThemeMode::Dark => (
+                COLORREF(0x0020_2020),
+                COLORREF(0x002D_2D2D),
+                COLORREF(0x00F0_F0F0),
+                rgb_to_colorref(0x006A_DC6A),
+                rgb_to_colorref(0x00FF_6347),
+            ),
+        };
+        Self {
+            dpi,
+            background,
+            surface,
+            text,
+            accent: rgb_to_colorref(theme.accent),
+            success,
+            error,
+        }
+    }
+
+    fn scale(&self, base: i32) -> i32 {
+        scale(base, self.dpi)
+    }
+
+    fn set_dpi(&mut self, dpi: u32) {
+        if dpi > 0 {
+            self.dpi = dpi;
+        }
+    }
+
+    fn status_color(&self, kind: PanelStatusKind) -> COLORREF {
+        match kind {
+            PanelStatusKind::Neutral => self.accent,
+            PanelStatusKind::Success => self.success,
+            PanelStatusKind::Error => self.error,
+        }
+    }
+}
+
+fn scale(base: i32, dpi: u32) -> i32 {
+    let dpi = if dpi == 0 { 96 } else { dpi };
+    ((base as i64 * dpi as i64 + 48) / 96) as i32
+}
+
+/// 把 `0xRRGGBB` 转为 GDI `COLORREF`（`0x00BBGGRR`）。
+fn rgb_to_colorref(rgb: u32) -> COLORREF {
+    COLORREF(((rgb & 0xFF) << 16) | (rgb & 0x0000_FF00) | ((rgb >> 16) & 0xFF))
+}
+
+/// 窗口过程持有的面板状态；通过 `GWLP_USERDATA` 挂接到面板 HWND。
+struct PanelState {
+    fields: Vec<PanelField>,
+    save_button: HWND,
+    status_label: HWND,
+    owner: HWND,
+    pending: PendingSubmission,
+    tokens: PanelTokens,
+    strings: SettingsPanelStrings,
+    status_kind: PanelStatusKind,
+    font: HFONT,
+    font_owned: bool,
+    background_brush: HBRUSH,
+    surface_brush: HBRUSH,
+    tooltip_hwnd: HWND,
+    _tooltip_texts: Vec<Box<[u16]>>,
+}
+
+/// 原生设置面板句柄。**只能在创建它的 UI 线程上使用。**
+pub struct SettingsPanel {
+    hwnd: HWND,
+    pending: PendingSubmission,
+}
+
+#[allow(unsafe_code)]
+impl SettingsPanel {
+    /// 创建隐藏的设置面板（不显示）。`owner` 为接收保存后唤醒消息的边栏窗口。
+    ///
+    /// `strings` 注入面板全部用户可见文案及读屏 / Tooltip 快捷键提示；`theme` 决定面板配色令牌；
+    /// 字体和所有间距按 `owner` 当前窗口 DPI 缩放。
+    ///
+    /// # Errors
+    ///
+    /// 系统窗口 / 控件 / 字体 / 画刷创建失败或窗口句柄无效时返回平台错误。
+    pub fn create(
+        owner: HWND,
+        strings: &SettingsPanelStrings,
+        fields: &[SettingsField],
+        values: &[(String, String)],
+        theme: Theme,
+    ) -> Result<Self> {
+        let pending: PendingSubmission = Arc::new(Mutex::new(None));
+        // SAFETY: 静态窗口类名与 UTF-16 文本在调用期间有效；创建后所有子控件都在同一 UI 线程。
+        unsafe {
+            let hinstance = crate::error::map_result(GetModuleHandleW(None))?;
+            let wc = WNDCLASSEXW {
+                cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+                lpfnWndProc: Some(panel_wndproc),
+                hInstance: hinstance.into(),
+                hCursor: crate::error::map_result(LoadCursorW(None, IDC_ARROW))?,
+                hbrBackground: HBRUSH::default(),
+                lpszClassName: PANEL_CLASS_NAME,
+                ..Default::default()
+            };
+            // 已注册时返回 0，属正常情况。
+            let _ = RegisterClassExW(&wc);
+
+            let dpi = dpi_for_window(owner);
+            let tokens = PanelTokens::for_theme(theme, dpi);
+            let outer_width = tokens.scale(OUTER_WIDTH);
+            let outer_height =
+                tokens.scale(OUTER_HEIGHT_BASE) + fields.len() as i32 * tokens.scale(ROW_HEIGHT);
+            let screen_width = GetSystemMetrics(SM_CXSCREEN);
+            let x = (screen_width - outer_width - tokens.scale(SCREEN_RIGHT_GAP))
+                .max(tokens.scale(SCREEN_LEFT_GAP));
+            let y = tokens.scale(WINDOW_TOP);
+            let title_wide = wide(&strings.title);
+            let hwnd = crate::error::map_result(CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                PANEL_CLASS_NAME,
+                PCWSTR(title_wide.as_ptr()),
+                WS_POPUP | WS_CAPTION | WS_SYSMENU,
+                x,
+                y,
+                outer_width,
+                outer_height,
+                owner,
+                HMENU(std::ptr::null_mut()),
+                HINSTANCE::from(hinstance),
+                None,
+            ))?;
+
+            let mut panel_fields = Vec::with_capacity(fields.len());
+            for (index, field) in fields.iter().enumerate() {
+                let row_y = tokens.scale(LABEL_X) + index as i32 * tokens.scale(ROW_HEIGHT);
+                let label = create_control(
+                    hinstance.into(),
+                    w!("STATIC"),
+                    &field.label,
+                    WS_CHILD | WS_VISIBLE,
+                    (
+                        tokens.scale(LABEL_X),
+                        row_y + tokens.scale(SPACE_XS),
+                        tokens.scale(LABEL_WIDTH),
+                        tokens.scale(LABEL_HEIGHT),
+                    ),
+                    hwnd,
+                    0,
+                )?;
+
+                let style = match &field.kind {
+                    SettingsFieldKind::Enum(_) => {
+                        let base = WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_VSCROLL;
+                        base | WINDOW_STYLE(CBS_DROPDOWNLIST as u32)
+                    }
+                    SettingsFieldKind::Bool => {
+                        let base = WS_CHILD | WS_VISIBLE | WS_TABSTOP;
+                        base | WINDOW_STYLE(BS_AUTOCHECKBOX as u32)
+                    }
+                    SettingsFieldKind::Text => {
+                        WS_CHILD
+                            | WS_VISIBLE
+                            | WS_TABSTOP
+                            | WS_BORDER
+                            | WINDOW_STYLE(ES_AUTOHSCROLL as u32)
+                    }
+                };
+                let (class, text, height) = match &field.kind {
+                    SettingsFieldKind::Enum(_) => (w!("COMBOBOX"), "", COMBO_HEIGHT),
+                    SettingsFieldKind::Bool => (
+                        w!("BUTTON"),
+                        strings.bool_checked_text.as_str(),
+                        BOOL_HEIGHT,
+                    ),
+                    SettingsFieldKind::Text => (w!("EDIT"), "", EDIT_HEIGHT),
+                };
+                let control = create_control(
+                    hinstance.into(),
+                    class,
+                    text,
+                    style,
+                    (
+                        tokens.scale(CONTROL_X),
+                        row_y,
+                        tokens.scale(CONTROL_WIDTH),
+                        tokens.scale(height),
+                    ),
+                    hwnd,
+                    0,
+                )?;
+
+                if let SettingsFieldKind::Enum(variants) = &field.kind {
+                    for (index, variant) in variants.iter().enumerate() {
+                        let display = field
+                            .option_labels
+                            .get(index)
+                            .filter(|label| !label.is_empty())
+                            .map_or(variant.as_str(), String::as_str);
+                        let item = wide(display);
+                        SendMessageW(
+                            control,
+                            CB_ADDSTRING,
+                            WPARAM(0),
+                            LPARAM(item.as_ptr() as isize),
+                        );
+                    }
+                }
+                let panel_field = PanelField {
+                    key: field.key.clone(),
+                    kind: field.kind.clone(),
+                    label_text: field.label.clone(),
+                    label,
+                    control,
+                };
+                if let Some((_, value)) = values.iter().find(|(key, _)| key == &field.key) {
+                    set_control_value(&panel_field, value);
+                }
+                panel_fields.push(panel_field);
+            }
+
+            let button_y = tokens.scale(LABEL_X)
+                + fields.len() as i32 * tokens.scale(ROW_HEIGHT)
+                + tokens.scale(BUTTON_GAP);
+            let save_button = create_control(
+                hinstance.into(),
+                w!("BUTTON"),
+                &strings.save_button,
+                WS_CHILD | WS_VISIBLE | WS_TABSTOP | WINDOW_STYLE(BS_PUSHBUTTON as u32),
+                (
+                    tokens.scale(CONTROL_X),
+                    button_y,
+                    tokens.scale(BUTTON_WIDTH),
+                    tokens.scale(BUTTON_HEIGHT),
+                ),
+                hwnd,
+                ID_SAVE,
+            )?;
+            let status_label = create_control(
+                hinstance.into(),
+                w!("STATIC"),
+                "",
+                WS_CHILD | WS_VISIBLE,
+                (
+                    tokens.scale(LABEL_X),
+                    button_y + tokens.scale(STATUS_OFFSET_Y),
+                    tokens.scale(STATUS_WIDTH),
+                    tokens.scale(STATUS_HEIGHT),
+                ),
+                hwnd,
+                0,
+            )?;
+
+            let (font, font_owned) = create_panel_font(tokens.dpi)?;
+            for field in &panel_fields {
+                apply_font(field.label, font);
+                apply_font(field.control, font);
+            }
+            apply_font(save_button, font);
+            apply_font(status_label, font);
+
+            let background_brush = match create_panel_brush(tokens.background) {
+                Ok(brush) => brush,
+                Err(err) => {
+                    if font_owned {
+                        let _ = DeleteObject(font);
+                    }
+                    let _ = DestroyWindow(hwnd);
+                    return Err(err);
+                }
+            };
+            let surface_brush = match create_panel_brush(tokens.surface) {
+                Ok(brush) => brush,
+                Err(err) => {
+                    if font_owned {
+                        let _ = DeleteObject(font);
+                    }
+                    let _ = DeleteObject(background_brush);
+                    let _ = DestroyWindow(hwnd);
+                    return Err(err);
+                }
+            };
+
+            let tooltip_hwnd = match create_control(
+                hinstance.into(),
+                TOOLTIPS_CLASS,
+                "",
+                WS_POPUP | WINDOW_STYLE(TTS_ALWAYSTIP | TTS_NOPREFIX),
+                (0, 0, 0, 0),
+                hwnd,
+                0,
+            ) {
+                Ok(handle) => handle,
+                Err(_) => HWND(std::ptr::null_mut()),
+            };
+            let mut tooltip_texts = Vec::new();
+            if !tooltip_hwnd.0.is_null() {
+                let _ = SendMessageW(
+                    tooltip_hwnd,
+                    TTM_SETMAXTIPWIDTH,
+                    WPARAM(0),
+                    LPARAM(tokens.scale(320) as isize),
+                );
+                for field in &panel_fields {
+                    let tooltip = field_tooltip_text(strings, &field.label_text);
+                    add_tooltip(
+                        tooltip_hwnd,
+                        hwnd,
+                        field.control,
+                        &tooltip,
+                        &mut tooltip_texts,
+                    );
+                }
+                add_tooltip(
+                    tooltip_hwnd,
+                    hwnd,
+                    save_button,
+                    &strings.save_tooltip,
+                    &mut tooltip_texts,
+                );
+            }
+            annotate_accessibility(hwnd, &strings.title, Some(&strings.panel_description), None);
+            for field in &panel_fields {
+                let tooltip = field_tooltip_text(strings, &field.label_text);
+                annotate_accessibility(
+                    field.control,
+                    &field.label_text,
+                    Some(&tooltip),
+                    Some("Tab"),
+                );
+            }
+            annotate_accessibility(
+                save_button,
+                &strings.save_button,
+                Some(&strings.save_tooltip),
+                Some("Enter"),
+            );
+
+            let state = Box::into_raw(Box::new(PanelState {
+                fields: panel_fields,
+                save_button,
+                status_label,
+                owner,
+                pending: Arc::clone(&pending),
+                tokens,
+                strings: strings.clone(),
+                status_kind: PanelStatusKind::Neutral,
+                font,
+                font_owned,
+                background_brush,
+                surface_brush,
+                tooltip_hwnd,
+                _tooltip_texts: tooltip_texts,
+            }));
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, state as isize);
+            Ok(Self { hwnd, pending })
+        }
+    }
+
+    /// 底层窗口句柄（供 UI 线程测试或自动化定位窗口）。
+    pub fn hwnd(&self) -> HWND {
+        self.hwnd
+    }
+
+    /// 显示设置面板、尝试置于前台，并把键盘焦点落到第一个字段。
+    pub fn show(&self) {
+        // SAFETY: hwnd 由本结构持有且仍在有效期内，仅在 UI 线程调用。
+        unsafe {
+            let _ = ShowWindow(self.hwnd, SW_SHOW);
+            let _ = SetForegroundWindow(self.hwnd);
+            let state = GetWindowLongPtrW(self.hwnd, GWLP_USERDATA) as *mut PanelState;
+            if !state.is_null() {
+                let target = (*state)
+                    .fields
+                    .first()
+                    .map_or((*state).save_button, |field| field.control);
+                let _ = SetFocus(target);
+            }
+        }
+    }
+
+    /// 隐藏设置面板（保留窗口与控件以便再次打开）。
+    pub fn hide(&self) {
+        // SAFETY: hwnd 有效且仅在 UI 线程调用。
+        unsafe {
+            let _ = ShowWindow(self.hwnd, SW_HIDE);
+        }
+    }
+
+    /// 处理面板及其子控件收到的键盘消息。
+    ///
+    /// 返回 `true` 表示消息已被面板消费（Tab 切换焦点、Enter 提交保存、Esc 关闭面板）；
+    /// 返回 `false` 时由消息循环继续分发（例如下拉框展开时把 Esc / Enter 留给下拉列表）。
+    pub fn handle_key_message(&self, msg: &MSG) -> bool {
+        if msg.message != WM_KEYDOWN {
+            return false;
+        }
+        // SAFETY: 仅在 UI 线程调用；hwnd 与挂接状态在 Drop 前有效。
+        unsafe {
+            if msg.hwnd != self.hwnd && !IsChild(self.hwnd, msg.hwnd).as_bool() {
+                return false;
+            }
+            let state = GetWindowLongPtrW(self.hwnd, GWLP_USERDATA) as *mut PanelState;
+            if state.is_null() {
+                return false;
+            }
+            let state_ref = &*state;
+            let focus = GetFocus();
+            let focused_dropdown = state_ref.fields.iter().any(|field| {
+                matches!(&field.kind, SettingsFieldKind::Enum(_))
+                    && field.control == focus
+                    && SendMessageW(field.control, CB_GETDROPPEDSTATE, WPARAM(0), LPARAM(0)).0 != 0
+            });
+            match VIRTUAL_KEY(msg.wParam.0 as u16) {
+                VK_ESCAPE => {
+                    if focused_dropdown {
+                        return false;
+                    }
+                    let _ = ShowWindow(self.hwnd, SW_HIDE);
+                    true
+                }
+                VK_RETURN => {
+                    if focused_dropdown {
+                        return false;
+                    }
+                    submit_state(state);
+                    true
+                }
+                VK_TAB => {
+                    let reverse = GetKeyState(VK_SHIFT.0 as i32) < 0;
+                    let total = state_ref.fields.len() + 1;
+                    let mut current = state_ref
+                        .fields
+                        .iter()
+                        .position(|field| field.control == focus);
+                    if current.is_none() && state_ref.save_button == focus {
+                        current = Some(state_ref.fields.len());
+                    }
+                    if let Some(next) = next_tab_index(current, total, reverse) {
+                        let target = state_ref
+                            .fields
+                            .get(next)
+                            .map_or(state_ref.save_button, |field| field.control);
+                        let _ = SetFocus(target);
+                    }
+                    true
+                }
+                _ => false,
+            }
+        }
+    }
+
+    /// 用给定的 `(key, value)` 列表刷新控件当前值（打开面板前或保存后从配置存储同步）。
+    pub fn sync_values(&self, values: &[(String, String)]) {
+        // SAFETY: 面板窗口与挂接状态在 Drop 前有效。
+        unsafe {
+            let state = GetWindowLongPtrW(self.hwnd, GWLP_USERDATA) as *mut PanelState;
+            if state.is_null() {
+                return;
+            }
+            for field in &(*state).fields {
+                if let Some((_, value)) = values.iter().find(|(key, _)| key == &field.key) {
+                    set_control_value(field, value);
+                }
+            }
+        }
+    }
+
+    /// 采集当前控件值并提交，行为等同用户点击“保存”按钮或按 Enter（供自动化与测试使用）。
+    pub fn submit_current_values(&self) {
+        // SAFETY: 面板窗口与挂接状态在 Drop 前有效。
+        unsafe {
+            let state = GetWindowLongPtrW(self.hwnd, GWLP_USERDATA) as *mut PanelState;
+            if !state.is_null() {
+                submit_state(state);
+            }
+        }
+    }
+
+    /// 取走最近一次保存提交；尚未提交时返回 `None`。
+    pub fn take_submission(&self) -> Option<Vec<(String, String)>> {
+        self.pending
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .take()
+    }
+
+    /// 更新面板底部状态提示文字，并按语义类别切换成功 / 错误颜色。
+    pub fn set_status(&self, text: &str, kind: PanelStatusKind) {
+        // SAFETY: 面板窗口与挂接状态在 Drop 前有效。
+        unsafe {
+            let state = GetWindowLongPtrW(self.hwnd, GWLP_USERDATA) as *mut PanelState;
+            if !state.is_null() {
+                let state = &mut *state;
+                state.status_kind = kind;
+                write_control_text(state.status_label, text);
+                let _ = InvalidateRect(state.status_label, None, true);
+            }
+        }
+    }
+}
+
+#[allow(unsafe_code)]
+impl Drop for SettingsPanel {
+    fn drop(&mut self) {
+        // SAFETY: hwnd 有效；销毁消息链会在 WM_NCDESTROY 中释放挂接状态。
+        unsafe {
+            let _ = DestroyWindow(self.hwnd);
+        }
+    }
+}
+
+#[allow(unsafe_code)]
+unsafe fn dpi_for_window(hwnd: HWND) -> u32 {
+    let dpi = if hwnd.0.is_null() {
+        0
+    } else {
+        GetDpiForWindow(hwnd)
+    };
+    if dpi > 0 {
+        dpi
+    } else {
+        let system = GetDpiForSystem();
+        if system > 0 {
+            system
+        } else {
+            96
+        }
+    }
+}
+
+#[allow(unsafe_code)]
+unsafe fn create_panel_font(dpi: u32) -> Result<(HFONT, bool)> {
+    let height = -scale(FONT_HEIGHT, dpi).max(1);
+    let font = CreateFontW(
+        height,
+        0,
+        0,
+        0,
+        FW_NORMAL.0 as i32,
+        0,
+        0,
+        0,
+        DEFAULT_CHARSET.0 as u32,
+        0,
+        0,
+        CLEARTYPE_QUALITY.0 as u32,
+        FF_DONTCARE.0 as u32,
+        w!("Microsoft YaHei UI"),
+    );
+    if font.is_invalid() {
+        return Err(Error::Platform("创建设置面板字体失败".into()));
+    }
+    Ok((font, true))
+}
+
+#[allow(unsafe_code)]
+unsafe fn create_panel_brush(color: COLORREF) -> Result<HBRUSH> {
+    let brush = CreateSolidBrush(color);
+    if brush.is_invalid() {
+        return Err(Error::Platform("创建设置面板画刷失败".into()));
+    }
+    Ok(brush)
+}
+
+#[allow(unsafe_code)]
+unsafe fn create_control(
+    hinstance: HINSTANCE,
+    class: PCWSTR,
+    text: &str,
+    style: WINDOW_STYLE,
+    bounds: (i32, i32, i32, i32),
+    parent: HWND,
+    id: u32,
+) -> Result<HWND> {
+    let text_wide = wide(text);
+    crate::error::map_result(CreateWindowExW(
+        WINDOW_EX_STYLE(0),
+        class,
+        PCWSTR(text_wide.as_ptr()),
+        style,
+        bounds.0,
+        bounds.1,
+        bounds.2,
+        bounds.3,
+        parent,
+        HMENU(id as isize as *mut c_void),
+        hinstance,
+        None,
+    ))
+}
+
+#[allow(unsafe_code)]
+unsafe fn apply_font(control: HWND, font: HFONT) {
+    SendMessageW(
+        control,
+        WM_SETFONT,
+        WPARAM(font.0 as isize as usize),
+        LPARAM(1),
+    );
+}
+
+#[allow(unsafe_code)]
+unsafe fn set_control_value(field: &PanelField, value: &str) {
+    match &field.kind {
+        SettingsFieldKind::Enum(variants) => {
+            let selected = variants
+                .iter()
+                .position(|variant| variant == value)
+                .unwrap_or(0);
+            SendMessageW(field.control, CB_SETCURSEL, WPARAM(selected), LPARAM(0));
+        }
+        SettingsFieldKind::Bool => {
+            let checked = if value == "true" { 1 } else { 0 };
+            SendMessageW(field.control, BM_SETCHECK, WPARAM(checked), LPARAM(0));
+        }
+        SettingsFieldKind::Text => {
+            write_control_text(field.control, value);
+        }
+    }
+}
+
+#[allow(unsafe_code)]
+unsafe fn read_control_value(field: &PanelField) -> String {
+    match &field.kind {
+        SettingsFieldKind::Enum(variants) => {
+            let selected = SendMessageW(field.control, CB_GETCURSEL, WPARAM(0), LPARAM(0)).0;
+            variants.get(selected as usize).cloned().unwrap_or_default()
+        }
+        SettingsFieldKind::Bool => {
+            let checked = SendMessageW(field.control, BM_GETCHECK, WPARAM(0), LPARAM(0)).0;
+            if checked != 0 {
+                "true".to_string()
+            } else {
+                "false".to_string()
+            }
+        }
+        SettingsFieldKind::Text => read_control_text(field.control),
+    }
+}
+
+#[allow(unsafe_code)]
+unsafe fn read_control_text(control: HWND) -> String {
+    let length = GetWindowTextLengthW(control);
+    if length <= 0 {
+        return String::new();
+    }
+    let mut buffer = vec![0u16; length as usize + 1];
+    let copied = GetWindowTextW(control, &mut buffer);
+    if copied <= 0 {
+        return String::new();
+    }
+    String::from_utf16_lossy(&buffer[..copied as usize])
+}
+
+#[allow(unsafe_code)]
+unsafe fn write_control_text(control: HWND, text: &str) {
+    let wide = wide(text);
+    let _ = SetWindowTextW(control, PCWSTR(wide.as_ptr()));
+}
+
+/// 纯函数：按字段创建顺序 + 末尾保存按钮计算下一个 Tab 焦点位置。
+fn next_tab_index(current: Option<usize>, total: usize, reverse: bool) -> Option<usize> {
+    if total == 0 {
+        return None;
+    }
+    Some(match (current, reverse) {
+        (None, false) => 0,
+        (None, true) => total - 1,
+        (Some(index), false) => (index.min(total - 1) + 1) % total,
+        (Some(index), true) => (index.min(total - 1) + total - 1) % total,
+    })
+}
+
+/// 把控件值写入待提交槽并唤醒 owner 窗口的消息循环。
+#[allow(unsafe_code)]
+unsafe fn submit_state(state: *mut PanelState) {
+    let state = &mut *state;
+    let values: Vec<(String, String)> = state
+        .fields
+        .iter()
+        .map(|field| (field.key.clone(), read_control_value(field)))
+        .collect();
+    if let Ok(mut guard) = state.pending.lock() {
+        *guard = Some(values);
+    }
+    state.status_kind = PanelStatusKind::Neutral;
+    write_control_text(state.status_label, &state.strings.saving_status);
+    let _ = InvalidateRect(state.status_label, None, true);
+    if !state.owner.0.is_null() {
+        let _ = PostMessageW(state.owner, WM_NULL, WPARAM(0), LPARAM(0));
+    }
+}
+
+/// 按当前 DPI 令牌重排所有子控件（与创建时的布局公式保持一致）。
+#[allow(unsafe_code)]
+unsafe fn layout_controls(state: &PanelState) {
+    let tokens = state.tokens;
+    for (index, field) in state.fields.iter().enumerate() {
+        let row_y = tokens.scale(LABEL_X) + index as i32 * tokens.scale(ROW_HEIGHT);
+        let _ = MoveWindow(
+            field.label,
+            tokens.scale(LABEL_X),
+            row_y + tokens.scale(SPACE_XS),
+            tokens.scale(LABEL_WIDTH),
+            tokens.scale(LABEL_HEIGHT),
+            true,
+        );
+        let height = match &field.kind {
+            SettingsFieldKind::Enum(_) => COMBO_HEIGHT,
+            SettingsFieldKind::Bool => BOOL_HEIGHT,
+            SettingsFieldKind::Text => EDIT_HEIGHT,
+        };
+        let _ = MoveWindow(
+            field.control,
+            tokens.scale(CONTROL_X),
+            row_y,
+            tokens.scale(CONTROL_WIDTH),
+            tokens.scale(height),
+            true,
+        );
+    }
+    let button_y = tokens.scale(LABEL_X)
+        + state.fields.len() as i32 * tokens.scale(ROW_HEIGHT)
+        + tokens.scale(BUTTON_GAP);
+    let _ = MoveWindow(
+        state.save_button,
+        tokens.scale(CONTROL_X),
+        button_y,
+        tokens.scale(BUTTON_WIDTH),
+        tokens.scale(BUTTON_HEIGHT),
+        true,
+    );
+    let _ = MoveWindow(
+        state.status_label,
+        tokens.scale(LABEL_X),
+        button_y + tokens.scale(STATUS_OFFSET_Y),
+        tokens.scale(STATUS_WIDTH),
+        tokens.scale(STATUS_HEIGHT),
+        true,
+    );
+}
+
+/// `WM_DPICHANGED`：更新 DPI 令牌、重建字体并按系统建议矩形重排面板。
+#[allow(unsafe_code)]
+unsafe fn relayout_for_dpi(
+    hwnd: HWND,
+    state: &mut PanelState,
+    new_dpi: u32,
+    suggested: *const RECT,
+) {
+    state.tokens.set_dpi(new_dpi);
+    if !state.tooltip_hwnd.0.is_null() {
+        let _ = SendMessageW(
+            state.tooltip_hwnd,
+            TTM_SETMAXTIPWIDTH,
+            WPARAM(0),
+            LPARAM(state.tokens.scale(320) as isize),
+        );
+    }
+    if let Ok((new_font, _owned)) = create_panel_font(state.tokens.dpi) {
+        for field in &state.fields {
+            apply_font(field.label, new_font);
+            apply_font(field.control, new_font);
+        }
+        apply_font(state.save_button, new_font);
+        apply_font(state.status_label, new_font);
+        if state.font_owned {
+            let _ = DeleteObject(state.font);
+        }
+        state.font = new_font;
+    }
+    if !suggested.is_null() {
+        let rc = *suggested;
+        let _ = MoveWindow(
+            hwnd,
+            rc.left,
+            rc.top,
+            rc.right - rc.left,
+            rc.bottom - rc.top,
+            true,
+        );
+    }
+    layout_controls(state);
+    let _ = InvalidateRect(hwnd, None, true);
+}
+
+#[allow(unsafe_code)]
+unsafe fn control_color_brush(state: *mut PanelState, surface: bool) -> LRESULT {
+    if state.is_null() {
+        return LRESULT(0);
+    }
+    let state = &*state;
+    if surface {
+        LRESULT(state.surface_brush.0 as isize)
+    } else {
+        LRESULT(state.background_brush.0 as isize)
+    }
+}
+
+#[allow(unsafe_code)]
+unsafe extern "system" fn panel_wndproc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    let state = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut PanelState;
+    match msg {
+        WM_ERASEBKGND => {
+            let hdc = HDC(wparam.0 as *mut c_void);
+            if !state.is_null() && !hdc.is_invalid() {
+                let mut rc = RECT::default();
+                let _ = GetClientRect(hwnd, &mut rc);
+                let _ = FillRect(hdc, &rc, (*state).background_brush);
+            }
+            LRESULT(1)
+        }
+        WM_CTLCOLORSTATIC => {
+            let hdc = HDC(wparam.0 as *mut c_void);
+            let ctrl = HWND(lparam.0 as *mut c_void);
+            if !state.is_null() && !hdc.is_invalid() {
+                let state_ref = &*state;
+                let text_color = if ctrl == state_ref.status_label {
+                    state_ref.tokens.status_color(state_ref.status_kind)
+                } else {
+                    state_ref.tokens.text
+                };
+                let _ = SetTextColor(hdc, text_color);
+                let _ = SetBkColor(hdc, state_ref.tokens.background);
+                return control_color_brush(state, false);
+            }
+            DefWindowProcW(hwnd, msg, wparam, lparam)
+        }
+        WM_CTLCOLORBTN => {
+            let hdc = HDC(wparam.0 as *mut c_void);
+            if !state.is_null() && !hdc.is_invalid() {
+                let state_ref = &*state;
+                let _ = SetTextColor(hdc, state_ref.tokens.text);
+                let _ = SetBkColor(hdc, state_ref.tokens.background);
+                return control_color_brush(state, false);
+            }
+            DefWindowProcW(hwnd, msg, wparam, lparam)
+        }
+        WM_CTLCOLOREDIT => {
+            let hdc = HDC(wparam.0 as *mut c_void);
+            if !state.is_null() && !hdc.is_invalid() {
+                let state_ref = &*state;
+                let _ = SetTextColor(hdc, state_ref.tokens.text);
+                let _ = SetBkColor(hdc, state_ref.tokens.surface);
+                return control_color_brush(state, true);
+            }
+            DefWindowProcW(hwnd, msg, wparam, lparam)
+        }
+        WM_CTLCOLORLISTBOX => {
+            let hdc = HDC(wparam.0 as *mut c_void);
+            if !state.is_null() && !hdc.is_invalid() {
+                let state_ref = &*state;
+                let _ = SetTextColor(hdc, state_ref.tokens.text);
+                let _ = SetBkColor(hdc, state_ref.tokens.surface);
+                return control_color_brush(state, true);
+            }
+            DefWindowProcW(hwnd, msg, wparam, lparam)
+        }
+        WM_DPICHANGED => {
+            if !state.is_null() {
+                let new_dpi = (wparam.0 & 0xFFFF) as u32;
+                let suggested = lparam.0 as *const RECT;
+                relayout_for_dpi(hwnd, &mut *state, new_dpi, suggested);
+                return LRESULT(0);
+            }
+            DefWindowProcW(hwnd, msg, wparam, lparam)
+        }
+        WM_PAINT => {
+            let mut ps = PAINTSTRUCT::default();
+            let hdc = BeginPaint(hwnd, &mut ps);
+            if !hdc.is_invalid() {
+                let _ = EndPaint(hwnd, &ps);
+            }
+            LRESULT(0)
+        }
+        WM_COMMAND => {
+            let id = (wparam.0 & 0xFFFF) as u32;
+            if id == ID_SAVE
+                && !state.is_null()
+                && (*state).save_button.0 == lparam.0 as *mut c_void
+            {
+                submit_state(state);
+            }
+            LRESULT(0)
+        }
+        WM_CLOSE => {
+            let _ = ShowWindow(hwnd, SW_HIDE);
+            LRESULT(0)
+        }
+        WM_NCDESTROY => {
+            if !state.is_null() {
+                SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+                let state = Box::from_raw(state);
+                if !state.tooltip_hwnd.0.is_null() {
+                    let _ = DestroyWindow(state.tooltip_hwnd);
+                }
+                if state.font_owned {
+                    let _ = DeleteObject(state.font);
+                }
+                let _ = DeleteObject(state.background_brush);
+                let _ = DeleteObject(state.surface_brush);
+                drop(state);
+            }
+            LRESULT(0)
+        }
+        _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+    }
+}
+
+fn field_tooltip_text(strings: &SettingsPanelStrings, label: &str) -> String {
+    format!("{label}{}", strings.field_tooltip_suffix)
+}
+
+/// 为控件挂接 Tooltip 快捷键提示；`buffers` 持有 Tooltip 文本缓冲区直到面板销毁。
+#[allow(unsafe_code)]
+unsafe fn add_tooltip(
+    tooltip: HWND,
+    owner: HWND,
+    control: HWND,
+    text: &str,
+    buffers: &mut Vec<Box<[u16]>>,
+) {
+    if tooltip.0.is_null() || control.0.is_null() {
+        return;
+    }
+    let buffer: Box<[u16]> = wide(text).into_boxed_slice();
+    let ptr = buffer.as_ptr() as *mut u16;
+    buffers.push(buffer);
+    let mut info = TTTOOLINFOW {
+        cbSize: std::mem::size_of::<TTTOOLINFOW>() as u32,
+        uFlags: TTF_IDISHWND | TTF_SUBCLASS,
+        hwnd: owner,
+        uId: control.0 as usize,
+        lpszText: PWSTR(ptr),
+        ..Default::default()
+    };
+    let _ = SendMessageW(
+        tooltip,
+        TTM_ADDTOOLW,
+        WPARAM(0),
+        LPARAM(&mut info as *mut TTTOOLINFOW as isize),
+    );
+}
+
+/// 通过 MSAA 动态注记设置控件的读屏名称、说明与快捷键提示（best-effort）。
+#[allow(unsafe_code)]
+unsafe fn annotate_accessibility(
+    hwnd: HWND,
+    name: &str,
+    description: Option<&str>,
+    shortcut: Option<&str>,
+) {
+    if hwnd.0.is_null() {
+        return;
+    }
+    let init = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+    let com_initialized = init.is_ok();
+    let services: std::result::Result<IAccPropServices, windows::core::Error> = CoCreateInstance(
+        &CLSID_AccPropServices,
+        None::<&windows::core::IUnknown>,
+        CLSCTX_INPROC_SERVER,
+    );
+    if let Ok(services) = services {
+        let object_id = OBJID_CLIENT.0 as u32;
+        let name_wide = wide(name);
+        let _ = services.SetHwndPropStr(
+            hwnd,
+            object_id,
+            0,
+            PROPID_ACC_NAME,
+            PCWSTR(name_wide.as_ptr()),
+        );
+        if let Some(description) = description {
+            let description_wide = wide(description);
+            let _ = services.SetHwndPropStr(
+                hwnd,
+                object_id,
+                0,
+                PROPID_ACC_DESCRIPTION,
+                PCWSTR(description_wide.as_ptr()),
+            );
+        }
+        if let Some(shortcut) = shortcut {
+            let shortcut_wide = wide(shortcut);
+            let _ = services.SetHwndPropStr(
+                hwnd,
+                object_id,
+                0,
+                PROPID_ACC_KEYBOARDSHORTCUT,
+                PCWSTR(shortcut_wide.as_ptr()),
+            );
+        }
+    }
+    if com_initialized {
+        CoUninitialize();
+    }
+}
+
+fn wide(text: &str) -> Vec<u16> {
+    text.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::window::Win32Window;
+    use deskmat_core::types::Rect;
+    use windows::Win32::UI::WindowsAndMessaging::IsWindowVisible;
+
+    fn test_strings() -> SettingsPanelStrings {
+        SettingsPanelStrings {
+            title: "DeskMat 设置测试".to_string(),
+            save_button: "保存".to_string(),
+            saving_status: "正在保存…".to_string(),
+            bool_checked_text: "启用".to_string(),
+            field_tooltip_suffix: "（Tab 切换焦点，Enter 保存，Esc 关闭）".to_string(),
+            save_tooltip: "保存设置（Enter）".to_string(),
+            panel_description: "设置面板：Tab 或 Shift+Tab 切换控件，Enter 保存，Esc 关闭"
+                .to_string(),
+        }
+    }
+
+    #[test]
+    fn panel_round_trips_enum_bool_and_text_values() -> Result<()> {
+        let _guard = crate::UI_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let owner = Win32Window::create("设置面板测试 Owner", Rect::new(0, 0, 48, 100))?;
+        let fields = vec![
+            SettingsField {
+                key: "theme".to_string(),
+                label: "主题".to_string(),
+                kind: SettingsFieldKind::Enum(vec!["dark".to_string(), "light".to_string()]),
+                option_labels: vec!["深色".to_string(), "浅色".to_string()],
+            },
+            SettingsField {
+                key: "enabled".to_string(),
+                label: "启用".to_string(),
+                kind: SettingsFieldKind::Bool,
+                option_labels: Vec::new(),
+            },
+            SettingsField {
+                key: "opacity".to_string(),
+                label: "不透明度".to_string(),
+                kind: SettingsFieldKind::Text,
+                option_labels: Vec::new(),
+            },
+        ];
+        let initial = vec![
+            ("theme".to_string(), "dark".to_string()),
+            ("enabled".to_string(), "true".to_string()),
+            ("opacity".to_string(), "0.8".to_string()),
+        ];
+        let strings = test_strings();
+        let panel = SettingsPanel::create(owner.hwnd(), &strings, &fields, &initial, Theme::DARK)?;
+        assert!(!panel.hwnd().0.is_null());
+
+        panel.sync_values(&[
+            ("theme".to_string(), "light".to_string()),
+            ("enabled".to_string(), "false".to_string()),
+            ("opacity".to_string(), "0.5".to_string()),
+        ]);
+        panel.submit_current_values();
+        let submitted = panel.take_submission().unwrap_or_default();
+        assert_eq!(
+            submitted,
+            vec![
+                ("theme".to_string(), "light".to_string()),
+                ("enabled".to_string(), "false".to_string()),
+                ("opacity".to_string(), "0.5".to_string()),
+            ]
+        );
+        assert!(panel.take_submission().is_none(), "提交值应被一次性取走");
+        panel.hide();
+        panel.set_status("已保存", PanelStatusKind::Success);
+        Ok(())
+    }
+
+    #[test]
+    fn tokens_follow_theme_and_dpi_scale() {
+        let light = PanelTokens::for_theme(Theme::new(ThemeMode::Light, 0x11_22_33), 144);
+        let dark = PanelTokens::for_theme(Theme::new(ThemeMode::Dark, 0x11_22_33), 96);
+
+        assert_ne!(light.background, dark.background, "深浅主题背景令牌应不同");
+        assert_eq!(
+            light.accent,
+            COLORREF(0x0033_2211),
+            "强调色需转换为 COLORREF"
+        );
+        assert_eq!(
+            light.scale(ROW_HEIGHT),
+            57,
+            "144 DPI 下 38px 行高应缩放为 57px"
+        );
+        assert_eq!(dark.scale(ROW_HEIGHT), ROW_HEIGHT);
+        assert_ne!(
+            light.status_color(PanelStatusKind::Success),
+            light.status_color(PanelStatusKind::Error),
+            "成功与错误状态颜色必须可区分"
+        );
+        assert_ne!(
+            dark.status_color(PanelStatusKind::Success),
+            dark.status_color(PanelStatusKind::Error),
+            "深色主题下成功与错误状态颜色也必须可区分"
+        );
+        assert_ne!(
+            light.status_color(PanelStatusKind::Error),
+            light.status_color(PanelStatusKind::Neutral)
+        );
+    }
+
+    #[test]
+    fn tab_order_cycles_fields_then_save_button() {
+        // 3 个字段 + 1 个保存按钮 = 4 个 Tab 停靠点。
+        assert_eq!(next_tab_index(None, 4, false), Some(0));
+        assert_eq!(next_tab_index(Some(0), 4, false), Some(1));
+        assert_eq!(next_tab_index(Some(2), 4, false), Some(3));
+        assert_eq!(next_tab_index(Some(3), 4, false), Some(0));
+
+        assert_eq!(next_tab_index(None, 4, true), Some(3));
+        assert_eq!(next_tab_index(Some(0), 4, true), Some(3));
+        assert_eq!(next_tab_index(Some(3), 4, true), Some(2));
+        assert_eq!(next_tab_index(Some(0), 0, false), None);
+    }
+
+    #[test]
+    #[allow(unsafe_code)]
+    fn escape_hides_panel_and_enter_submits() -> Result<()> {
+        let _guard = crate::UI_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let owner = Win32Window::create("设置面板键盘测试 Owner", Rect::new(0, 0, 48, 100))?;
+        let fields = vec![SettingsField {
+            key: "theme".to_string(),
+            label: "主题".to_string(),
+            kind: SettingsFieldKind::Enum(vec!["dark".to_string(), "light".to_string()]),
+            option_labels: vec!["深色".to_string(), "浅色".to_string()],
+        }];
+        let initial = vec![("theme".to_string(), "light".to_string())];
+        let strings = test_strings();
+        let panel = SettingsPanel::create(owner.hwnd(), &strings, &fields, &initial, Theme::DARK)?;
+        // SAFETY: 面板窗口句柄有效且仅在本测试线程展示窗口，不抢占前台焦点。
+        unsafe {
+            let _ = ShowWindow(panel.hwnd(), SW_SHOW);
+        }
+
+        let escape = MSG {
+            hwnd: panel.hwnd(),
+            message: WM_KEYDOWN,
+            wParam: WPARAM(VK_ESCAPE.0 as usize),
+            ..Default::default()
+        };
+        assert!(panel.handle_key_message(&escape), "Esc 应被面板消费");
+        // SAFETY: 窗口句柄有效，仅查询可见性。
+        assert!(
+            !unsafe { IsWindowVisible(panel.hwnd()).as_bool() },
+            "Esc 应隐藏面板"
+        );
+
+        let enter = MSG {
+            hwnd: panel.hwnd(),
+            message: WM_KEYDOWN,
+            wParam: WPARAM(VK_RETURN.0 as usize),
+            ..Default::default()
+        };
+        assert!(panel.handle_key_message(&enter), "Enter 应被面板消费");
+        assert_eq!(
+            panel.take_submission(),
+            Some(vec![("theme".to_string(), "light".to_string())])
+        );
+        Ok(())
+    }
+
+    #[allow(unsafe_code)]
+    fn accessible_name(hwnd: HWND) -> Option<String> {
+        use windows::core::{Interface, VARIANT};
+        use windows::Win32::UI::Accessibility::{AccessibleObjectFromWindow, IAccessible};
+
+        // SAFETY: hwnd 为有效控件句柄；COM 已在调用线程初始化，返回接口由局部变量持有。
+        unsafe {
+            let mut accessible: Option<IAccessible> = None;
+            AccessibleObjectFromWindow(
+                hwnd,
+                OBJID_CLIENT.0 as u32,
+                &IAccessible::IID,
+                &mut accessible as *mut _ as *mut *mut c_void,
+            )
+            .ok()?;
+            let accessible = accessible?;
+            let child = VARIANT::default();
+            Some(accessible.get_accName(&child).ok()?.to_string())
+        }
+    }
+
+    #[test]
+    #[allow(unsafe_code)]
+    fn panel_exposes_accessibility_names_tooltips_and_status_colors() -> Result<()> {
+        let _guard = crate::UI_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let owner = Win32Window::create("设置面板无障碍测试 Owner", Rect::new(0, 0, 48, 100))?;
+        let fields = vec![
+            SettingsField {
+                key: "theme".to_string(),
+                label: "界面主题".to_string(),
+                kind: SettingsFieldKind::Enum(vec!["dark".to_string(), "light".to_string()]),
+                option_labels: vec!["深色".to_string(), "浅色".to_string()],
+            },
+            SettingsField {
+                key: "enabled".to_string(),
+                label: "启用开关".to_string(),
+                kind: SettingsFieldKind::Bool,
+                option_labels: Vec::new(),
+            },
+        ];
+        let strings = test_strings();
+        let panel = SettingsPanel::create(owner.hwnd(), &strings, &fields, &[], Theme::DARK)?;
+
+        // SAFETY: 面板窗口有效且 state 在 Drop 前由 GWLP_USERDATA 持有。
+        let state = unsafe {
+            let ptr = GetWindowLongPtrW(panel.hwnd(), GWLP_USERDATA) as *mut PanelState;
+            assert!(!ptr.is_null());
+            &*ptr
+        };
+        assert!(
+            !state.tooltip_hwnd.0.is_null(),
+            "面板应创建 Tooltip 控件承载快捷键提示"
+        );
+        let tooltip_texts: Vec<String> = state
+            ._tooltip_texts
+            .iter()
+            .map(|buffer| String::from_utf16_lossy(&buffer[..buffer.len().saturating_sub(1)]))
+            .collect();
+        assert!(
+            tooltip_texts.iter().any(|text| text.contains("界面主题")
+                && text.contains("Enter")
+                && text.contains("Esc")),
+            "字段 Tooltip 应包含快捷键提示: {tooltip_texts:?}"
+        );
+        assert!(
+            tooltip_texts
+                .iter()
+                .any(|text| text.contains("保存设置（Enter）")),
+            "保存按钮 Tooltip 应显示 Enter 快捷键: {tooltip_texts:?}"
+        );
+
+        let field_control = state.fields[0].control;
+        assert_eq!(
+            accessible_name(field_control).as_deref(),
+            Some("界面主题"),
+            "字段控件读屏名称应为字段标签"
+        );
+        assert_eq!(
+            accessible_name(state.save_button).as_deref(),
+            Some("保存"),
+            "保存按钮读屏名称应为按钮文案"
+        );
+        assert_eq!(
+            accessible_name(panel.hwnd()).as_deref(),
+            Some(strings.title.as_str()),
+            "面板读屏名称应为面板标题"
+        );
+
+        let tokens = state.tokens;
+        assert_ne!(
+            tokens.status_color(PanelStatusKind::Success),
+            tokens.status_color(PanelStatusKind::Error)
+        );
+        panel.set_status("保存失败：示例错误", PanelStatusKind::Error);
+        panel.set_status("已保存 3 项，已通知插件", PanelStatusKind::Success);
+        // SAFETY: 状态更新后读取同一有效面板状态。
+        let state_after = unsafe {
+            let ptr = GetWindowLongPtrW(panel.hwnd(), GWLP_USERDATA) as *mut PanelState;
+            assert!(!ptr.is_null());
+            &*ptr
+        };
+        assert_eq!(state_after.status_kind, PanelStatusKind::Success);
+        Ok(())
+    }
+}

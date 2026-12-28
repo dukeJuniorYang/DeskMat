@@ -23,12 +23,13 @@
 
 use crate::background_registry::ThreadBackgroundRegistry;
 use crate::config_pump::{spawn_config_pump, ConfigInbox};
+use crate::i18n::Messages;
 use crate::plugin_context::NullPluginContext;
 use crate::plugin_registry::PluginRegistry;
 use deskmat_core::appbar::AppBarHost;
 use deskmat_core::background::BACKGROUND_COLLECT_BUDGET;
 use deskmat_core::bus::{AppEvent, EventBus, EventPublisher, EventSubscriber, PluginActivated};
-use deskmat_core::config::ConfigStore;
+use deskmat_core::config::{ConfigSchema, ConfigStore, ConfigType, ValueRange};
 use deskmat_core::dispatch::{
     AppBarHandle, AppBarId, SurfaceHandle, SurfaceId, UiDispatcher, UiHost,
 };
@@ -39,7 +40,10 @@ use deskmat_core::single_instance::{AppIntent, ConfigAssignment, SingleInstanceG
 use deskmat_core::surface::Surface;
 use deskmat_core::theme::ThemeSource;
 use deskmat_core::types::{Edge, Rect};
-use deskmat_platform_win32::{RegistryThemeSource, Win32AppBar, Win32UiDispatcher, Win32Window};
+use deskmat_platform_win32::{
+    PanelStatusKind, RegistryThemeSource, SettingsField, SettingsFieldKind, SettingsPanel,
+    SettingsPanelStrings, Win32AppBar, Win32UiDispatcher, Win32Window, WindowEvent, WindowEvents,
+};
 use std::sync::Arc;
 use std::time::Instant;
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -105,6 +109,14 @@ pub struct App {
     theme_source: Box<dyn ThemeSource>,
     /// 配置存储（生产为文件实现；schema 校验包装层与消费方待接入）。
     config: Box<dyn ConfigStore>,
+    /// 基线配置 schema；设置面板按它生成控件并在写入前做整批校验。
+    schema: ConfigSchema,
+    /// 边栏窗口交互事件队列（右键请求打开设置面板）。
+    window_events: WindowEvents,
+    /// 最小原生设置面板（隐藏创建，右键边栏后显示）。
+    settings_panel: SettingsPanel,
+    /// 当前语言的界面文案资源（状态提示、面板文案等统一从此取词）。
+    messages: Messages,
     /// 应用生命周期状态机；启动完成后进入 Running，电源挂起/恢复在其上转换。
     lifecycle: StateMachine,
     /// 配置变更收件箱；后台订阅泵任务写入，UI 线程消息循环每轮排空并派发。
@@ -134,17 +146,42 @@ impl App {
     /// `instance_guard` 为已抢占成功的单实例守卫，随本对象持有到退出（B4.1）。
     pub fn build(
         started_at: Instant,
+        schema: ConfigSchema,
         config: Box<dyn ConfigStore>,
         registry: PluginRegistry,
         instance_guard: Box<dyn SingleInstanceGuard>,
+        messages: Messages,
     ) -> Result<Self> {
-        // 1. 先建表面（appbar 注册需要窗口句柄）
+        // 1. 先建表面（appbar 注册需要窗口句柄）；同时取回右键等交互事件队列
         let initial = Rect::new(0, 0, BAR_THICKNESS, 100);
-        let window = Win32Window::create("DeskMat", initial)?;
+        let (window, window_events) =
+            Win32Window::create_with_events(messages.text("app.window_title").as_str(), initial)?;
         let hwnd = window.hwnd();
+        let theme_source = RegistryThemeSource::new();
 
         // 2. 投递器绑定到该窗口，之后所有跨线程调用都走它
         let dispatcher: Arc<dyn UiDispatcher> = Arc::new(Win32UiDispatcher::new(hwnd));
+
+        // 2.1 最小设置面板：按基线 schema 生成控件，初始值取配置 / schema 默认值，
+        // 配色与 DPI 令牌取自当前系统主题和窗口 DPI；文案与快捷键提示由国际化资源注入。
+        let fields = settings_fields(&schema, &messages);
+        let values = settings_values(&schema, config.as_ref());
+        let panel_strings = SettingsPanelStrings {
+            title: messages.text("settings.title").to_string(),
+            save_button: messages.text("settings.save_button").to_string(),
+            saving_status: messages.text("settings.saving_status").to_string(),
+            bool_checked_text: messages.text("settings.bool_checked_text").to_string(),
+            field_tooltip_suffix: messages.text("settings.field_tooltip_suffix").to_string(),
+            save_tooltip: messages.text("settings.save_tooltip").to_string(),
+            panel_description: messages.text("settings.panel_description").to_string(),
+        };
+        let settings_panel = SettingsPanel::create(
+            hwnd,
+            &panel_strings,
+            &fields,
+            &values,
+            theme_source.current(),
+        )?;
 
         // 3. 对象进登记表：句柄可跨线程，对象不跨线程
         let mut host = Host::new();
@@ -192,8 +229,12 @@ impl App {
             dispatcher,
             surface_id,
             appbar_id,
-            theme_source: Box::new(RegistryThemeSource::new()),
+            theme_source: Box::new(theme_source),
             config,
+            schema,
+            window_events,
+            settings_panel,
+            messages,
             lifecycle: StateMachine::new(),
             config_inbox,
             background,
@@ -293,6 +334,76 @@ impl App {
                 "手动配置写入被拒绝"
             ),
         }
+    }
+
+    /// 排空窗口交互事件队列：右键边栏打开设置面板。
+    fn handle_window_events(&mut self) {
+        while let Some(event) = self.window_events.try_pop() {
+            match event {
+                WindowEvent::SettingsRequested => self.open_settings_panel(),
+            }
+        }
+    }
+
+    /// 用当前配置值刷新设置控件并显示面板。
+    fn open_settings_panel(&mut self) {
+        let values = settings_values(&self.schema, self.config.as_ref());
+        self.settings_panel.sync_values(&values);
+        self.settings_panel.set_status("", PanelStatusKind::Neutral);
+        self.settings_panel.show();
+        tracing::info!("设置面板已打开");
+    }
+
+    /// 保存后刷新面板：把控件值重新同步到配置存储的实际值，并显示带语义颜色的结果状态。
+    fn refresh_settings_panel(&mut self, status: &str, kind: PanelStatusKind) {
+        let values = settings_values(&self.schema, self.config.as_ref());
+        self.settings_panel.sync_values(&values);
+        self.settings_panel.set_status(status, kind);
+    }
+
+    /// 处理设置面板提交：先按 schema 整批校验，全部合法后经 `ConfigStore::set` 落盘。
+    ///
+    /// `set` 会把每条变更推送到订阅队列；随后后台配置泵写入收件箱、UI 线程派发
+    /// `on_config_changed` 的既有链路保持复用。无论成功或失败，面板都会把控件
+    /// 重新同步为配置存储的实际值并刷新状态文字。
+    fn apply_settings_submission(&mut self) {
+        let Some(values) = self.settings_panel.take_submission() else {
+            return;
+        };
+        for (key, value) in &values {
+            if let Err(err) = self.schema.validate(key, value) {
+                let error_text = err.to_string();
+                let status = self
+                    .messages
+                    .format("settings.status.save_failed", &[("error", &error_text)]);
+                self.refresh_settings_panel(&status, PanelStatusKind::Error);
+                tracing::warn!(key = %key, value = %value, error = %err, "设置面板输入未通过 schema 校验");
+                return;
+            }
+        }
+        for (key, value) in &values {
+            let old_value = self.config.get(key);
+            if let Err(err) = self.config.set(key, value.clone()) {
+                let error_text = err.to_string();
+                let status = self
+                    .messages
+                    .format("settings.status.save_failed", &[("error", &error_text)]);
+                self.refresh_settings_panel(&status, PanelStatusKind::Error);
+                tracing::warn!(key = %key, value = %value, error = %err, "设置面板配置写入失败");
+                return;
+            }
+            tracing::info!(
+                key = %key,
+                old_value = ?old_value,
+                new_value = %value,
+                "设置面板配置写入成功，等待后台订阅泵与 UI 消息循环派发"
+            );
+        }
+        let count = values.len().to_string();
+        let status = self
+            .messages
+            .format("settings.status.saved", &[("count", &count)]);
+        self.refresh_settings_panel(&status, PanelStatusKind::Success);
     }
 
     /// 发布事件并顺带核对总线丢弃计数（F4.1）。
@@ -444,14 +555,22 @@ impl App {
                 if let Some(intent) = self.instance_guard.poll_intent() {
                     self.handle_intent(intent);
                 }
+                // 边栏右键等窗口交互事件：打开设置面板。
+                self.handle_window_events();
                 // 事件队列在 UI 线程排空；配置变更由后台配置泵线程写入收件箱并投递唤醒任务。
                 self.dispatch_pending_events();
                 self.dispatch_config_changes();
+                // 设置面板保存提交：写入配置存储，后续变更继续走配置泵链路。
+                self.apply_settings_submission();
                 if !GetMessageW(&mut msg, None, 0, 0).as_bool() {
                     break;
                 }
                 if msg.message == WM_POWERBROADCAST {
                     self.handle_power_broadcast(msg.wParam.0 as u32);
+                }
+                // 设置面板键盘交互：Tab / Shift+Tab 切换焦点、Enter 保存、Esc 关闭。
+                if self.settings_panel.handle_key_message(&msg) {
+                    continue;
                 }
                 let _ = TranslateMessage(&msg);
                 DispatchMessageW(&msg);
@@ -530,6 +649,60 @@ fn apply_lifecycle_transition(
     Ok(failures)
 }
 
+/// 按基线 schema 生成设置面板字段：枚举 → 下拉框，布尔 → 复选框，其余 → 文本编辑框。
+/// 字段标签来自 schema（已按当前语言资源化），枚举显示文案按 `config.<key>.option.<value>` 取词。
+fn settings_fields(schema: &ConfigSchema, messages: &Messages) -> Vec<SettingsField> {
+    schema
+        .entries()
+        .into_iter()
+        .map(|entry| {
+            let label = if entry.description.trim().is_empty() {
+                entry.key.clone()
+            } else {
+                entry.description.clone()
+            };
+            let (kind, option_labels) = match entry.value_type {
+                ConfigType::Enum => match &entry.range {
+                    ValueRange::Variants(variants) => (
+                        SettingsFieldKind::Enum(variants.clone()),
+                        variants
+                            .iter()
+                            .map(|variant| {
+                                let key = format!("config.{}.option.{variant}", entry.key);
+                                messages.text_or(&key, variant).to_string()
+                            })
+                            .collect(),
+                    ),
+                    _ => (SettingsFieldKind::Enum(Vec::new()), Vec::new()),
+                },
+                ConfigType::Bool => (SettingsFieldKind::Bool, Vec::new()),
+                _ => (SettingsFieldKind::Text, Vec::new()),
+            };
+            SettingsField {
+                key: entry.key.clone(),
+                label,
+                kind,
+                option_labels,
+            }
+        })
+        .collect()
+}
+
+/// 读取设置面板各字段当前值：优先存储中的值，缺失时回退 schema 默认值。
+fn settings_values(schema: &ConfigSchema, config: &dyn ConfigStore) -> Vec<(String, String)> {
+    schema
+        .entries()
+        .into_iter()
+        .map(|entry| {
+            let value = config
+                .get(&entry.key)
+                .or_else(|| entry.default_value.clone())
+                .unwrap_or_default();
+            (entry.key.clone(), value)
+        })
+        .collect()
+}
+
 /// 非阻塞排空配置变更收件箱，逐条派发到注册表并汇总钩子失败。
 #[cfg(test)]
 fn drain_config_changes(inbox: &ConfigInbox, registry: &mut PluginRegistry) -> Vec<HookFailure> {
@@ -543,6 +716,7 @@ fn drain_config_changes(inbox: &ConfigInbox, registry: &mut PluginRegistry) -> V
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::i18n::Locale;
     use crate::plugin_factory::WasmAdapterFactory;
     use crate::plugin_registry::PluginAdapterFactory;
     use deskmat_core::config::{ConfigChange, ValidatingConfigStore};
@@ -1035,12 +1209,13 @@ mod tests {
     fn set_config_intent_writes_store_and_reaches_plugin_hook() {
         let root = test_dir("config-intent");
         let path = root.join("config.json");
-        let Ok(schema) = crate::config_schema::baseline_schema() else {
+        let messages = Messages::for_locale(Locale::ZhCn);
+        let Ok(schema) = crate::config_schema::baseline_schema(&messages) else {
             return;
         };
         let file_store =
             crate::config_store::FileConfigStore::open_entries(path.clone(), BTreeMap::new());
-        let config = Box::new(ValidatingConfigStore::new(schema, file_store));
+        let config = Box::new(ValidatingConfigStore::new(schema.clone(), file_store));
 
         let mut report = LoadReport::new();
         report.push(LoadOutcome::Loaded(Manifest::new(
@@ -1057,9 +1232,11 @@ mod tests {
 
         let Ok(mut app) = App::build(
             Instant::now(),
+            schema,
             config,
             registry,
             Box::new(FakeSingleInstanceGuard::new(InstanceLock::Acquired)),
+            messages,
         ) else {
             let _ = fs::remove_dir_all(&root);
             return;
@@ -1089,6 +1266,104 @@ mod tests {
         assert!(
             persisted.contains("\"theme\"") && persisted.contains("\"light\""),
             "文件配置应落盘为新值: {persisted}"
+        );
+    }
+
+    /// 最小设置面板保存：控件采集值经 schema 校验 → ConfigStore 落盘 → 后台配置泵
+    /// → 收件箱 → 插件 `on_config_changed`，并验证非法输入整批拒绝。
+    #[test]
+    fn settings_panel_save_writes_store_and_reaches_plugin_hook() {
+        let root = test_dir("settings-panel");
+        let path = root.join("config.json");
+        let messages = Messages::for_locale(Locale::ZhCn);
+        let Ok(schema) = crate::config_schema::baseline_schema(&messages) else {
+            return;
+        };
+        let file_store =
+            crate::config_store::FileConfigStore::open_entries(path.clone(), BTreeMap::new());
+        let config = Box::new(ValidatingConfigStore::new(schema.clone(), file_store));
+
+        let mut report = LoadReport::new();
+        report.push(LoadOutcome::Loaded(Manifest::new(
+            "clock", "时钟", "1.0.0", "icon.png",
+        )));
+        let mut registry = PluginRegistry::from_report(report, &root);
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        assert!(registry
+            .attach_adapter(
+                "clock",
+                Box::new(RecordingPlugin::new("clock", Arc::clone(&calls)))
+            )
+            .is_ok());
+
+        let Ok(mut app) = App::build(
+            Instant::now(),
+            schema,
+            config,
+            registry,
+            Box::new(FakeSingleInstanceGuard::new(InstanceLock::Acquired)),
+            messages,
+        ) else {
+            let _ = fs::remove_dir_all(&root);
+            return;
+        };
+
+        app.open_settings_panel();
+        app.settings_panel.sync_values(&[
+            ("enabled".to_string(), "false".to_string()),
+            ("opacity".to_string(), "0.5".to_string()),
+            ("theme".to_string(), "light".to_string()),
+        ]);
+        app.settings_panel.submit_current_values();
+        app.apply_settings_submission();
+        assert!(
+            app.settings_panel.take_submission().is_none(),
+            "保存提交必须被一次性消费"
+        );
+
+        let deadline = Instant::now() + Duration::from_secs(1);
+        let mut delivered = false;
+        while Instant::now() < deadline {
+            let _ = app.dispatcher.drain(&mut app.host);
+            app.dispatch_config_changes();
+            delivered = calls.lock().is_ok_and(|guard| {
+                guard.iter().any(|call| call == "config:theme=light")
+                    && guard.iter().any(|call| call == "config:opacity=0.5")
+                    && guard.iter().any(|call| call == "config:enabled=false")
+            });
+            if delivered {
+                break;
+            }
+            wait_for_window_message(10);
+            drain_window_messages();
+        }
+
+        // 非法输入不得写入：把不透明度改为越界值，再提交应整批拒绝并保留原值。
+        app.settings_panel
+            .sync_values(&[("opacity".to_string(), "1.5".to_string())]);
+        app.settings_panel.submit_current_values();
+        app.apply_settings_submission();
+        let persisted_after_invalid = fs::read_to_string(&path).unwrap_or_default();
+        app.settings_panel.submit_current_values();
+        let refreshed = app.settings_panel.take_submission().unwrap_or_default();
+        let rolled_back_opacity = refreshed
+            .iter()
+            .find(|(key, _)| key == "opacity")
+            .map(|(_, value)| value.as_str())
+            .unwrap_or_default()
+            .to_string();
+
+        drop(app);
+        let _ = fs::remove_dir_all(&root);
+
+        assert!(delivered, "设置面板保存的三项配置必须在 1 秒内到达插件钩子");
+        assert_eq!(
+            rolled_back_opacity, "0.5",
+            "非法输入后控件应刷新回已落盘的原值"
+        );
+        assert!(
+            persisted_after_invalid.contains("\"opacity\": \"0.5\""),
+            "非法不透明度必须整批拒绝且保留原值: {persisted_after_invalid}"
         );
     }
 
@@ -1164,6 +1439,33 @@ mod tests {
         assert!(
             latency < Duration::from_secs(1),
             "真实窗口延迟超出 1 秒 SLA: {latency:?}"
+        );
+    }
+
+    /// 设置面板字段标签与枚举显示文案必须从当前语言资源取词，而不是硬编码中文。
+    #[test]
+    fn settings_fields_use_localized_labels_and_option_display() {
+        let messages = Messages::for_locale(Locale::EnUs);
+        let Ok(schema) = crate::config_schema::baseline_schema(&messages) else {
+            return;
+        };
+        let fields = settings_fields(&schema, &messages);
+        let theme = fields.iter().find(|field| field.key == "theme");
+        assert_eq!(
+            theme.map(|field| field.label.as_str()),
+            Some("Interface theme"),
+            "英文资源下主题字段标签应为英文"
+        );
+        let expected_options = vec!["Dark".to_string(), "Light".to_string()];
+        assert_eq!(
+            theme.map(|field| field.option_labels.as_slice()),
+            Some(expected_options.as_slice()),
+            "枚举显示文案应走资源文件，原始取值保持不变"
+        );
+        let enabled = fields.iter().find(|field| field.key == "enabled");
+        assert_eq!(
+            enabled.map(|field| field.label.as_str()),
+            Some("Enable switch")
         );
     }
 }
