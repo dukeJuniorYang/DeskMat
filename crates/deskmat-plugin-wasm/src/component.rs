@@ -2,23 +2,24 @@
 //!
 //! 本模块是 R1 接入组件模型的最小切口：在核心模块骨架（[`crate`] 根模块）之外，用
 //! wasmtime 组件模型 [`Linker`] 注册宿主函数，guest 经组件类型系统在边界上 lifted /
-//! lowered 传值。已打通 **字符串**、**字符串列表**、**记录（record）**、**variant** 与
-//! **option** 的入参 lowering 与出参 lift 往返，见 ADR-0001 §11、ADR-0004 §6、ADR-0006。
+//! lowered 传值。已打通 **字符串**、**字符串列表**、**记录（record）**、**variant**、
+//! **option**、**enum** 与 **flags** 的入参 lowering 与出参 lift 往返，见 ADR-0001 §11、
+//! ADR-0004 §6、ADR-0006。
 //!
 //! > spike 阶段与核心模块运行时隔离：独立引擎 / 组件 Linker / Store，不复用核心模块的
 //! > 缓冲区指针编解码（那一套是 core ABI；组件模型的字符串编解码由 canonical ABI 完成）。
 //!
 //! 本轮覆盖的方向：
-//! - guest→host：guest 把静态字符串 / 字符串列表 / 记录 / variant / option 经 `canon lower`
-//!   交给宿主函数，宿主侧以 `String` / `Vec<String>` / 派生记录结构 / 派生枚举 / `Option` 收到并记录；
+//! - guest→host：guest 把静态字符串 / 字符串列表 / 记录 / variant / option / enum / flags 经
+//!   `canon lower` 交给宿主函数，宿主侧以对应类型收到并记录；
 //! - host 侧出参：guest 导出函数经 `canon lift` 把上述类型回传给宿主。
 //!
-//! 待后续迭代：host→guest 入参 lowering、enum / flags / result 等其余复合类型桥接，以及与真实
-//! 插件上下文（权限 / 通知 / 私有存储）的装配对齐。
+//! 待后续迭代：host→guest 入参 lowering、`result<T, E>` 桥接，以及与真实插件上下文
+//! （权限 / 通知 / 私有存储）的装配对齐。
 
 #[cfg(test)]
 mod tests {
-    use wasmtime::component::{Component, ComponentType, Lift, Linker, Lower};
+    use wasmtime::component::{flags, Component, ComponentType, Lift, Linker, Lower};
     use wasmtime::{Engine, Store, StoreContextMut};
 
     /// 组件模型记录类型：两个字符串字段，对应 WIT
@@ -47,6 +48,35 @@ mod tests {
         Text(String),
     }
 
+    // 组件模型 enum（C 风格无载荷）：对应 WIT `enum level { yes, no, auto }`。
+    // enum 在 canonical ABI 下降为单个序号 `i32`；case 顺序与名称必须与 guest 侧 WAT 一致。
+    // spike 夹具只往返 `no`，`yes` / `auto` 为对齐 WIT 契约保留，故放宽死代码告警。
+    #[allow(dead_code)]
+    #[derive(ComponentType, Lift, Lower, Clone, Copy, PartialEq, Debug)]
+    #[component(enum)]
+    #[repr(u8)]
+    enum Level {
+        #[component(name = "yes")]
+        Yes,
+        #[component(name = "no")]
+        No,
+        #[component(name = "auto")]
+        Auto,
+    }
+
+    // 组件模型 flags（位集）：对应 WIT `flags perms { read, write, execute }`。
+    // flags 在 canonical ABI 下降为单个位集 `i32`；位顺序与名称必须与 guest 侧 WAT 一致。
+    flags! {
+        Permissions {
+            #[component(name = "read")]
+            const READ;
+            #[component(name = "write")]
+            const WRITE;
+            #[component(name = "execute")]
+            const EXECUTE;
+        }
+    }
+
     /// 组件桥接宿主状态：记录 guest 经组件模型传入的字符串 / 字符串列表 / 记录，供断言。
     ///
     /// 归属模型与核心模块一致：每个组件实例独立一份状态，宿主函数只经此状态落数据，
@@ -63,6 +93,10 @@ mod tests {
         received_choices: Vec<Choice>,
         /// 组件模型 option 入参记录（按调用顺序追加）。
         received_options: Vec<Option<String>>,
+        /// 组件模型 enum 入参记录（按调用顺序追加）。
+        received_levels: Vec<Level>,
+        /// 组件模型 flags 入参记录（按调用顺序追加）。
+        received_perms: Vec<Permissions>,
     }
 
     /// 组件模型探测运行时：引擎 + 组件 Linker。
@@ -144,6 +178,30 @@ mod tests {
                 },
             )?;
 
+            // enum 入参宿主函数：`(level: enum) -> ()`。enum 降为单个序号 `i32`，
+            // core 签名 `(param i32)`；宿主侧 lift 为 [`Level`]。
+            linker.instance("deskmat:host/bridge")?.func_wrap(
+                "record-level",
+                |mut ctx: StoreContextMut<'_, ComponentState>,
+                 (level,): (Level,)|
+                 -> Result<(), wasmtime::Error> {
+                    ctx.data_mut().received_levels.push(level);
+                    Ok(())
+                },
+            )?;
+
+            // flags 入参宿主函数：`(perms: flags) -> ()`。flags 降为单个位集 `i32`，
+            // core 签名 `(param i32)`；宿主侧 lift 为 [`Permissions`]。
+            linker.instance("deskmat:host/bridge")?.func_wrap(
+                "record-perms",
+                |mut ctx: StoreContextMut<'_, ComponentState>,
+                 (perms,): (Permissions,)|
+                 -> Result<(), wasmtime::Error> {
+                    ctx.data_mut().received_perms.push(perms);
+                    Ok(())
+                },
+            )?;
+
             Ok(Self { engine, linker })
         }
 
@@ -217,6 +275,34 @@ mod tests {
             let typed = func.typed::<(), (Option<String>,)>(&store)?;
             let (result,) = typed.call(&mut store, ())?;
             let received = store.data().received_options.clone();
+            Ok((result, received))
+        }
+
+        /// 加载一段组件字节，实例化后调用 `probe-level` 导出，返回导出 enum 与记录的入参。
+        fn probe_level(&self, guest: &[u8]) -> wasmtime::Result<(Level, Vec<Level>)> {
+            let component = Component::new(&self.engine, guest)?;
+            let mut store = Store::new(&self.engine, ComponentState::default());
+            let instance = self.linker.instantiate(&mut store, &component)?;
+            let func = instance
+                .get_func(&mut store, "probe-level")
+                .ok_or_else(|| wasmtime::Error::msg("probe-level 导出缺失"))?;
+            let typed = func.typed::<(), (Level,)>(&store)?;
+            let (result,) = typed.call(&mut store, ())?;
+            let received = store.data().received_levels.clone();
+            Ok((result, received))
+        }
+
+        /// 加载一段组件字节，实例化后调用 `probe-perms` 导出，返回导出 flags 与记录的入参。
+        fn probe_perms(&self, guest: &[u8]) -> wasmtime::Result<(Permissions, Vec<Permissions>)> {
+            let component = Component::new(&self.engine, guest)?;
+            let mut store = Store::new(&self.engine, ComponentState::default());
+            let instance = self.linker.instantiate(&mut store, &component)?;
+            let func = instance
+                .get_func(&mut store, "probe-perms")
+                .ok_or_else(|| wasmtime::Error::msg("probe-perms 导出缺失"))?;
+            let typed = func.typed::<(), (Permissions,)>(&store)?;
+            let (result,) = typed.call(&mut store, ())?;
+            let received = store.data().received_perms.clone();
             Ok((result, received))
         }
     }
@@ -578,6 +664,134 @@ mod tests {
 
         let expected = Some("你好".to_string());
         assert_eq!(received, vec![expected.clone()]);
+        assert_eq!(result, expected);
+        Ok(())
+    }
+
+    /// enum 夹具：序号 `1` 对应 `no`。enum 在 core ABI 下为单个序号 `i32`，标量结果直接经
+    /// `i32` 回传，不经过结果区。
+    const PROBE_LEVEL_WAT: &str = r#"
+        (component
+            (type $bridge-iface (instance
+                (type $level (enum "yes" "no" "auto"))
+                (export "level" (type (eq 0)))
+                (type $level-func (func (param "level" 1)))
+                (export "record-level" (func (type 2)))))
+            (import "deskmat:host/bridge" (instance $bridge (type $bridge-iface)))
+            (alias export $bridge "level" (type $level-out))
+
+            (core module $mem-provider
+                (memory $mem 1)
+                (global $free (mut i32) (i32.const 128))
+                (func $realloc (param i32 i32 i32 i32) (result i32)
+                    global.get $free
+                    local.get 2
+                    i32.add
+                    global.set $free
+                    global.get $free)
+                (export "memory" (memory $mem))
+                (export "realloc" (func $realloc)))
+
+            (core module $main
+                (import "mem" "memory" (memory $mem 1))
+                (import "bridge" "record-level" (func $record (param i32)))
+                (func $probe-level (result i32)
+                    (i32.const 1)
+                    (call $record)
+                    (i32.const 1))
+                (export "probe-level" (func $probe-level)))
+
+            (core instance $mem-provider (instantiate $mem-provider))
+            (alias core export $mem-provider "memory" (core memory $mem))
+            (alias core export $mem-provider "realloc" (core func $realloc))
+
+            (alias export $bridge "record-level" (func $record-comp))
+            (core func $record-lower (canon lower (func $record-comp) (memory $mem) (realloc $realloc) string-encoding=utf8))
+
+            (core instance $bridge-core (export "record-level" (func $record-lower)))
+            (core instance $main (instantiate $main
+                (with "mem" (instance $mem-provider))
+                (with "bridge" (instance $bridge-core))))
+
+            (alias core export $main "probe-level" (core func $probe-level-core))
+            (func $probe-level (result $level-out)
+                (canon lift (core func $probe-level-core) (memory $mem) (realloc $realloc) string-encoding=utf8))
+            (export "probe-level" (func $probe-level)))
+    "#;
+
+    #[test]
+    fn component_enum_round_trips_through_host() -> wasmtime::Result<()> {
+        let runtime = ProbeRuntime::new()?;
+        let guest = wat::parse_str(PROBE_LEVEL_WAT)?;
+
+        let (result, received) = runtime.probe_level(&guest)?;
+
+        let expected = Level::No;
+        assert_eq!(received, vec![expected]);
+        assert_eq!(result, expected);
+        Ok(())
+    }
+
+    /// flags 夹具：位集 `0b011` = `read | write`。flags 在 core ABI 下为单个位集 `i32`，
+    /// 标量结果直接经 `i32` 回传，不经过结果区。
+    const PROBE_PERMS_WAT: &str = r#"
+        (component
+            (type $bridge-iface (instance
+                (type $perms (flags "read" "write" "execute"))
+                (export "perms" (type (eq 0)))
+                (type $perms-func (func (param "perms" 1)))
+                (export "record-perms" (func (type 2)))))
+            (import "deskmat:host/bridge" (instance $bridge (type $bridge-iface)))
+            (alias export $bridge "perms" (type $perms-out))
+
+            (core module $mem-provider
+                (memory $mem 1)
+                (global $free (mut i32) (i32.const 128))
+                (func $realloc (param i32 i32 i32 i32) (result i32)
+                    global.get $free
+                    local.get 2
+                    i32.add
+                    global.set $free
+                    global.get $free)
+                (export "memory" (memory $mem))
+                (export "realloc" (func $realloc)))
+
+            (core module $main
+                (import "mem" "memory" (memory $mem 1))
+                (import "bridge" "record-perms" (func $record (param i32)))
+                (func $probe-perms (result i32)
+                    (i32.const 3)
+                    (call $record)
+                    (i32.const 3))
+                (export "probe-perms" (func $probe-perms)))
+
+            (core instance $mem-provider (instantiate $mem-provider))
+            (alias core export $mem-provider "memory" (core memory $mem))
+            (alias core export $mem-provider "realloc" (core func $realloc))
+
+            (alias export $bridge "record-perms" (func $record-comp))
+            (core func $record-lower (canon lower (func $record-comp) (memory $mem) (realloc $realloc) string-encoding=utf8))
+
+            (core instance $bridge-core (export "record-perms" (func $record-lower)))
+            (core instance $main (instantiate $main
+                (with "mem" (instance $mem-provider))
+                (with "bridge" (instance $bridge-core))))
+
+            (alias core export $main "probe-perms" (core func $probe-perms-core))
+            (func $probe-perms (result $perms-out)
+                (canon lift (core func $probe-perms-core) (memory $mem) (realloc $realloc) string-encoding=utf8))
+            (export "probe-perms" (func $probe-perms)))
+    "#;
+
+    #[test]
+    fn component_flags_round_trips_through_host() -> wasmtime::Result<()> {
+        let runtime = ProbeRuntime::new()?;
+        let guest = wat::parse_str(PROBE_PERMS_WAT)?;
+
+        let (result, received) = runtime.probe_perms(&guest)?;
+
+        let expected = Permissions::READ | Permissions::WRITE;
+        assert_eq!(received, vec![expected]);
         assert_eq!(result, expected);
         Ok(())
     }
