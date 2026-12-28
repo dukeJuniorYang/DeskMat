@@ -1,0 +1,10 @@
+/// DeskMat L1 WASM 插件世界：宿主能力由 `host` 接口导入，插件钩子由 `plugin` 接口导出。
+///
+/// 契约版本随 core `PLUGIN_API_VERSION` 演进；WIT 类型集覆盖已在组件模型 spike 验证的
+/// string / list<string> / record / option / enum / flags / result 基础复合类型。
+package deskmat:l1;
+
+world deskmat {
+    import host;
+    export plugin;
+}

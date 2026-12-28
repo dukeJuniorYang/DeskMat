@@ -31,6 +31,15 @@ deskmat-shell → deskmat-plugin-wasm → deskmat-core
 - 单元测试用 `wat`（dev-dependency）构造临时 WASM 模块验证加载与调用；
   dev-dependencies 打开 core 的 `testing` feature 复用替身。
 
+## WIT 契约
+
+- `wit/` 目录是 L1 插件的组件模型接口初稿：包 `deskmat:l1`、世界 `deskmat`，
+  `host` 接口（宿主能力，对齐 core `PluginContext` / `PluginStorage`）与 `plugin` 接口
+  （插件生命周期 / 事件钩子）。
+- `src/bindings.rs` 经 `wasmtime::component::bindgen!` 按 WIT 生成 Rust 类型契约；当前
+  运行时仍走 core-module ABI（线性内存指针-长度编码），Host trait 实现与 Linker 注册
+  随真实 Rust guest 工具链接入。
+
 ## 相关文档
 
 - ADR-0001 插件 ABI 策略、ADR-0004 WASM 运行时引擎选型与 crate 归属、ADR-0006 L1 宿主上下文挂载模型

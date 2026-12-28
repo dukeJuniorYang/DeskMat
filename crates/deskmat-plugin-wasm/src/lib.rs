@@ -19,6 +19,7 @@ use wasmtime::{
     StoreLimitsBuilder, Trap, TypedFunc,
 };
 
+mod bindings;
 mod component;
 
 /// 每次钩子调用允许消耗的燃料上限（A1.3 隔离，默认值；可经 [`RuntimeLimits`] 覆盖）。
