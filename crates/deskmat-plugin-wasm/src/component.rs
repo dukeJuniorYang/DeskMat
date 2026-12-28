@@ -2,18 +2,18 @@
 //!
 //! 本模块是 R1 接入组件模型的最小切口：在核心模块骨架（[`crate`] 根模块）之外，用
 //! wasmtime 组件模型 [`Linker`] 注册宿主函数，guest 经组件类型系统在边界上 lifted /
-//! lowered 传值。已打通 **字符串**、**字符串列表** 与 **记录（record）** 的入参 lowering
-//! 与出参 lift 往返，见 ADR-0001 §11、ADR-0004 §6、ADR-0006。
+//! lowered 传值。已打通 **字符串**、**字符串列表**、**记录（record）**、**variant** 与
+//! **option** 的入参 lowering 与出参 lift 往返，见 ADR-0001 §11、ADR-0004 §6、ADR-0006。
 //!
 //! > spike 阶段与核心模块运行时隔离：独立引擎 / 组件 Linker / Store，不复用核心模块的
 //! > 缓冲区指针编解码（那一套是 core ABI；组件模型的字符串编解码由 canonical ABI 完成）。
 //!
 //! 本轮覆盖的方向：
-//! - guest→host：guest 把静态字符串 / 字符串列表 / 记录经 `canon lower` 交给宿主函数，
-//!   宿主侧以 `String` / `Vec<String>` / 派生记录结构收到并记录；
-//! - host 侧出参：guest 导出函数经 `canon lift` 把字符串 / 列表 / 记录回传给宿主。
+//! - guest→host：guest 把静态字符串 / 字符串列表 / 记录 / variant / option 经 `canon lower`
+//!   交给宿主函数，宿主侧以 `String` / `Vec<String>` / 派生记录结构 / 派生枚举 / `Option` 收到并记录；
+//! - host 侧出参：guest 导出函数经 `canon lift` 把上述类型回传给宿主。
 //!
-//! 待后续迭代：host→guest 入参 lowering、variant/option 等其余复合类型桥接，以及与真实
+//! 待后续迭代：host→guest 入参 lowering、enum / flags / result 等其余复合类型桥接，以及与真实
 //! 插件上下文（权限 / 通知 / 私有存储）的装配对齐。
 
 #[cfg(test)]
@@ -33,6 +33,20 @@ mod tests {
         body: String,
     }
 
+    /// 组件模型 variant 类型：一个无载荷 case + 一个字符串载荷 case，对应 WIT
+    /// `variant choice { none, text(string) }`。
+    ///
+    /// 派生 `ComponentType` / `Lift` / `Lower`；case 顺序与名称必须与 guest 侧 WAT 一致。
+    /// variant 在 canonical ABI 下按 `tag` + 载荷平铺：字符串载荷 case 降为 `(tag, ptr, len)`。
+    #[derive(ComponentType, Lift, Lower, Clone, PartialEq, Debug)]
+    #[component(variant)]
+    enum Choice {
+        #[component(name = "none")]
+        None,
+        #[component(name = "text")]
+        Text(String),
+    }
+
     /// 组件桥接宿主状态：记录 guest 经组件模型传入的字符串 / 字符串列表 / 记录，供断言。
     ///
     /// 归属模型与核心模块一致：每个组件实例独立一份状态，宿主函数只经此状态落数据，
@@ -45,6 +59,10 @@ mod tests {
         received_lists: Vec<Vec<String>>,
         /// 组件模型记录入参记录（按调用顺序追加）。
         received_notes: Vec<Note>,
+        /// 组件模型 variant 入参记录（按调用顺序追加）。
+        received_choices: Vec<Choice>,
+        /// 组件模型 option 入参记录（按调用顺序追加）。
+        received_options: Vec<Option<String>>,
     }
 
     /// 组件模型探测运行时：引擎 + 组件 Linker。
@@ -100,6 +118,32 @@ mod tests {
                 },
             )?;
 
+            // variant 入参宿主函数：`(choice: variant) -> ()`。variant 按 `tag` 平铺，
+            // 字符串载荷 case 再带 `(ptr, len)` 对，故 core 签名为
+            // `(param i32 i32 i32)`；宿主侧 lift 为 [`Choice`] 枚举。
+            linker.instance("deskmat:host/bridge")?.func_wrap(
+                "record-choice",
+                |mut ctx: StoreContextMut<'_, ComponentState>,
+                 (choice,): (Choice,)|
+                 -> Result<(), wasmtime::Error> {
+                    ctx.data_mut().received_choices.push(choice);
+                    Ok(())
+                },
+            )?;
+
+            // option 入参宿主函数：`(opt: option<string>) -> ()`。option 与 variant 同构，
+            // core 签名为 `(param i32 i32 i32)`：tag i32，some 时再带字符串 `(ptr, len)`；
+            // 宿主侧 lift 为 `Option<String>`。
+            linker.instance("deskmat:host/bridge")?.func_wrap(
+                "record-option",
+                |mut ctx: StoreContextMut<'_, ComponentState>,
+                 (opt,): (Option<String>,)|
+                 -> Result<(), wasmtime::Error> {
+                    ctx.data_mut().received_options.push(opt);
+                    Ok(())
+                },
+            )?;
+
             Ok(Self { engine, linker })
         }
 
@@ -142,6 +186,37 @@ mod tests {
             let typed = func.typed::<(), (Note,)>(&store)?;
             let (result,) = typed.call(&mut store, ())?;
             let received = store.data().received_notes.clone();
+            Ok((result, received))
+        }
+
+        /// 加载一段组件字节，实例化后调用 `probe-choice` 导出，返回导出 variant 与记录的入参。
+        fn probe_choice(&self, guest: &[u8]) -> wasmtime::Result<(Choice, Vec<Choice>)> {
+            let component = Component::new(&self.engine, guest)?;
+            let mut store = Store::new(&self.engine, ComponentState::default());
+            let instance = self.linker.instantiate(&mut store, &component)?;
+            let func = instance
+                .get_func(&mut store, "probe-choice")
+                .ok_or_else(|| wasmtime::Error::msg("probe-choice 导出缺失"))?;
+            let typed = func.typed::<(), (Choice,)>(&store)?;
+            let (result,) = typed.call(&mut store, ())?;
+            let received = store.data().received_choices.clone();
+            Ok((result, received))
+        }
+
+        /// 加载一段组件字节，实例化后调用 `probe-option` 导出，返回导出 option 与记录的入参。
+        fn probe_option(
+            &self,
+            guest: &[u8],
+        ) -> wasmtime::Result<(Option<String>, Vec<Option<String>>)> {
+            let component = Component::new(&self.engine, guest)?;
+            let mut store = Store::new(&self.engine, ComponentState::default());
+            let instance = self.linker.instantiate(&mut store, &component)?;
+            let func = instance
+                .get_func(&mut store, "probe-option")
+                .ok_or_else(|| wasmtime::Error::msg("probe-option 导出缺失"))?;
+            let typed = func.typed::<(), (Option<String>,)>(&store)?;
+            let (result,) = typed.call(&mut store, ())?;
+            let received = store.data().received_options.clone();
             Ok((result, received))
         }
     }
@@ -361,6 +436,147 @@ mod tests {
             title: "你好".to_string(),
             body: "DeskMat".to_string(),
         };
+        assert_eq!(received, vec![expected.clone()]);
+        assert_eq!(result, expected);
+        Ok(())
+    }
+
+    /// variant 内存布局（provider memory）：
+    /// - `@0` `"你好"`（6 字节，`text` 载荷字符串）；
+    /// - `@40` variant 结果区：`tag` u32 = 1（`text`），其后字符串对 `(ptr=0, len=6)` 连续排布。
+    ///
+    /// 导入实例类型块内声明 variant 命名类型并导出；宿主函数按本地类型索引引用。组件导出
+    /// func 经 `alias export` 把 variant 类型带出导入实例，作为 lift 结果类型。
+    const PROBE_CHOICE_WAT: &str = r#"
+        (component
+            (type $bridge-iface (instance
+                (type $choice (variant (case "none") (case "text" string)))
+                (export "choice" (type (eq 0)))
+                (type $choice-func (func (param "choice" 1)))
+                (export "record-choice" (func (type 2)))))
+            (import "deskmat:host/bridge" (instance $bridge (type $bridge-iface)))
+            (alias export $bridge "choice" (type $choice-out))
+
+            (core module $mem-provider
+                (memory $mem 1)
+                (global $free (mut i32) (i32.const 128))
+                (data (i32.const 0) "你好")
+                (data (i32.const 40) "\01\00\00\00\00\00\00\00\06\00\00\00")
+                (func $realloc (param i32 i32 i32 i32) (result i32)
+                    global.get $free
+                    local.get 2
+                    i32.add
+                    global.set $free
+                    global.get $free)
+                (export "memory" (memory $mem))
+                (export "realloc" (func $realloc)))
+
+            (core module $main
+                (import "mem" "memory" (memory $mem 1))
+                (import "bridge" "record-choice" (func $record (param i32 i32 i32)))
+                (func $probe-choice (result i32)
+                    (i32.const 1)
+                    (i32.const 0)
+                    (i32.const 6)
+                    (call $record)
+                    (i32.const 40))
+                (export "probe-choice" (func $probe-choice)))
+
+            (core instance $mem-provider (instantiate $mem-provider))
+            (alias core export $mem-provider "memory" (core memory $mem))
+            (alias core export $mem-provider "realloc" (core func $realloc))
+
+            (alias export $bridge "record-choice" (func $record-comp))
+            (core func $record-lower (canon lower (func $record-comp) (memory $mem) (realloc $realloc) string-encoding=utf8))
+
+            (core instance $bridge-core (export "record-choice" (func $record-lower)))
+            (core instance $main (instantiate $main
+                (with "mem" (instance $mem-provider))
+                (with "bridge" (instance $bridge-core))))
+
+            (alias core export $main "probe-choice" (core func $probe-choice-core))
+            (func $probe-choice (result $choice-out)
+                (canon lift (core func $probe-choice-core) (memory $mem) (realloc $realloc) string-encoding=utf8))
+            (export "probe-choice" (func $probe-choice)))
+    "#;
+
+    #[test]
+    fn component_variant_round_trips_through_host() -> wasmtime::Result<()> {
+        let runtime = ProbeRuntime::new()?;
+        let guest = wat::parse_str(PROBE_CHOICE_WAT)?;
+
+        let (result, received) = runtime.probe_choice(&guest)?;
+
+        let expected = Choice::Text("你好".to_string());
+        assert_eq!(received, vec![expected.clone()]);
+        assert_eq!(result, expected);
+        Ok(())
+    }
+
+    /// option 内存布局（provider memory）：
+    /// - `@0` `"你好"`（6 字节，some 载荷字符串）；
+    /// - `@40` option 结果区：`tag` u32 = 1（some），其后字符串对 `(ptr=0, len=6)` 连续排布。
+    const PROBE_OPTION_WAT: &str = r#"
+        (component
+            (type $bridge-iface (instance
+                (type $opt (option string))
+                (export "opt" (type (eq 0)))
+                (type $opt-func (func (param "opt" 1)))
+                (export "record-option" (func (type 2)))))
+            (import "deskmat:host/bridge" (instance $bridge (type $bridge-iface)))
+            (alias export $bridge "opt" (type $opt-out))
+
+            (core module $mem-provider
+                (memory $mem 1)
+                (global $free (mut i32) (i32.const 128))
+                (data (i32.const 0) "你好")
+                (data (i32.const 40) "\01\00\00\00\00\00\00\00\06\00\00\00")
+                (func $realloc (param i32 i32 i32 i32) (result i32)
+                    global.get $free
+                    local.get 2
+                    i32.add
+                    global.set $free
+                    global.get $free)
+                (export "memory" (memory $mem))
+                (export "realloc" (func $realloc)))
+
+            (core module $main
+                (import "mem" "memory" (memory $mem 1))
+                (import "bridge" "record-option" (func $record (param i32 i32 i32)))
+                (func $probe-option (result i32)
+                    (i32.const 1)
+                    (i32.const 0)
+                    (i32.const 6)
+                    (call $record)
+                    (i32.const 40))
+                (export "probe-option" (func $probe-option)))
+
+            (core instance $mem-provider (instantiate $mem-provider))
+            (alias core export $mem-provider "memory" (core memory $mem))
+            (alias core export $mem-provider "realloc" (core func $realloc))
+
+            (alias export $bridge "record-option" (func $record-comp))
+            (core func $record-lower (canon lower (func $record-comp) (memory $mem) (realloc $realloc) string-encoding=utf8))
+
+            (core instance $bridge-core (export "record-option" (func $record-lower)))
+            (core instance $main (instantiate $main
+                (with "mem" (instance $mem-provider))
+                (with "bridge" (instance $bridge-core))))
+
+            (alias core export $main "probe-option" (core func $probe-option-core))
+            (func $probe-option (result $opt-out)
+                (canon lift (core func $probe-option-core) (memory $mem) (realloc $realloc) string-encoding=utf8))
+            (export "probe-option" (func $probe-option)))
+    "#;
+
+    #[test]
+    fn component_option_round_trips_through_host() -> wasmtime::Result<()> {
+        let runtime = ProbeRuntime::new()?;
+        let guest = wat::parse_str(PROBE_OPTION_WAT)?;
+
+        let (result, received) = runtime.probe_option(&guest)?;
+
+        let expected = Some("你好".to_string());
         assert_eq!(received, vec![expected.clone()]);
         assert_eq!(result, expected);
         Ok(())

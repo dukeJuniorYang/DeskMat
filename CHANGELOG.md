@@ -23,6 +23,7 @@
 - **plugin-wasm（插件引擎）**：跨边界编码骨架收口——入参字符串改走严格 UTF-8 解码（非法字节序列 / 越界 / 负长度直接拒绝，不做 U+FFFD 有损替换），集中边界 / 所有权守卫辅助；预览按钮向量编码由“长度前缀 + `u32::MAX` 哨兵”改为 `count: u32 LE` 前缀 + `len: u32 LE + UTF-8` 记录帧；出参写回明确 guest 缓冲区所有权（宿主按容量写入结果字节与 `u32 LE` 长度，不增长不释放）。WAT 单测覆盖非法 UTF-8 标题拒绝、按钮向量多记录帧解析、非法 UTF-8 记录整批拒绝、负长度拒绝。组件模型记录类型桥接与完整编解码容错随后续 WIT 接线。
 - **plugin-wasm（插件引擎 · 组件模型 spike）**：开启 wasmtime `component-model` 特性，独立组件 `Linker` / `Store`（与核心模块运行时隔离，不复用 core ABI 指针 / 缓冲区编解码，字符串编解码由 canonical ABI 完成）。打通 `string` 与 `list<string>` 双向桥接：guest 静态字符串 / 字符串列表经 `canon lower` 交给宿主探测函数记录，再由导出函数经 `canon lift` 回传；组件 WAT 单测覆盖多字节 UTF-8 字符串与字符串列表入参记录 / 出参 lift。记录类型（`bindgen!` 生成记录结构）、完整 WIT 接口初稿与真实 Rust 组件 guest 工具链待后续增量。
 - **plugin-wasm（插件引擎 · 组件模型 spike）**：记录（record）双向桥接落地——宿主侧普通 Rust struct 派生 `ComponentType` / `Lift` / `Lower`（`#[component(record)]`，字段名与顺序对齐 WIT）；记录在 canonical ABI 按字段平铺为核心参数（两个字符串字段各占 `(ptr, len)` 对）。入参：guest 经 `canon lower` 把记录交给宿主探测函数，宿主侧 lift 为派生记录结构并记录；出参：组件导出 func 把记录类型经 `alias export` 带出导入实例，结果区按字段连续排布，宿主侧 `canon lift` 回传派生记录结构。组件 WAT 往返单测同时覆盖两字符串字段的中文 + ASCII 入参记录与出参 lift。variant/option 等其余复合类型与完整编解码容错随完整 WIT 接口初稿铺开。
+- **plugin-wasm（插件引擎 · 组件模型 spike）**：variant 与 option 双向桥接落地——variant 为 Rust enum 派生 `ComponentType` / `Lift` / `Lower`（`#[component(variant)]`，含无载荷 case 与字符串载荷 case）；option 直接映射 `Option<String>`。二者与 variant 同构，canonical ABI 下按 `tag` 平铺，字符串载荷 case 再带 `(ptr, len)` 对，core 签名为 `(param i32 i32 i32)`。组件 WAT 往返单测覆盖 some/文本载荷 case 的入参 lowering 与出参 lift；enum / flags / result 等其余复合类型随后续增量。
 
 ### 变更
 
