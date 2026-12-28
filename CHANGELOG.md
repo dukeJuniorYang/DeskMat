@@ -25,6 +25,7 @@
 - **plugin-wasm（插件引擎 · 组件模型 spike）**：记录（record）双向桥接落地——宿主侧普通 Rust struct 派生 `ComponentType` / `Lift` / `Lower`（`#[component(record)]`，字段名与顺序对齐 WIT）；记录在 canonical ABI 按字段平铺为核心参数（两个字符串字段各占 `(ptr, len)` 对）。入参：guest 经 `canon lower` 把记录交给宿主探测函数，宿主侧 lift 为派生记录结构并记录；出参：组件导出 func 把记录类型经 `alias export` 带出导入实例，结果区按字段连续排布，宿主侧 `canon lift` 回传派生记录结构。组件 WAT 往返单测同时覆盖两字符串字段的中文 + ASCII 入参记录与出参 lift。variant/option 等其余复合类型与完整编解码容错随完整 WIT 接口初稿铺开。
 - **plugin-wasm（插件引擎 · 组件模型 spike）**：variant 与 option 双向桥接落地——variant 为 Rust enum 派生 `ComponentType` / `Lift` / `Lower`（`#[component(variant)]`，含无载荷 case 与字符串载荷 case）；option 直接映射 `Option<String>`。二者与 variant 同构，canonical ABI 下按 `tag` 平铺，字符串载荷 case 再带 `(ptr, len)` 对，core 签名为 `(param i32 i32 i32)`。组件 WAT 往返单测覆盖 some/文本载荷 case 的入参 lowering 与出参 lift；enum / flags / result 等其余复合类型随后续增量。
 - **plugin-wasm（插件引擎 · 组件模型 spike）**：enum 与 flags 双向桥接落地——enum 为 C 风格无载荷 Rust 枚举派生 `ComponentType` / `Lift` / `Lower`（`#[component(enum)]` + `#[repr(u8)]`）；flags 经 `flags!` 宏生成位集类型。二者在 canonical ABI 下降为单个 `i32`（enum 序号 / flags 位集），标量结果直接经 `i32` 回传，不经过结果区。组件 WAT 往返单测覆盖 enum 序号与 flags 位集的入参 lowering 与出参 lift；`result<T, E>` 随后续增量。
+- **plugin-wasm（插件引擎 · 组件模型 spike）**：`result<T, E>` 双向桥接落地——宿主侧直接以内建 `Result<String, String>` 映射 WIT `result<string, (error string)>`，tag 0 = Ok、1 = Err，与两-case variant 同构；字符串载荷 case 带 `(ptr, len)` 对，core 签名 `(param i32 i32 i32)`。组件 WAT 往返单测分别覆盖 Ok 态与 Err 态的入参 lowering 与出参 lift。至此 string/list/record/variant/option/enum/flags/result 基础复合类型集收口，剩余为完整 WIT 接口初稿与真实 Rust guest 工具链。
 
 ### 变更
 

@@ -3,18 +3,18 @@
 //! 本模块是 R1 接入组件模型的最小切口：在核心模块骨架（[`crate`] 根模块）之外，用
 //! wasmtime 组件模型 [`Linker`] 注册宿主函数，guest 经组件类型系统在边界上 lifted /
 //! lowered 传值。已打通 **字符串**、**字符串列表**、**记录（record）**、**variant**、
-//! **option**、**enum** 与 **flags** 的入参 lowering 与出参 lift 往返，见 ADR-0001 §11、
-//! ADR-0004 §6、ADR-0006。
+//! **option**、**enum**、**flags** 与 **result** 的入参 lowering 与出参 lift 往返，
+//! 见 ADR-0001 §11、ADR-0004 §6、ADR-0006。
 //!
 //! > spike 阶段与核心模块运行时隔离：独立引擎 / 组件 Linker / Store，不复用核心模块的
 //! > 缓冲区指针编解码（那一套是 core ABI；组件模型的字符串编解码由 canonical ABI 完成）。
 //!
 //! 本轮覆盖的方向：
-//! - guest→host：guest 把静态字符串 / 字符串列表 / 记录 / variant / option / enum / flags 经
-//!   `canon lower` 交给宿主函数，宿主侧以对应类型收到并记录；
+//! - guest→host：guest 把静态字符串 / 字符串列表 / 记录 / variant / option / enum / flags /
+//!   result 经 `canon lower` 交给宿主函数，宿主侧以对应类型收到并记录；
 //! - host 侧出参：guest 导出函数经 `canon lift` 把上述类型回传给宿主。
 //!
-//! 待后续迭代：host→guest 入参 lowering、`result<T, E>` 桥接，以及与真实插件上下文
+//! 待后续迭代：host→guest 入参 lowering，以及与真实插件上下文
 //! （权限 / 通知 / 私有存储）的装配对齐。
 
 #[cfg(test)]
@@ -97,6 +97,8 @@ mod tests {
         received_levels: Vec<Level>,
         /// 组件模型 flags 入参记录（按调用顺序追加）。
         received_perms: Vec<Permissions>,
+        /// 组件模型 result 入参记录（按调用顺序追加）。
+        received_results: Vec<Result<String, String>>,
     }
 
     /// 组件模型探测运行时：引擎 + 组件 Linker。
@@ -202,6 +204,19 @@ mod tests {
                 },
             )?;
 
+            // result 入参宿主函数：`(res: result<string,string>) -> ()`。result 与两-case
+            // variant 同构，tag 0 = Ok、1 = Err；字符串载荷 case 带 `(ptr, len)` 对，故
+            // core 签名为 `(param i32 i32 i32)`；宿主侧 lift 为 `Result<String, String>`。
+            linker.instance("deskmat:host/bridge")?.func_wrap(
+                "record-result",
+                |mut ctx: StoreContextMut<'_, ComponentState>,
+                 (res,): (Result<String, String>,)|
+                 -> Result<(), wasmtime::Error> {
+                    ctx.data_mut().received_results.push(res);
+                    Ok(())
+                },
+            )?;
+
             Ok(Self { engine, linker })
         }
 
@@ -303,6 +318,24 @@ mod tests {
             let typed = func.typed::<(), (Permissions,)>(&store)?;
             let (result,) = typed.call(&mut store, ())?;
             let received = store.data().received_perms.clone();
+            Ok((result, received))
+        }
+
+        /// 加载一段组件字节，实例化后调用 `probe-result` 导出，返回导出 result 与记录的入参。
+        #[allow(clippy::type_complexity)]
+        fn probe_result(
+            &self,
+            guest: &[u8],
+        ) -> wasmtime::Result<(Result<String, String>, Vec<Result<String, String>>)> {
+            let component = Component::new(&self.engine, guest)?;
+            let mut store = Store::new(&self.engine, ComponentState::default());
+            let instance = self.linker.instantiate(&mut store, &component)?;
+            let func = instance
+                .get_func(&mut store, "probe-result")
+                .ok_or_else(|| wasmtime::Error::msg("probe-result 导出缺失"))?;
+            let typed = func.typed::<(), (Result<String, String>,)>(&store)?;
+            let (result,) = typed.call(&mut store, ())?;
+            let received = store.data().received_results.clone();
             Ok((result, received))
         }
     }
@@ -792,6 +825,141 @@ mod tests {
 
         let expected = Permissions::READ | Permissions::WRITE;
         assert_eq!(received, vec![expected]);
+        assert_eq!(result, expected);
+        Ok(())
+    }
+
+    /// result（Ok 态）夹具：tag `0` = Ok，载荷字符串 `"你好"`。result 与两-case variant
+    /// 同构，core ABI 为 `tag i32 + (ptr, len)`；结果区在内存中按 `tag` 后跟字符串对排布。
+    const PROBE_RESULT_OK_WAT: &str = r#"
+        (component
+            (type $bridge-iface (instance
+                (type $res (result string (error string)))
+                (export "res" (type (eq 0)))
+                (type $res-func (func (param "res" 1)))
+                (export "record-result" (func (type 2)))))
+            (import "deskmat:host/bridge" (instance $bridge (type $bridge-iface)))
+            (alias export $bridge "res" (type $res-out))
+
+            (core module $mem-provider
+                (memory $mem 1)
+                (global $free (mut i32) (i32.const 128))
+                (data (i32.const 0) "你好")
+                (data (i32.const 40) "\00\00\00\00\00\00\00\00\06\00\00\00")
+                (func $realloc (param i32 i32 i32 i32) (result i32)
+                    global.get $free
+                    local.get 2
+                    i32.add
+                    global.set $free
+                    global.get $free)
+                (export "memory" (memory $mem))
+                (export "realloc" (func $realloc)))
+
+            (core module $main
+                (import "mem" "memory" (memory $mem 1))
+                (import "bridge" "record-result" (func $record (param i32 i32 i32)))
+                (func $probe-result (result i32)
+                    (i32.const 0)
+                    (i32.const 0)
+                    (i32.const 6)
+                    (call $record)
+                    (i32.const 40))
+                (export "probe-result" (func $probe-result)))
+
+            (core instance $mem-provider (instantiate $mem-provider))
+            (alias core export $mem-provider "memory" (core memory $mem))
+            (alias core export $mem-provider "realloc" (core func $realloc))
+
+            (alias export $bridge "record-result" (func $record-comp))
+            (core func $record-lower (canon lower (func $record-comp) (memory $mem) (realloc $realloc) string-encoding=utf8))
+
+            (core instance $bridge-core (export "record-result" (func $record-lower)))
+            (core instance $main (instantiate $main
+                (with "mem" (instance $mem-provider))
+                (with "bridge" (instance $bridge-core))))
+
+            (alias core export $main "probe-result" (core func $probe-result-core))
+            (func $probe-result (result $res-out)
+                (canon lift (core func $probe-result-core) (memory $mem) (realloc $realloc) string-encoding=utf8))
+            (export "probe-result" (func $probe-result)))
+    "#;
+
+    #[test]
+    fn component_result_ok_round_trips_through_host() -> wasmtime::Result<()> {
+        let runtime = ProbeRuntime::new()?;
+        let guest = wat::parse_str(PROBE_RESULT_OK_WAT)?;
+
+        let (result, received) = runtime.probe_result(&guest)?;
+
+        let expected: Result<String, String> = Ok("你好".to_string());
+        assert_eq!(received, vec![expected.clone()]);
+        assert_eq!(result, expected);
+        Ok(())
+    }
+
+    /// result（Err 态）夹具：tag `1` = Err，载荷字符串 `"出错了"`。core ABI 布局与 Ok 态一致。
+    const PROBE_RESULT_ERR_WAT: &str = r#"
+        (component
+            (type $bridge-iface (instance
+                (type $res (result string (error string)))
+                (export "res" (type (eq 0)))
+                (type $res-func (func (param "res" 1)))
+                (export "record-result" (func (type 2)))))
+            (import "deskmat:host/bridge" (instance $bridge (type $bridge-iface)))
+            (alias export $bridge "res" (type $res-out))
+
+            (core module $mem-provider
+                (memory $mem 1)
+                (global $free (mut i32) (i32.const 128))
+                (data (i32.const 16) "出错了")
+                (data (i32.const 40) "\01\00\00\00\10\00\00\00\09\00\00\00")
+                (func $realloc (param i32 i32 i32 i32) (result i32)
+                    global.get $free
+                    local.get 2
+                    i32.add
+                    global.set $free
+                    global.get $free)
+                (export "memory" (memory $mem))
+                (export "realloc" (func $realloc)))
+
+            (core module $main
+                (import "mem" "memory" (memory $mem 1))
+                (import "bridge" "record-result" (func $record (param i32 i32 i32)))
+                (func $probe-result (result i32)
+                    (i32.const 1)
+                    (i32.const 16)
+                    (i32.const 9)
+                    (call $record)
+                    (i32.const 40))
+                (export "probe-result" (func $probe-result)))
+
+            (core instance $mem-provider (instantiate $mem-provider))
+            (alias core export $mem-provider "memory" (core memory $mem))
+            (alias core export $mem-provider "realloc" (core func $realloc))
+
+            (alias export $bridge "record-result" (func $record-comp))
+            (core func $record-lower (canon lower (func $record-comp) (memory $mem) (realloc $realloc) string-encoding=utf8))
+
+            (core instance $bridge-core (export "record-result" (func $record-lower)))
+            (core instance $main (instantiate $main
+                (with "mem" (instance $mem-provider))
+                (with "bridge" (instance $bridge-core))))
+
+            (alias core export $main "probe-result" (core func $probe-result-core))
+            (func $probe-result (result $res-out)
+                (canon lift (core func $probe-result-core) (memory $mem) (realloc $realloc) string-encoding=utf8))
+            (export "probe-result" (func $probe-result)))
+    "#;
+
+    #[test]
+    fn component_result_err_round_trips_through_host() -> wasmtime::Result<()> {
+        let runtime = ProbeRuntime::new()?;
+        let guest = wat::parse_str(PROBE_RESULT_ERR_WAT)?;
+
+        let (result, received) = runtime.probe_result(&guest)?;
+
+        let expected: Result<String, String> = Err("出错了".to_string());
+        assert_eq!(received, vec![expected.clone()]);
         assert_eq!(result, expected);
         Ok(())
     }
