@@ -25,11 +25,13 @@ use crate::plugin_context::NullPluginContext;
 use crate::plugin_registry::PluginRegistry;
 use deskmat_core::appbar::AppBarHost;
 use deskmat_core::bus::{AppEvent, EventBus, EventPublisher, EventSubscriber, PluginActivated};
-use deskmat_core::config::ConfigStore;
+use deskmat_core::config::{ConfigChangeSubscriber, ConfigStore};
 use deskmat_core::dispatch::{
     AppBarHandle, AppBarId, SurfaceHandle, SurfaceId, UiDispatcher, UiHost,
 };
 use deskmat_core::error::{Error, Result};
+use deskmat_core::lifecycle::{AppState, StateMachine};
+use deskmat_core::plugin::HookFailure;
 use deskmat_core::single_instance::{AppIntent, SingleInstanceGuard};
 use deskmat_core::surface::Surface;
 use deskmat_core::theme::ThemeSource;
@@ -38,7 +40,8 @@ use deskmat_platform_win32::{RegistryThemeSource, Win32AppBar, Win32UiDispatcher
 use std::sync::Arc;
 use std::time::Instant;
 use windows::Win32::UI::WindowsAndMessaging::{
-    DispatchMessageW, GetMessageW, TranslateMessage, MSG,
+    DispatchMessageW, GetMessageW, TranslateMessage, MSG, PBT_APMRESUMEAUTOMATIC,
+    PBT_APMRESUMESUSPEND, PBT_APMSUSPEND, WM_POWERBROADCAST,
 };
 
 /// appbar 厚度（物理像素，接近 Win11 任务栏的 48px）。
@@ -99,6 +102,10 @@ pub struct App {
     theme_source: Box<dyn ThemeSource>,
     /// 配置存储（生产为文件实现；schema 校验包装层与消费方待接入）。
     config: Box<dyn ConfigStore>,
+    /// 应用生命周期状态机；启动完成后进入 Running，电源挂起/恢复在其上转换。
+    lifecycle: StateMachine,
+    /// 配置变更订阅队列；消息循环每轮排空并派发到注册表适配器。
+    config_subscriber: Box<dyn ConfigChangeSubscriber>,
     /// 已加载 / 失败插件注册表，用于把转发意图目标映射到插件（B4.2）。
     registry: PluginRegistry,
     /// 事件总线。
@@ -163,6 +170,8 @@ impl App {
         // 事件总线与本实例订阅队列：发布的事件经订阅队列泵到注册表适配器。
         let bus = Arc::new(EventBus::new());
         let subscriber = bus.subscribe();
+        // 配置变更订阅队列：与事件队列并列，在消息循环每轮排空派发。
+        let config_subscriber = config.subscribe();
 
         Ok(Self {
             host,
@@ -171,6 +180,8 @@ impl App {
             appbar_id,
             theme_source: Box::new(RegistryThemeSource::new()),
             config,
+            lifecycle: StateMachine::new(),
+            config_subscriber,
             registry,
             bus,
             subscriber,
@@ -206,6 +217,9 @@ impl App {
             .surface_mut(self.surface_id)
             .ok_or_else(|| Error::InvalidState("surface 不存在".into()))?
             .show()?;
+
+        // 启动收尾：状态机由 Starting 转入 Running；挂起/恢复钩子随后的电源消息触发。
+        self.transition_lifecycle(AppState::Running)?;
 
         self.publish(AppEvent::ThemeChanged);
 
@@ -267,7 +281,8 @@ impl App {
     /// 排空订阅队列，把待处理事件转交给注册表派发（事件泵调用点）。
     ///
     /// 目前在 UI 线程消息循环内同步排空；后台订阅泵线程与跨线程投递随 F3 调度模型接线。
-    /// 适配器失败由注册表归集为 `HookFailure`，这里落一条告警；结构化失败日志（C3.3）待补。
+    /// `ThemeChanged` 会经注册表同时触发 `on_app_event` 与 `on_theme_changed`，适配器失败由
+    /// 注册表归集为 `HookFailure`，这里逐条落告警；结构化失败日志（C3.3）待补。
     fn dispatch_pending_events(&mut self) {
         while let Some(event) = self.subscriber.try_recv() {
             let failures = self.registry.dispatch_event(&event);
@@ -276,9 +291,57 @@ impl App {
                     plugin = %failure.plugin_id,
                     hook = failure.hook.as_str(),
                     error = %failure.error,
-                    "插件事件钩子失败"
+                    "插件事件/生命周期钩子失败"
                 );
             }
+        }
+    }
+
+    /// 排空配置变更订阅队列，把每条变更转交注册表派发给适配器。
+    ///
+    /// 与事件队列同在 UI 线程消息循环里非阻塞排空；派发顺序与订阅队列顺序一致。
+    fn dispatch_config_changes(&mut self) {
+        let failures = drain_config_changes(self.config_subscriber.as_mut(), &mut self.registry);
+        for failure in failures {
+            tracing::warn!(
+                plugin = %failure.plugin_id,
+                hook = failure.hook.as_str(),
+                error = %failure.error,
+                "插件配置变更钩子失败"
+            );
+        }
+    }
+
+    /// 在状态机上执行一次生命周期转换，并在挂起 / 恢复转换成功后触发对应插件钩子。
+    fn transition_lifecycle(&mut self, next: AppState) -> Result<()> {
+        let failures = apply_lifecycle_transition(&mut self.lifecycle, &mut self.registry, next)?;
+        for failure in failures {
+            tracing::warn!(
+                plugin = %failure.plugin_id,
+                hook = failure.hook.as_str(),
+                error = %failure.error,
+                "插件挂起/恢复生命周期钩子失败"
+            );
+        }
+        Ok(())
+    }
+
+    /// 处理窗口收到的电源广播：运行中挂起、挂起中恢复才触发状态转换。
+    fn handle_power_broadcast(&mut self, event: u32) {
+        match event {
+            PBT_APMSUSPEND if self.lifecycle.state() == AppState::Running => {
+                if let Err(err) = self.transition_lifecycle(AppState::Suspended) {
+                    tracing::warn!(error = %err, "进入挂起状态失败");
+                }
+            }
+            PBT_APMRESUMEAUTOMATIC | PBT_APMRESUMESUSPEND
+                if self.lifecycle.state() == AppState::Suspended =>
+            {
+                if let Err(err) = self.transition_lifecycle(AppState::Running) {
+                    tracing::warn!(error = %err, "从挂起恢复失败");
+                }
+            }
+            _ => {}
         }
     }
 
@@ -329,8 +392,12 @@ impl App {
                 }
                 // 事件泵调用点：排空订阅队列并派发给注册表适配器（后台线程化随 F3 接线）。
                 self.dispatch_pending_events();
+                self.dispatch_config_changes();
                 if !GetMessageW(&mut msg, None, 0, 0).as_bool() {
                     break;
+                }
+                if msg.message == WM_POWERBROADCAST {
+                    self.handle_power_broadcast(msg.wParam.0 as u32);
                 }
                 let _ = TranslateMessage(&msg);
                 DispatchMessageW(&msg);
@@ -388,9 +455,124 @@ fn drop_delta(current: usize, last: usize) -> Option<usize> {
     (current > last).then(|| current - last)
 }
 
+/// 推进生命周期状态机，并在进入挂起 / 从挂起恢复时派发对应插件钩子。
+///
+/// 转换非法时返回错误且不触发钩子；未挂载条目由注册表跳过，适配器失败归集为 [`HookFailure`]。
+fn apply_lifecycle_transition(
+    lifecycle: &mut StateMachine,
+    registry: &mut PluginRegistry,
+    next: AppState,
+) -> Result<Vec<HookFailure>> {
+    let previous = lifecycle.state();
+    lifecycle.transition(next)?;
+    let failures = match (previous, next) {
+        (AppState::Running, AppState::Suspended) => registry.dispatch_suspend(),
+        (AppState::Suspended, AppState::Running) => registry.dispatch_resume(),
+        _ => Vec::new(),
+    };
+    Ok(failures)
+}
+
+/// 非阻塞排空配置变更订阅队列，逐条派发到注册表并汇总钩子失败。
+fn drain_config_changes(
+    subscriber: &mut dyn ConfigChangeSubscriber,
+    registry: &mut PluginRegistry,
+) -> Vec<HookFailure> {
+    let mut failures = Vec::new();
+    while let Some(change) = subscriber.try_recv() {
+        failures.extend(registry.dispatch_config_changed(&change));
+    }
+    failures
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use deskmat_core::config::ConfigChange;
+    use deskmat_core::plugin::{
+        LoadOutcome, LoadReport, Manifest, Plugin, PluginContext, PluginHook,
+    };
+    use deskmat_core::testing::FakeConfigStore;
+    use std::any::Any;
+    use std::fs;
+    use std::path::PathBuf;
+    use std::sync::Mutex;
+    use std::time::SystemTime;
+
+    /// 记录挂起 / 恢复 / 配置变更钩子调用的测试适配器。
+    struct RecordingPlugin {
+        manifest: Manifest,
+        calls: Arc<Mutex<Vec<String>>>,
+        fail_config: bool,
+    }
+
+    impl RecordingPlugin {
+        fn new(id: &str, calls: Arc<Mutex<Vec<String>>>) -> Self {
+            Self {
+                manifest: Manifest::new(id, "名称", "1.0.0", "icon.png"),
+                calls,
+                fail_config: false,
+            }
+        }
+
+        fn failing_config(id: &str, calls: Arc<Mutex<Vec<String>>>) -> Self {
+            Self {
+                fail_config: true,
+                ..Self::new(id, calls)
+            }
+        }
+
+        fn record(&self, label: String) {
+            if let Ok(mut guard) = self.calls.lock() {
+                guard.push(label);
+            }
+        }
+    }
+
+    impl Plugin for RecordingPlugin {
+        fn manifest(&self) -> &Manifest {
+            &self.manifest
+        }
+
+        fn activate(&mut self, _ctx: &mut dyn PluginContext) -> Result<()> {
+            Ok(())
+        }
+
+        fn deactivate(&mut self) -> Result<()> {
+            Ok(())
+        }
+
+        fn on_suspend(&mut self) -> Result<()> {
+            self.record("suspend".to_string());
+            Ok(())
+        }
+
+        fn on_resume(&mut self) -> Result<()> {
+            self.record("resume".to_string());
+            Ok(())
+        }
+
+        fn on_config_changed(&mut self, change: &ConfigChange) -> Result<()> {
+            let value = change.new_value.as_deref().unwrap_or("");
+            self.record(format!("config:{}={value}", change.key));
+            if self.fail_config {
+                return Err(Error::InvalidArgument("模拟配置变更钩子失败".into()));
+            }
+            Ok(())
+        }
+
+        fn as_any(&mut self) -> &mut dyn Any {
+            self
+        }
+    }
+
+    fn test_dir(tag: &str) -> PathBuf {
+        let stamp = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        std::env::temp_dir().join(format!("deskmat-app-{tag}-{stamp}"))
+    }
 
     #[test]
     fn drop_delta_reports_growth_only() {
@@ -398,5 +580,130 @@ mod tests {
         assert_eq!(drop_delta(3, 0), Some(3));
         assert_eq!(drop_delta(3, 3), None);
         assert_eq!(drop_delta(5, 3), Some(2));
+    }
+
+    #[test]
+    fn lifecycle_transition_dispatches_suspend_and_resume_once() {
+        let root = test_dir("lifecycle");
+        let mut report = LoadReport::new();
+        report.push(LoadOutcome::Loaded(Manifest::new(
+            "clock", "时钟", "1.0.0", "icon.png",
+        )));
+        let mut registry = PluginRegistry::from_report(report, &root);
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        assert!(registry
+            .attach_adapter(
+                "clock",
+                Box::new(RecordingPlugin::new("clock", Arc::clone(&calls)))
+            )
+            .is_ok());
+
+        let mut lifecycle = StateMachine::new();
+        assert!(
+            apply_lifecycle_transition(&mut lifecycle, &mut registry, AppState::Running).is_ok()
+        );
+        assert_eq!(lifecycle.state(), AppState::Running);
+        assert!(calls.lock().is_ok_and(|guard| guard.is_empty()));
+
+        assert!(
+            apply_lifecycle_transition(&mut lifecycle, &mut registry, AppState::Suspended).is_ok()
+        );
+        assert_eq!(lifecycle.state(), AppState::Suspended);
+
+        // 重复挂起是非法转换：返回错误且不再触发钩子。
+        assert!(
+            apply_lifecycle_transition(&mut lifecycle, &mut registry, AppState::Suspended).is_err()
+        );
+        assert_eq!(lifecycle.state(), AppState::Suspended);
+
+        assert!(
+            apply_lifecycle_transition(&mut lifecycle, &mut registry, AppState::Running).is_ok()
+        );
+        assert_eq!(lifecycle.state(), AppState::Running);
+
+        let recorded = calls.lock().map(|guard| guard.clone()).unwrap_or_default();
+        assert_eq!(recorded, vec!["suspend".to_string(), "resume".to_string()]);
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn config_subscription_drains_changes_to_plugins() {
+        let root = test_dir("config");
+        let mut report = LoadReport::new();
+        report.push(LoadOutcome::Loaded(Manifest::new(
+            "clock", "时钟", "1.0.0", "icon.png",
+        )));
+        let mut registry = PluginRegistry::from_report(report, &root);
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        assert!(registry
+            .attach_adapter(
+                "clock",
+                Box::new(RecordingPlugin::new("clock", Arc::clone(&calls)))
+            )
+            .is_ok());
+
+        let mut store = FakeConfigStore::new();
+        let mut subscriber = store.subscribe();
+        assert!(store.set("theme_mode", "dark".to_string()).is_ok());
+        assert!(store.set("language", "zh".to_string()).is_ok());
+
+        let failures = drain_config_changes(subscriber.as_mut(), &mut registry);
+        assert!(failures.is_empty());
+        assert!(subscriber.try_recv().is_none(), "队列应已排空");
+
+        let recorded = calls.lock().map(|guard| guard.clone()).unwrap_or_default();
+        assert_eq!(
+            recorded,
+            vec![
+                "config:theme_mode=dark".to_string(),
+                "config:language=zh".to_string()
+            ]
+        );
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn config_drain_collects_failure_and_continues_other_plugins() {
+        let root = test_dir("config-fail");
+        let mut report = LoadReport::new();
+        for id in ["clock", "weather"] {
+            report.push(LoadOutcome::Loaded(Manifest::new(
+                id, "名称", "1.0.0", "icon.png",
+            )));
+        }
+        let mut registry = PluginRegistry::from_report(report, &root);
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        assert!(registry
+            .attach_adapter(
+                "clock",
+                Box::new(RecordingPlugin::new("clock", Arc::clone(&calls)))
+            )
+            .is_ok());
+        assert!(registry
+            .attach_adapter(
+                "weather",
+                Box::new(RecordingPlugin::failing_config(
+                    "weather",
+                    Arc::clone(&calls)
+                ))
+            )
+            .is_ok());
+
+        let mut store = FakeConfigStore::new();
+        let mut subscriber = store.subscribe();
+        assert!(store.set("theme_mode", "dark".to_string()).is_ok());
+
+        let failures = drain_config_changes(subscriber.as_mut(), &mut registry);
+        assert_eq!(failures.len(), 1);
+        assert_eq!(failures[0].plugin_id, "weather");
+        assert_eq!(failures[0].hook, PluginHook::OnConfigChanged);
+        assert!(failures[0].error.contains("模拟配置变更钩子失败"));
+
+        let recorded = calls.lock().map(|guard| guard.clone()).unwrap_or_default();
+        assert!(recorded.contains(&"config:theme_mode=dark".to_string()));
+
+        let _ = fs::remove_dir_all(&root);
     }
 }

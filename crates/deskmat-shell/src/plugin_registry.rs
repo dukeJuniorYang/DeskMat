@@ -7,6 +7,7 @@
 use std::path::Path;
 
 use deskmat_core::bus::AppEvent;
+use deskmat_core::config::ConfigChange;
 use deskmat_core::permission::MemoryAuthorizer;
 use deskmat_core::plugin::{
     HookFailure, LoadFailure, LoadReport, Manifest, Plugin, PluginContext, PluginHook,
@@ -252,12 +253,64 @@ impl PluginRegistry {
         failures
     }
 
+    /// 逐个通知已挂载适配器进入挂起；任一钩子失败记入 [`HookFailure`]，不中断其余条目。
+    ///
+    /// 尚未挂载适配器的条目跳过。触发源为 App 电源广播（挂起）经生命周期状态机转换。
+    pub fn dispatch_suspend(&mut self) -> Vec<HookFailure> {
+        self.dispatch_lifecycle_hook(PluginHook::OnSuspend, |adapter| adapter.on_suspend())
+    }
+
+    /// 逐个通知已挂载适配器从挂起恢复；任一钩子失败记入 [`HookFailure`]，不中断其余条目。
+    ///
+    /// 尚未挂载适配器的条目跳过。触发源为 App 电源广播（恢复）经生命周期状态机转换。
+    pub fn dispatch_resume(&mut self) -> Vec<HookFailure> {
+        self.dispatch_lifecycle_hook(PluginHook::OnResume, |adapter| adapter.on_resume())
+    }
+
+    /// 把配置变更逐个派发给已挂载适配器；任一钩子失败记入 [`HookFailure`]，不中断其余条目。
+    ///
+    /// 尚未挂载适配器的条目跳过。触发源为配置变更订阅队列排空。
+    pub fn dispatch_config_changed(&mut self, change: &ConfigChange) -> Vec<HookFailure> {
+        self.dispatch_lifecycle_hook(PluginHook::OnConfigChanged, |adapter| {
+            adapter.on_config_changed(change)
+        })
+    }
+
+    /// 逐个通知已挂载适配器主题已切换；任一钩子失败记入 [`HookFailure`]，不中断其余条目。
+    ///
+    /// 尚未挂载适配器的条目跳过。由 `ThemeChanged` 事件经 [`dispatch_event`] 联动触发。
+    pub fn dispatch_theme_changed(&mut self) -> Vec<HookFailure> {
+        self.dispatch_lifecycle_hook(PluginHook::OnThemeChanged, |adapter| {
+            adapter.on_theme_changed()
+        })
+    }
+
+    /// 次要生命周期钩子的统一批量派发：按登记顺序调用、跳过未挂载条目、汇总失败。
+    fn dispatch_lifecycle_hook(
+        &mut self,
+        hook: PluginHook,
+        mut call: impl FnMut(&mut dyn Plugin) -> deskmat_core::Result<()>,
+    ) -> Vec<HookFailure> {
+        let mut failures = Vec::new();
+        for entry in &mut self.entries {
+            let plugin_id = entry.id().to_string();
+            let Some(adapter) = entry.adapter.as_mut() else {
+                continue;
+            };
+            if let Err(err) = call(adapter.as_mut()) {
+                failures.push(HookFailure::new(plugin_id, hook, err.to_string()));
+            }
+        }
+        failures
+    }
+
     /// 把类型化事件派发给已挂载适配器（A3.1 事件目录）。
     ///
     /// 定向事件（`PluginActivated` / `PluginPreviewRequested`）只投给负载指定的插件；其余
     /// 事件广播给全部已挂载适配器。单条适配器失败记入 [`HookFailure`]，不中断其余条目；
     /// 未登记 id、未挂载适配器的条目跳过且不记失败（与 `activate_one` 语义一致）。
-    #[allow(dead_code)] // 运行时事件订阅接线后启用
+    /// `ThemeChanged` 在广播事件后还会触发次要生命周期钩子 [`Plugin::on_theme_changed`]，
+    /// 对应失败以 [`PluginHook::OnThemeChanged`] 记入同一批 [`HookFailure`]。
     pub fn dispatch_event(&mut self, event: &AppEvent) -> Vec<HookFailure> {
         let mut failures = Vec::new();
         match event {
@@ -266,6 +319,12 @@ impl PluginRegistry {
             }
             AppEvent::PluginPreviewRequested(target) => {
                 self.dispatch_one(&target.plugin_id, event, &mut failures);
+            }
+            AppEvent::ThemeChanged => {
+                for entry in &mut self.entries {
+                    Self::dispatch_entry(entry, event, &mut failures);
+                }
+                failures.extend(self.dispatch_theme_changed());
             }
             _ => {
                 for entry in &mut self.entries {
@@ -307,6 +366,7 @@ impl PluginRegistry {
 mod tests {
     use super::*;
     use deskmat_core::bus::{AppEvent, CustomEvent, PluginActivated, PluginPreviewRequested};
+    use deskmat_core::config::ConfigChange;
     use deskmat_core::error::Error;
     use deskmat_core::plugin::{
         LoadFailure, LoadOutcome, Manifest, Plugin, PluginContext, PluginHook, PluginStorage,
@@ -418,6 +478,58 @@ mod tests {
         fn as_any(&mut self) -> &mut dyn Any {
             self
         }
+    }
+
+    /// 四类次要生命周期钩子均报错的测试适配器，用于覆盖 HookFailure 归集。
+    struct SecondaryHookFailingPlugin {
+        manifest: Manifest,
+    }
+
+    impl Plugin for SecondaryHookFailingPlugin {
+        fn manifest(&self) -> &Manifest {
+            &self.manifest
+        }
+
+        fn activate(&mut self, _ctx: &mut dyn PluginContext) -> deskmat_core::Result<()> {
+            Ok(())
+        }
+
+        fn deactivate(&mut self) -> deskmat_core::Result<()> {
+            Ok(())
+        }
+
+        fn on_suspend(&mut self) -> deskmat_core::Result<()> {
+            Err(Error::InvalidArgument("模拟挂起失败".into()))
+        }
+
+        fn on_resume(&mut self) -> deskmat_core::Result<()> {
+            Err(Error::InvalidArgument("模拟恢复失败".into()))
+        }
+
+        fn on_config_changed(&mut self, _change: &ConfigChange) -> deskmat_core::Result<()> {
+            Err(Error::InvalidArgument("模拟配置变更失败".into()))
+        }
+
+        fn on_theme_changed(&mut self) -> deskmat_core::Result<()> {
+            Err(Error::InvalidArgument("模拟主题切换失败".into()))
+        }
+
+        fn as_any(&mut self) -> &mut dyn Any {
+            self
+        }
+    }
+
+    /// 从注册表中取出指定 id 的 `FakePlugin` 以便断言记录。
+    fn fake_plugin_mut<'a>(
+        registry: &'a mut PluginRegistry,
+        id: &str,
+    ) -> Option<&'a mut FakePlugin> {
+        registry
+            .entries
+            .iter_mut()
+            .find(|entry| entry.id() == id)
+            .and_then(|entry| entry.adapter.as_mut())
+            .and_then(|adapter| adapter.as_any().downcast_mut::<FakePlugin>())
     }
 
     fn test_dir(tag: &str) -> std::path::PathBuf {
@@ -873,6 +985,153 @@ mod tests {
             return;
         };
         assert_eq!(clock.deactivations(), 1);
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn secondary_hooks_batch_dispatch_to_mounted_adapters() {
+        let root = test_dir("secondary-ok");
+        let mut report = LoadReport::new();
+        report.push(LoadOutcome::Loaded(manifest("clock")));
+        report.push(LoadOutcome::Loaded(manifest("weather")));
+        report.push(LoadOutcome::Loaded(manifest("notes")));
+        let mut registry = PluginRegistry::from_report(report, &root);
+
+        assert!(registry
+            .attach_adapter("clock", Box::new(FakePlugin::new(manifest("clock"))))
+            .is_ok());
+        assert!(registry
+            .attach_adapter("weather", Box::new(FakePlugin::new(manifest("weather"))))
+            .is_ok());
+
+        let change = ConfigChange::new(
+            "theme_mode",
+            Some("light".to_string()),
+            Some("dark".to_string()),
+        );
+        assert!(registry.dispatch_suspend().is_empty());
+        assert!(registry.dispatch_resume().is_empty());
+        assert!(registry.dispatch_config_changed(&change).is_empty());
+        assert!(registry.dispatch_theme_changed().is_empty());
+
+        for id in ["clock", "weather"] {
+            let Some(plugin) = fake_plugin_mut(&mut registry, id) else {
+                let _ = fs::remove_dir_all(&root);
+                return;
+            };
+            assert_eq!(plugin.suspends(), 1, "{id} 应收到一次挂起钩子");
+            assert_eq!(plugin.resumes(), 1, "{id} 应收到一次恢复钩子");
+            assert_eq!(plugin.config_changes().len(), 1, "{id} 应收到一次配置变更");
+            assert_eq!(plugin.config_changes().first(), Some(&change));
+            assert_eq!(plugin.theme_changes(), 1, "{id} 应收到一次主题切换钩子");
+        }
+
+        let notes = registry
+            .entries
+            .iter()
+            .find(|entry| entry.id() == "notes")
+            .and_then(|entry| entry.adapter.as_ref());
+        assert!(notes.is_none(), "未挂载条目应被批量派发跳过");
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn secondary_hooks_collect_failures_without_aborting_others() {
+        let root = test_dir("secondary-fail");
+        let mut report = LoadReport::new();
+        report.push(LoadOutcome::Loaded(manifest("clock")));
+        report.push(LoadOutcome::Loaded(manifest("weather")));
+        let mut registry = PluginRegistry::from_report(report, &root);
+        assert!(registry
+            .attach_adapter("clock", Box::new(FakePlugin::new(manifest("clock"))))
+            .is_ok());
+        assert!(registry
+            .attach_adapter(
+                "weather",
+                Box::new(SecondaryHookFailingPlugin {
+                    manifest: manifest("weather"),
+                })
+            )
+            .is_ok());
+
+        let cases = [
+            (
+                registry.dispatch_suspend(),
+                PluginHook::OnSuspend,
+                "模拟挂起失败",
+            ),
+            (
+                registry.dispatch_resume(),
+                PluginHook::OnResume,
+                "模拟恢复失败",
+            ),
+            (
+                registry.dispatch_config_changed(&ConfigChange::new("k", None, Some("v".into()))),
+                PluginHook::OnConfigChanged,
+                "模拟配置变更失败",
+            ),
+            (
+                registry.dispatch_theme_changed(),
+                PluginHook::OnThemeChanged,
+                "模拟主题切换失败",
+            ),
+        ];
+        for (failures, expected_hook, expected_error) in cases {
+            assert_eq!(failures.len(), 1, "每次批量派发应只归集失败条目");
+            let failure = &failures[0];
+            assert_eq!(failure.plugin_id, "weather");
+            assert_eq!(failure.hook, expected_hook);
+            assert!(failure.error.contains(expected_error));
+        }
+
+        // 报错适配器不中断其余条目：clock 四类钩子均收到一次。
+        let Some(clock) = fake_plugin_mut(&mut registry, "clock") else {
+            let _ = fs::remove_dir_all(&root);
+            return;
+        };
+        assert_eq!(clock.suspends(), 1);
+        assert_eq!(clock.resumes(), 1);
+        assert_eq!(clock.config_changes().len(), 1);
+        assert_eq!(clock.theme_changes(), 1);
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn theme_changed_event_also_dispatches_theme_hook_and_collects_failure() {
+        let root = test_dir("theme-event");
+        let mut report = LoadReport::new();
+        report.push(LoadOutcome::Loaded(manifest("clock")));
+        report.push(LoadOutcome::Loaded(manifest("weather")));
+        let mut registry = PluginRegistry::from_report(report, &root);
+        assert!(registry
+            .attach_adapter("clock", Box::new(FakePlugin::new(manifest("clock"))))
+            .is_ok());
+        assert!(registry
+            .attach_adapter(
+                "weather",
+                Box::new(SecondaryHookFailingPlugin {
+                    manifest: manifest("weather"),
+                })
+            )
+            .is_ok());
+
+        let failures = registry.dispatch_event(&AppEvent::ThemeChanged);
+        assert_eq!(failures.len(), 1, "主题钩子失败应归集到事件派发结果");
+        let failure = &failures[0];
+        assert_eq!(failure.plugin_id, "weather");
+        assert_eq!(failure.hook, PluginHook::OnThemeChanged);
+        assert!(failure.error.contains("模拟主题切换失败"));
+
+        // 失败适配器不影响其余条目：clock 同时收到事件与主题钩子。
+        let Some(clock) = fake_plugin_mut(&mut registry, "clock") else {
+            let _ = fs::remove_dir_all(&root);
+            return;
+        };
+        assert_eq!(clock.events(), &[AppEvent::ThemeChanged]);
+        assert_eq!(clock.theme_changes(), 1);
 
         let _ = fs::remove_dir_all(&root);
     }

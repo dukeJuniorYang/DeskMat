@@ -692,6 +692,12 @@ mod tests {
         let mut plugin = FakePlugin::new(manifest);
         let mut ctx = FakePluginContext::new();
         plugin_contract(&mut plugin, &mut ctx);
+
+        assert_eq!(plugin.suspends(), 1, "替身应记录挂起调用");
+        assert_eq!(plugin.resumes(), 1, "替身应记录恢复调用");
+        assert_eq!(plugin.config_changes().len(), 1, "替身应记录配置变更");
+        assert_eq!(plugin.config_changes()[0].key, "theme");
+        assert_eq!(plugin.theme_changes(), 1, "替身应记录主题切换调用");
     }
 
     #[test]

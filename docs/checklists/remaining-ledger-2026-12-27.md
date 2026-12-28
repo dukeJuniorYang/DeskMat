@@ -125,15 +125,15 @@
 | C2.2 未授权拒绝 | `PermissionDecision::Denied`，映射 `PermissionDenied` | 运行时接入后验证不崩溃 |
 | C2.3 拒绝不重复弹窗 | `PermissionState::Denied` 粘性 | 弹窗触发随 UI 接入 |
 | C2.4 权限可撤销 | `revoke` 立即清除状态 | 撤销后即时生效联动随 UI / 运行时 |
-| C3.1 钩子齐全 | `Plugin` trait 含 activate/deactivate/on_suspend/on_resume/on_config_changed/on_theme_changed | 运行时生命周期接线 |
+| C3.1 钩子齐全 | `Plugin` trait 含 activate/deactivate/on_suspend/on_resume/on_config_changed/on_theme_changed；注册表已提供次要钩子批量派发与 `ThemeChanged` 事件联动；App 状态机启动进入 Running、监听 `WM_POWERBROADCAST` 在挂起/恢复转换时触发 `on_suspend`/`on_resume`，消息循环每轮排空配置订阅触发 `on_config_changed` | WASM 侧次要钩子转发 |
 | C3.2 钩子有超时 | `HOOK_TIMEOUT` 5s 常量 | 中断计时随运行时 |
-| C3.3 钩子失败可观测 | `HookFailure` 承载 id/钩子名/错误 | 日志挂载 plugin_id 随运行时 |
+| C3.3 钩子失败可观测 | `HookFailure` 承载 id/钩子名/错误；激活/停用/事件/次要钩子批量派发均归集失败并在 App 泵落告警 | 结构化失败日志字段随运行时补齐 |
 | C6.1 单插件失败不阻塞 | 扫描器单目录失败入 `LoadReport::failed`，不中断批次 | 真实加载后 appbar 显示待 UI |
 | C6.2 失败可定位 | `LoadFailure` 携来源/id/原因 | 同上 |
 | C7.2 不兼容降级 | 兼容规则与拒绝状态模型就位 | 图标禁用态并说明原因随 UI 落地 |
 | D3.1 配置带版本号 | `VersionedConfig.version` + 文件信封 `configVersion` | 后续 v2 版本演进 |
 | D3.3 迁移失败可回退 | 工作副本迁移、失败不改原值；shell 回退空默认、不覆写原文件 | 损坏 JSON `.bak` 由 D6.2 兜底 |
-| D4.1 变更可订阅（1s SLA） | `ConfigStore::subscribe` 通道 + 同步推送 | 跨线程 / UI 派发后验证时效 |
+| D4.1 变更可订阅（1s SLA） | `ConfigStore::subscribe` 通道 + 同步推送；App 构建时持有订阅队列，UI 线程消息循环每轮非阻塞排空并派发 `on_config_changed` | 后台订阅泵线程与 1s SLA 实测 |
 | D5.1 物理隔离 | 命名空间 + `FilePluginStorage` 目录隔离 | 真实跨目录读取验证随插件运行时 |
 | D5.2 有配额 | `check_storage_quota` 50MiB + shell 写入前统计拒绝超额 | 面板级提示待 UI |
 | D5.3 卸载清理 | `cleanup_plugin_dirs` 删 `data\<id>`/`cache\<id>`，缺目录容忍 | 卸载触发动作 / 安装源目录删除待卸载流程 |
@@ -202,8 +202,8 @@
 ## 五、阻塞面归类
 
 ### 阻塞面 R1：插件运行时（WASM/IPC 实例化与生命周期）
-**缺口**：WIT 组件模型绑定、跨边界严格 UTF-8 / 结果缓冲区所有权 / 类型编解码、epoch 中断与内存/CPU 配额计量、后台订阅泵线程与跨线程投递随 F3 调度模型接线、L0/L2/L3 分层适配器挂载、次要生命周期钩子（挂起 / 恢复 / 配置变更 / 主题切换）与调度联动、abort/爆内存/多插件互不影响的故障注入验证。
-**当前已有**：L1 wasmtime 引擎 / 模块 / 实例加载与 activate/deactivate 往返单测；燃料计量（`consume_fuel` + 单次调用预算，实例化前先注入预算）与陷阱归类（OutOfFuel/Interrupt→`Timeout`，其余 trap→`Plugin`），死循环/`unreachable` WAT 单测；Linker→Caller→Store 状态通路与计数宿主函数，实例间状态隔离单测；上下文挂载模型（ADR-0006，Store 持有 owned 转发器 + `attach_context` 接缝），`request_capability` / `notify` / `set_badge` / `set_progress` / `set_preview_actions` / `storage.set` / `storage.remove` / `storage.get` 经转发器转发，授予/拒绝/未装配 deny-by-default、通知与数值/按钮向量/存储写入删除读取到达录制上下文的 WAT 单测（出参走缓冲区 + 长度回写，覆盖命中/未命中/容量不足）；shell 装配层按插件 owned 上下文对齐：注册表条目装配 `HostPluginContext`（私有存储 + 权限检查点），挂载适配器时经 core `Plugin::attach_context` 接缝交付，含命名空间存储读写与 deny-by-default 注册表单测；core 类型化事件接缝 `Plugin::on_app_event(&AppEvent)`，注册表 `dispatch_event` 按广播 / 定向单目标派发并归集 `OnEvent` 钩子失败，含路由与失败不中断其余条目的单测；App 持有总线订阅队列，在 UI 线程消息循环内设 `dispatch_pending_events` 泵调用点排空到注册表，失败落告警；WASM 侧事件转发已落地：`AppEvent` 映射为骨架事件名 / 负载，写入固定槽位后调用 guest 可选导出 `on_event`（无负载 / 定向 / 自定义事件 WAT 单测，缺导出按空操作处理）；shell 装配接缝就位：L1 模块字节读取（`plugin.wasm`）、字节→适配器工厂端口 `PluginAdapterFactory` 与注册表 `attach_adapter_from_bytes` 挂载方法、生产 WASM 适配器工厂（壳层持复用 `WasmRuntime`）；启动期 `run()` 已接通 L1 装配管线：逐条目读字节 → 工厂实例化 → 挂载，资产读取 / 实例化失败归集 `LoadFailure` 且不中断批次；生命周期编排接线：启动批量激活、退出（App Drop）反向批量停用，失败归集 `HookFailure` 落告警，工厂替身 / 未知 id / 重复挂载 / 构造失败 / 停用失败路径有 shell 单测；后台泵线程与跨线程投递随 F3 接线；core `Plugin` 适配器 trait、`Manifest`、权限/钩子/配额决策模型。
+**缺口**：WIT 组件模型绑定、跨边界严格 UTF-8 / 结果缓冲区所有权 / 类型编解码、epoch 中断与内存/CPU 配额计量、后台订阅泵线程与跨线程投递随 F3 调度模型接线、L0/L2/L3 分层适配器挂载、次要生命周期钩子的 WASM 转发、abort/爆内存/多插件互不影响的故障注入验证。
+**当前已有**：L1 wasmtime 引擎 / 模块 / 实例加载与 activate/deactivate 往返单测；燃料计量（`consume_fuel` + 单次调用预算，实例化前先注入预算）与陷阱归类（OutOfFuel/Interrupt→`Timeout`，其余 trap→`Plugin`），死循环/`unreachable` WAT 单测；Linker→Caller→Store 状态通路与计数宿主函数，实例间状态隔离单测；上下文挂载模型（ADR-0006，Store 持有 owned 转发器 + `attach_context` 接缝），`request_capability` / `notify` / `set_badge` / `set_progress` / `set_preview_actions` / `storage.set` / `storage.remove` / `storage.get` 经转发器转发，授予/拒绝/未装配 deny-by-default、通知与数值/按钮向量/存储写入删除读取到达录制上下文的 WAT 单测（出参走缓冲区 + 长度回写，覆盖命中/未命中/容量不足）；shell 装配层按插件 owned 上下文对齐：注册表条目装配 `HostPluginContext`（私有存储 + 权限检查点），挂载适配器时经 core `Plugin::attach_context` 接缝交付，含命名空间存储读写与 deny-by-default 注册表单测；core 类型化事件接缝 `Plugin::on_app_event(&AppEvent)`，注册表 `dispatch_event` 按广播 / 定向单目标派发并归集 `OnEvent` 钩子失败，含路由与失败不中断其余条目的单测；次要生命周期钩子（挂起 / 恢复 / 配置变更 / 主题切换）在 core `Plugin` trait 有默认空实现，注册表新增 `dispatch_suspend` / `dispatch_resume` / `dispatch_config_changed` / `dispatch_theme_changed` 批量派发并归集对应 `HookFailure`，`ThemeChanged` 事件在广播后联动触发 `on_theme_changed`；`FakePlugin` 记录四类钩子调用，批量派发 / 失败不中断 / 事件联动均有 shell 单测；App 持有总线订阅队列，在 UI 线程消息循环内设 `dispatch_pending_events` 泵调用点排空到注册表，失败落告警；App 生命周期状态机接线：`App` 持有 `StateMachine` 与 `ConfigStore` 订阅队列，启动收尾由 Starting 转入 Running，消息循环处理 `WM_POWERBROADCAST` 在 Running→Suspended / Suspended→Running 合法转换时派发 `dispatch_suspend` / `dispatch_resume`（重复或非法转换不触发钩子），每轮非阻塞排空配置变更队列派发 `dispatch_config_changed`，两类 `HookFailure` 均落告警，shell 单测覆盖状态转换/非法转换/配置排空/失败不中断；`ConfigStore::subscribe` 队列与变更推送保持同步；WASM 侧事件转发已落地：`AppEvent` 映射为骨架事件名 / 负载，写入固定槽位后调用 guest 可选导出 `on_event`（无负载 / 定向 / 自定义事件 WAT 单测，缺导出按空操作处理）；shell 装配接缝就位：L1 模块字节读取（`plugin.wasm`）、字节→适配器工厂端口 `PluginAdapterFactory` 与注册表 `attach_adapter_from_bytes` 挂载方法、生产 WASM 适配器工厂（壳层持复用 `WasmRuntime`）；启动期 `run()` 已接通 L1 装配管线：逐条目读字节 → 工厂实例化 → 挂载，资产读取 / 实例化失败归集 `LoadFailure` 且不中断批次；生命周期编排接线：启动批量激活、退出（App Drop）反向批量停用，失败归集 `HookFailure` 落告警，工厂替身 / 未知 id / 重复挂载 / 构造失败 / 停用失败路径有 shell 单测；后台泵线程与跨线程投递随 F3 接线；core `Plugin` 适配器 trait、`Manifest`、权限/钩子/配额决策模型。
 **被阻塞条目**：
 - A1.2 双 rustc 版本互通验证
 - A1.3 插件崩溃隔离故障注入验证

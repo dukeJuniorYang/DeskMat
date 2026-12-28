@@ -26,7 +26,7 @@
 
 | 事件（`AppEvent` 变体） | 负载类型 | 负载字段 | 发布者 | 订阅者 | 当前接线状态 |
 |---|---|---|---|---|---|
-| `ThemeChanged` | 无（unit） | — | 外壳启动 / 主题变更轮询 | 界面刷新、插件主题钩子 | 总线已就位；实际订阅派发待 UI 层 |
+| `ThemeChanged` | 无（unit） | — | 外壳启动 / 主题变更轮询 | 界面刷新、插件 `on_app_event` 与 `on_theme_changed` 钩子 | 注册表 `dispatch_event(ThemeChanged)` 广播事件并触发次要生命周期钩子 `on_theme_changed`，失败归集为 `HookFailure`；App 订阅泵调用点排空并落告警，后台泵线程随 F3 接线 |
 | `DisplayChanged` | 无（unit） | — | 显示器 / DPI 变更监听 | 界面重排、AppBar 重定位 | 类型已定义；监听接线待后续 |
 | `QuitRequested` | 无（unit） | — | 用户退出动作 / 关闭消息 | 优雅关闭编排 | 总线已就位；关闭编排接线待后续 |
 | `PluginActivated(..)` | `PluginActivated` | `plugin_id: String` | 插件入口被点击 | 插件激活编排、界面反馈 | 注册表定向派发接缝已就位（单目标）；App 持有总线订阅队列并在 UI 线程泵调用点排空到注册表，后台泵线程与跨线程投递随 F3 接线 |

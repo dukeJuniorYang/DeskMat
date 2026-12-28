@@ -509,6 +509,10 @@ pub struct FakePlugin {
     activated: bool,
     events: Vec<AppEvent>,
     deactivations: usize,
+    suspends: usize,
+    resumes: usize,
+    config_changes: Vec<ConfigChange>,
+    theme_changes: usize,
 }
 
 impl FakePlugin {
@@ -519,6 +523,10 @@ impl FakePlugin {
             activated: false,
             events: Vec::new(),
             deactivations: 0,
+            suspends: 0,
+            resumes: 0,
+            config_changes: Vec::new(),
+            theme_changes: 0,
         }
     }
 
@@ -535,6 +543,26 @@ impl FakePlugin {
     /// 被停用的次数。
     pub fn deactivations(&self) -> usize {
         self.deactivations
+    }
+
+    /// 被挂起的次数。
+    pub fn suspends(&self) -> usize {
+        self.suspends
+    }
+
+    /// 从挂起恢复的次数。
+    pub fn resumes(&self) -> usize {
+        self.resumes
+    }
+
+    /// 收到的配置变更记录（按到达顺序）。
+    pub fn config_changes(&self) -> &[ConfigChange] {
+        &self.config_changes
+    }
+
+    /// 被触发主题切换钩子的次数。
+    pub fn theme_changes(&self) -> usize {
+        self.theme_changes
     }
 }
 
@@ -556,6 +584,26 @@ impl Plugin for FakePlugin {
 
     fn on_app_event(&mut self, event: &AppEvent) -> Result<()> {
         self.events.push(event.clone());
+        Ok(())
+    }
+
+    fn on_suspend(&mut self) -> Result<()> {
+        self.suspends += 1;
+        Ok(())
+    }
+
+    fn on_resume(&mut self) -> Result<()> {
+        self.resumes += 1;
+        Ok(())
+    }
+
+    fn on_config_changed(&mut self, change: &ConfigChange) -> Result<()> {
+        self.config_changes.push(change.clone());
+        Ok(())
+    }
+
+    fn on_theme_changed(&mut self) -> Result<()> {
+        self.theme_changes += 1;
         Ok(())
     }
 

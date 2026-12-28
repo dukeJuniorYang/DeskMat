@@ -11,6 +11,7 @@
 - **shell（组装层）**：注册表条目按插件装配 `HostPluginContext`（命名空间私有存储 + 权限检查点），挂载适配器时经 `attach_context` 接缝交付；`PluginRegistry::dispatch_event` 按广播 / 定向单目标派发事件，单条失败归集为 `OnEvent` 钩子记录且不中断其余条目；App 持有总线订阅队列，在 UI 线程消息循环内设事件泵调用点排空到注册表（后台泵线程与跨线程投递随 F3 调度模型接线）。
 - **plugin-wasm（插件引擎）**：事件跨边界骨架转发——`AppEvent` 映射为事件名 / 负载字符串，写入 guest 线性内存固定槽位后调用 guest 可选导出 `on_event(name_ptr, name_len, payload_ptr, payload_len)`；模块未提供处理函数时按空操作处理，无负载 / 定向 / 自定义事件均有 WAT 单测覆盖。
 - **shell（组装层）**：补 L1 插件资产字节读取（`plugin.wasm` 定位与读取、缺失/不可读归集为问题明细）；新增字节→适配器工厂端口 `PluginAdapterFactory` 与注册表 `attach_adapter_from_bytes` 挂载接缝，配套生产 WASM 适配器工厂（壳层持有复用 `WasmRuntime`）。启动期 `run()` 已接通 L1 装配管线：逐条目读字节 → 工厂实例化 → 挂载，读取 / 实例化失败归集 `LoadFailure` 且不中断批次。生命周期编排接线：启动时批量激活已挂载适配器，退出（`App` Drop）时反向批量停用，激活 / 停用失败归集 `HookFailure` 并落告警，不中断其余条目。L0/L2/L3 分层适配器挂载待各自 ABI 接线。
+- **shell（组装层）**：次要生命周期钩子批量派发与 App 调度接线——注册表补 `dispatch_suspend` / `dispatch_resume` / `dispatch_config_changed` / `dispatch_theme_changed`，按登记顺序广播到已挂载适配器并归集对应 `HookFailure`，不中断其余条目；总线 `ThemeChanged` 事件在通用事件派发后联动触发 `on_theme_changed`。App 持有生命周期状态机与配置订阅队列：启动进入 Running，监听 `WM_POWERBROADCAST` 在 Running↔Suspended 合法转换时派发 `dispatch_suspend` / `dispatch_resume`，消息循环每轮非阻塞排空配置变更队列派发 `dispatch_config_changed`，失败落告警；WASM 侧次要钩子跨边界转发仍待接线。
 
 ### 变更
 
