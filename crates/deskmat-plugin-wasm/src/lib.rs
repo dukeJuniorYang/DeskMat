@@ -19,6 +19,8 @@ use wasmtime::{
     StoreLimitsBuilder, Trap, TypedFunc,
 };
 
+mod component;
+
 /// 每次钩子调用允许消耗的燃料上限（A1.3 隔离，默认值；可经 [`RuntimeLimits`] 覆盖）。
 ///
 /// 燃料是 wasmtime 的执行预算： guest 代码耗尽预算会触发 [`Trap::OutOfFuel`]，

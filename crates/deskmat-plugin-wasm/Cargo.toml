@@ -10,7 +10,9 @@ description = "DeskMat L1 WASM 插件运行时：引擎/链接器/实例封装�
 deskmat-core.workspace = true
 # 最小特性面：仅保留运行时与 cranelift 编译器；关闭缓存（避免目录/option-ext MPL）、
 # profiling（避免 ittapi GPL/BSD 双授权）、gc/threads/backtrace 等骨架暂不需要的能力。
-wasmtime = { version = "52.0.1", default-features = false, features = ["runtime", "cranelift"] }
+# `component-model` 开启组件模型 API（Component / Linker / 类型 Lift/Lower），用于 WIT 字符串桥接；
+# 异步组件、GC、线程栈切换等能力仍关闭。
+wasmtime = { version = "52.0.1", default-features = false, features = ["runtime", "cranelift", "component-model"] }
 
 [dev-dependencies]
 deskmat-core = { workspace = true, features = ["testing"] }

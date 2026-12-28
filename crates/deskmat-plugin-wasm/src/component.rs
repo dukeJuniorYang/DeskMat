@@ -1,0 +1,245 @@
+//! 组件模型（WIT / WASI Preview 2）可行性桥接（ADR-0001 §6 决策 #2）。
+//!
+//! 本模块是 R1 接入组件模型的最小切口：在核心模块骨架（[`crate`] 根模块）之外，用
+//! wasmtime 组件模型 [`Linker`] 注册宿主函数，guest 经组件类型系统在边界上 lifted /
+//! lowered 传值。已打通 **字符串** 与 **字符串列表** 类型桥接；记录类型随后续迭代铺开，
+//! 见 ADR-0001 §11、ADR-0004 §6、ADR-0006。
+//!
+//! > spike 阶段与核心模块运行时隔离：独立引擎 / 组件 Linker / Store，不复用核心模块的
+//! > 缓冲区指针编解码（那一套是 core ABI；组件模型的字符串编解码由 canonical ABI 完成）。
+//!
+//! 本轮覆盖的方向：
+//! - guest→host：guest 把静态字符串 / 字符串列表经 `canon lower` 交给宿主函数，宿主侧以
+//!   `String` / `Vec<String>` 收到并记录；
+//! - guest→host 出参：guest 导出函数经 `canon lift` 把字符串 / 列表回传给宿主。
+//!
+//! 待后续迭代：host→guest 入参 lowering、记录类型（经 `bindgen!` 生成记录结构），以及
+//! 与真实插件上下文（权限 / 通知 / 私有存储）的装配对齐。
+
+#[cfg(test)]
+mod tests {
+    use wasmtime::component::{Component, Linker};
+    use wasmtime::{Engine, Store, StoreContextMut};
+
+    /// 组件桥接宿主状态：记录 guest 经组件模型传入的字符串 / 字符串列表，供断言。
+    ///
+    /// 归属模型与核心模块一致：每个组件实例独立一份状态，宿主函数只经此状态落数据，
+    /// 不直接持有上层借用（ADR-0006）。
+    #[derive(Default)]
+    struct ComponentState {
+        /// 组件模型字符串入参记录（按调用顺序追加）。
+        received: Vec<String>,
+        /// 组件模型字符串列表入参记录（按调用顺序追加）。
+        received_lists: Vec<Vec<String>>,
+    }
+
+    /// 组件模型探测运行时：引擎 + 组件 Linker。
+    ///
+    /// spike 阶段只承载探测用宿主函数；真实插件上下文接入后，再与核心模块的
+    /// [`crate::HostState`] 对齐为统一上下文装配模型。
+    struct ProbeRuntime {
+        engine: Engine,
+        linker: Linker<ComponentState>,
+    }
+
+    impl ProbeRuntime {
+        /// 创建引擎并在组件 Linker 上注册探测宿主函数。
+        fn new() -> wasmtime::Result<Self> {
+            let engine = Engine::new(&wasmtime::Config::default())?;
+            let mut linker: Linker<ComponentState> = Linker::new(&engine);
+
+            // 字符串入参宿主函数：返回值为 unit，只记录 guest 传入的字符串。
+            // 入参在宿主侧 lift 为 `String`；`(string) -> ()` 的 canonical core 签名为
+            // `(param i32 i32)`（串指针 / 长度），不涉及结果区。
+            linker.instance("deskmat:host/bridge")?.func_wrap(
+                "record-string",
+                |mut ctx: StoreContextMut<'_, ComponentState>,
+                 (input,): (String,)|
+                 -> Result<(), wasmtime::Error> {
+                    ctx.data_mut().received.push(input);
+                    Ok(())
+                },
+            )?;
+
+            // 字符串列表入参宿主函数：`(list<string>) -> ()`，core 签名同样为 `(ptr, len)`
+            // 对，列表元素在 guest 内存中按字符串对连续排布；宿主侧 lift 为 `Vec<String>`。
+            linker.instance("deskmat:host/bridge")?.func_wrap(
+                "record-list",
+                |mut ctx: StoreContextMut<'_, ComponentState>,
+                 (items,): (Vec<String>,)|
+                 -> Result<(), wasmtime::Error> {
+                    ctx.data_mut().received_lists.push(items);
+                    Ok(())
+                },
+            )?;
+
+            Ok(Self { engine, linker })
+        }
+
+        /// 加载一段组件字节，实例化后调用 `probe-string` 导出，返回导出串与记录的入参。
+        fn probe_string(&self, guest: &[u8]) -> wasmtime::Result<(String, Vec<String>)> {
+            let component = Component::new(&self.engine, guest)?;
+            let mut store = Store::new(&self.engine, ComponentState::default());
+            let instance = self.linker.instantiate(&mut store, &component)?;
+            let func = instance
+                .get_func(&mut store, "probe-string")
+                .ok_or_else(|| wasmtime::Error::msg("probe-string 导出缺失"))?;
+            let typed = func.typed::<(), (String,)>(&store)?;
+            let (result,) = typed.call(&mut store, ())?;
+            let received = store.data().received.clone();
+            Ok((result, received))
+        }
+
+        /// 加载一段组件字节，实例化后调用 `probe-list` 导出，返回导出列表与记录的列表入参。
+        fn probe_list(&self, guest: &[u8]) -> wasmtime::Result<(Vec<String>, Vec<Vec<String>>)> {
+            let component = Component::new(&self.engine, guest)?;
+            let mut store = Store::new(&self.engine, ComponentState::default());
+            let instance = self.linker.instantiate(&mut store, &component)?;
+            let func = instance
+                .get_func(&mut store, "probe-list")
+                .ok_or_else(|| wasmtime::Error::msg("probe-list 导出缺失"))?;
+            let typed = func.typed::<(), (Vec<String>,)>(&store)?;
+            let (result,) = typed.call(&mut store, ())?;
+            let received = store.data().received_lists.clone();
+            Ok((result, received))
+        }
+    }
+
+    /// 最小组件：guest 把静态字符串经 lowered 宿主函数交给 `record-string` 记录，
+    /// 再把同一条静态串经 lift 作为 `probe-string` 导出结果。
+    ///
+    /// 组件结构：
+    /// - 导入 `deskmat:host/bridge.record-string: (string) -> ()`；
+    /// - `mem-provider` 核心模块持有静态消息、memory 与 bump 分配器，先实例化并 alias 出
+    ///   memory / realloc，供导入函数的 `canon lower` 与导出函数的 `canon lift` 共用；
+    /// - 导入的组件函数经 `canon lower` 接到 main 核心模块的导入；main 导出经 `canon lift`
+    ///   接到组件导出。
+    const PROBE_STRING_WAT: &str = r#"
+        (component
+            (import "deskmat:host/bridge" (instance $bridge
+                (export "record-string" (func $record-comp (param "input" string)))))
+
+            (core module $mem-provider
+                (memory $mem 1)
+                (global $free (mut i32) (i32.const 128))
+                (data (i32.const 0) "你好DeskMat")
+                ;; 结果区 @128：字符串对 (ptr=0, len=13)，LE 两个 u32。
+                (data (i32.const 128) "\00\00\00\00\0d\00\00\00")
+                (func $realloc (param i32 i32 i32 i32) (result i32)
+                    global.get $free
+                    local.get 2
+                    i32.add
+                    global.set $free
+                    global.get $free)
+                (export "memory" (memory $mem))
+                (export "realloc" (func $realloc)))
+
+            (core module $main
+                (import "mem" "memory" (memory $mem 1))
+                (import "bridge" "record-string" (func $record (param i32 i32)))
+                (func $probe (result i32)
+                    (i32.const 0)
+                    (i32.const 13)
+                    (call $record)
+                    (i32.const 128))
+                (export "probe" (func $probe)))
+
+            (core instance $mem-provider (instantiate $mem-provider))
+            (alias core export $mem-provider "memory" (core memory $mem))
+            (alias core export $mem-provider "realloc" (core func $realloc))
+
+            (alias export $bridge "record-string" (func $record-comp))
+            (core func $record-lower (canon lower (func $record-comp) (memory $mem) (realloc $realloc) string-encoding=utf8))
+
+            (core instance $bridge-core (export "record-string" (func $record-lower)))
+            (core instance $main (instantiate $main
+                (with "mem" (instance $mem-provider))
+                (with "bridge" (instance $bridge-core))))
+
+            (alias core export $main "probe" (core func $probe-core))
+            (func $probe-string (result string)
+                (canon lift (core func $probe-core) (memory $mem) (realloc $realloc) string-encoding=utf8))
+            (export "probe-string" (func $probe-string)))
+    "#;
+
+    #[test]
+    fn component_string_round_trips_through_host() -> wasmtime::Result<()> {
+        let runtime = ProbeRuntime::new()?;
+        let guest = wat::parse_str(PROBE_STRING_WAT)?;
+
+        let (result, received) = runtime.probe_string(&guest)?;
+
+        assert_eq!(received, vec!["你好DeskMat".to_string()]);
+        assert_eq!(result, "你好DeskMat");
+        Ok(())
+    }
+
+    /// 列表内存布局（provider memory）：
+    /// - `@0`  `"apple"`（5 字节）；`@16` `"kiwi"`（4 字节）；
+    /// - `@32` 元素数组：两个字符串对 `(ptr, len)`，LE 连续排布；
+    /// - `@64` 列表头 `(elem-ptr=32, len=2)`；`@80` 结果区复制同一份列表头。
+    const PROBE_LIST_WAT: &str = r#"
+        (component
+            (import "deskmat:host/bridge" (instance $bridge
+                (export "record-list" (func $record-comp (param "items" (list string))))))
+
+            (core module $mem-provider
+                (memory $mem 1)
+                (global $free (mut i32) (i32.const 128))
+                (data (i32.const 0) "apple")
+                (data (i32.const 16) "kiwi")
+                (data (i32.const 32) "\00\00\00\00\05\00\00\00\10\00\00\00\04\00\00\00")
+                (data (i32.const 64) "\20\00\00\00\02\00\00\00")
+                (data (i32.const 80) "\20\00\00\00\02\00\00\00")
+                (func $realloc (param i32 i32 i32 i32) (result i32)
+                    global.get $free
+                    local.get 2
+                    i32.add
+                    global.set $free
+                    global.get $free)
+                (export "memory" (memory $mem))
+                (export "realloc" (func $realloc)))
+
+            (core module $main
+                (import "mem" "memory" (memory $mem 1))
+                (import "bridge" "record-list" (func $record (param i32 i32)))
+                (func $probe-list (result i32)
+                    (i32.const 32)
+                    (i32.const 2)
+                    (call $record)
+                    (i32.const 80))
+                (export "probe-list" (func $probe-list)))
+
+            (core instance $mem-provider (instantiate $mem-provider))
+            (alias core export $mem-provider "memory" (core memory $mem))
+            (alias core export $mem-provider "realloc" (core func $realloc))
+
+            (alias export $bridge "record-list" (func $record-comp))
+            (core func $record-lower (canon lower (func $record-comp) (memory $mem) (realloc $realloc) string-encoding=utf8))
+
+            (core instance $bridge-core (export "record-list" (func $record-lower)))
+            (core instance $main (instantiate $main
+                (with "mem" (instance $mem-provider))
+                (with "bridge" (instance $bridge-core))))
+
+            (alias core export $main "probe-list" (core func $probe-list-core))
+            (func $probe-list (result (list string))
+                (canon lift (core func $probe-list-core) (memory $mem) (realloc $realloc) string-encoding=utf8))
+            (export "probe-list" (func $probe-list)))
+    "#;
+
+    #[test]
+    fn component_list_round_trips_through_host() -> wasmtime::Result<()> {
+        let runtime = ProbeRuntime::new()?;
+        let guest = wat::parse_str(PROBE_LIST_WAT)?;
+
+        let (result, received) = runtime.probe_list(&guest)?;
+
+        assert_eq!(
+            received,
+            vec![vec!["apple".to_string(), "kiwi".to_string()]]
+        );
+        assert_eq!(result, vec!["apple".to_string(), "kiwi".to_string()]);
+        Ok(())
+    }
+}

@@ -29,7 +29,7 @@ ADR-0001 采纳混合分层：L1 插件跑在宿主进程内的 WASM 沙箱，�
 |---|---|---|
 | S-1 | `deskmat-core` 直接依赖只能是 `thiserror`，引擎不得进入 core | A6.1 |
 | S-2 | 每 crate 第三方直接依赖上限 6；优先控制传递依赖 | H5.1 |
-| S-3 | 依赖许可证必须落在白名单：MIT / Apache-2.0 / Apache-2.0 WITH LLVM-exception / Unicode-3.0 / Zlib | H5.2 |
+| S-3 | 依赖许可证必须落在白名单：MIT / Apache-2.0 / Apache-2.0 WITH LLVM-exception / Unicode-3.0 / Zlib / BSD-3-Clause（仅 `encoding_rs` 来源，见 §4.3） | H5.2 |
 | S-4 | unsafe 收口在平台层；引擎自身的 unsafe 不渗透到 core 决策层 | 分层铁律 |
 | S-5 | 引擎版本的 Rust 下限不得高于工作区 MSRV；抬升 MSRV 需显式记录 | A2 / H1 |
 
@@ -63,13 +63,13 @@ ADR-0001 采纳混合分层：L1 插件跑在宿主进程内的 WASM 沙箱，�
 
 ### 4.3 特性面裁剪
 
-骨架阶段关闭引擎暂不需要的特性，`default-features = false`，仅开启 `["runtime", "cranelift"]`：
+骨架阶段关闭引擎暂不需要的特性，`default-features = false`，开启 `["runtime", "cranelift", "component-model"]`：
 
 - 关闭缓存（剔除 `dirs-sys` / `option-ext` 的 MPL-2.0）；
 - 关闭 profiling（剔除 `ittapi` 的 GPL-2.0-only OR BSD-3-Clause 双授权）；
 - 关闭 gc / threads / backtrace 等暂不需要的能力。
 
-裁剪后剩余许可证为 `Apache-2.0 WITH LLVM-exception`（cranelift / wasmtime / pulley / regalloc2 / target-lexicon）与 `Zlib`（foldhash），已加入 `deny.toml` 白名单；未放行任何 GPL / MPL / BSD 单项许可证。
+裁剪后基础许可证为 `Apache-2.0 WITH LLVM-exception`（cranelift / wasmtime / pulley / regalloc2 / target-lexicon）与 `Zlib`（foldhash）；开启 `component-model` 后，canonical ABI 的 latin1↔UTF-8 转换内建依赖 `encoding_rs`（`(Apache-2.0 OR MIT) AND BSD-3-Clause`，无法经子特性剔除），经评审放行 `BSD-3-Clause` 并在 `deny.toml` 注明其唯一来源；未放行任何 GPL / MPL 单项许可证。
 
 ## 5. 骨架范围（本次落地）
 
