@@ -22,6 +22,7 @@
 - **plugin-wasm（插件引擎）**：隔离配额与 epoch 中断端口——新增 `RuntimeLimits`（`fuel_per_call` / `max_memory_bytes`）与 `with_limits` 构造器，`StoreLimits` 限额器挂到实例 Store；`WasmRuntime::interrupt_all` 经 `Engine::increment_epoch` 外部主动终止卡死实例，配合 `epoch_deadline_trap`（与燃料预算互补：燃料是确定性步数上限，epoch 是外部可打断通路）。WAT 单测覆盖：最小内存超限模块在加载阶段被限额器拒绝、两个实例线性内存写入回读互不串扰、后台线程推进 epoch 打断死循环实例并归类为 `Timeout`；运行期 `memory.grow` 未超限放行 / 超限返回 -1 且实例仍存活、越界内存访问 trap 归 `Plugin`、有界循环增长到上限被截住宿主不崩溃、单实例故障不影响同运行时健康实例。真实 Rust guest abort / 栈溢出与多插件并发崩溃共享资源隔离待后续。
 - **plugin-wasm（插件引擎）**：跨边界编码骨架收口——入参字符串改走严格 UTF-8 解码（非法字节序列 / 越界 / 负长度直接拒绝，不做 U+FFFD 有损替换），集中边界 / 所有权守卫辅助；预览按钮向量编码由“长度前缀 + `u32::MAX` 哨兵”改为 `count: u32 LE` 前缀 + `len: u32 LE + UTF-8` 记录帧；出参写回明确 guest 缓冲区所有权（宿主按容量写入结果字节与 `u32 LE` 长度，不增长不释放）。WAT 单测覆盖非法 UTF-8 标题拒绝、按钮向量多记录帧解析、非法 UTF-8 记录整批拒绝、负长度拒绝。组件模型记录类型桥接与完整编解码容错随后续 WIT 接线。
 - **plugin-wasm（插件引擎 · 组件模型 spike）**：开启 wasmtime `component-model` 特性，独立组件 `Linker` / `Store`（与核心模块运行时隔离，不复用 core ABI 指针 / 缓冲区编解码，字符串编解码由 canonical ABI 完成）。打通 `string` 与 `list<string>` 双向桥接：guest 静态字符串 / 字符串列表经 `canon lower` 交给宿主探测函数记录，再由导出函数经 `canon lift` 回传；组件 WAT 单测覆盖多字节 UTF-8 字符串与字符串列表入参记录 / 出参 lift。记录类型（`bindgen!` 生成记录结构）、完整 WIT 接口初稿与真实 Rust 组件 guest 工具链待后续增量。
+- **plugin-wasm（插件引擎 · 组件模型 spike）**：记录（record）入参桥接落地——宿主侧普通 Rust struct 派生 `ComponentType` / `Lift` / `Lower`（`#[component(record)]`，字段名与顺序对齐 WIT）；记录在 canonical ABI 按字段平铺为核心参数（两个字符串字段各占 `(ptr, len)` 对），guest 经 `canon lower` 把记录交给宿主探测函数，宿主侧 lift 为派生记录结构并记录；组件 WAT 往返单测覆盖两字符串字段的中文 + ASCII 往返。记录作为组件导出结果的 lift 回传、variant/option 等其余复合类型与完整编解码容错随完整 WIT 接口初稿铺开。
 
 ### 变更
 

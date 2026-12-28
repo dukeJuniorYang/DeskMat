@@ -2,26 +2,39 @@
 //!
 //! 本模块是 R1 接入组件模型的最小切口：在核心模块骨架（[`crate`] 根模块）之外，用
 //! wasmtime 组件模型 [`Linker`] 注册宿主函数，guest 经组件类型系统在边界上 lifted /
-//! lowered 传值。已打通 **字符串** 与 **字符串列表** 类型桥接；记录类型随后续迭代铺开，
-//! 见 ADR-0001 §11、ADR-0004 §6、ADR-0006。
+//! lowered 传值。已打通 **字符串**、**字符串列表** 与 **记录（record）** 入参桥接；
+//! 记录作为组件导出结果的 lift 回传随完整 WIT 接口初稿铺开，见 ADR-0001 §11、
+//! ADR-0004 §6、ADR-0006。
 //!
 //! > spike 阶段与核心模块运行时隔离：独立引擎 / 组件 Linker / Store，不复用核心模块的
 //! > 缓冲区指针编解码（那一套是 core ABI；组件模型的字符串编解码由 canonical ABI 完成）。
 //!
 //! 本轮覆盖的方向：
-//! - guest→host：guest 把静态字符串 / 字符串列表经 `canon lower` 交给宿主函数，宿主侧以
-//!   `String` / `Vec<String>` 收到并记录；
+//! - guest→host：guest 把静态字符串 / 字符串列表 / 记录经 `canon lower` 交给宿主函数，
+//!   宿主侧以 `String` / `Vec<String>` / 派生记录结构收到并记录；
 //! - guest→host 出参：guest 导出函数经 `canon lift` 把字符串 / 列表回传给宿主。
 //!
-//! 待后续迭代：host→guest 入参 lowering、记录类型（经 `bindgen!` 生成记录结构），以及
-//! 与真实插件上下文（权限 / 通知 / 私有存储）的装配对齐。
+//! 待后续迭代：host→guest 入参 lowering、记录作为组件导出结果的 lift，以及与真实插件
+//! 上下文（权限 / 通知 / 私有存储）的装配对齐。
 
 #[cfg(test)]
 mod tests {
-    use wasmtime::component::{Component, Linker};
+    use wasmtime::component::{Component, ComponentType, Lift, Linker, Lower};
     use wasmtime::{Engine, Store, StoreContextMut};
 
-    /// 组件桥接宿主状态：记录 guest 经组件模型传入的字符串 / 字符串列表，供断言。
+    /// 组件模型记录类型：两个字符串字段，对应 WIT
+    /// `record note { title: string, body: string }`。
+    ///
+    /// 派生 `ComponentType` / `Lift` / `Lower` 由 wasmtime 组件模型宏生成 canonical
+    /// ABI 编解码；字段顺序与名称必须与 guest 侧 WAT 记录一致。
+    #[derive(ComponentType, Lift, Lower, Clone, PartialEq, Debug)]
+    #[component(record)]
+    struct Note {
+        title: String,
+        body: String,
+    }
+
+    /// 组件桥接宿主状态：记录 guest 经组件模型传入的字符串 / 字符串列表 / 记录，供断言。
     ///
     /// 归属模型与核心模块一致：每个组件实例独立一份状态，宿主函数只经此状态落数据，
     /// 不直接持有上层借用（ADR-0006）。
@@ -31,6 +44,8 @@ mod tests {
         received: Vec<String>,
         /// 组件模型字符串列表入参记录（按调用顺序追加）。
         received_lists: Vec<Vec<String>>,
+        /// 组件模型记录入参记录（按调用顺序追加）。
+        received_notes: Vec<Note>,
     }
 
     /// 组件模型探测运行时：引擎 + 组件 Linker。
@@ -73,6 +88,19 @@ mod tests {
                 },
             )?;
 
+            // 记录入参宿主函数：`(note: record) -> ()`。记录在 canonical ABI 中按字段
+            // 平铺为核心参数，两个字符串字段各占 `(ptr, len)` 对，故 core 签名为
+            // `(param i32 i32 i32 i32)`；宿主侧 lift 为 [`Note`] 记录结构。
+            linker.instance("deskmat:host/bridge")?.func_wrap(
+                "record-note",
+                |mut ctx: StoreContextMut<'_, ComponentState>,
+                 (note,): (Note,)|
+                 -> Result<(), wasmtime::Error> {
+                    ctx.data_mut().received_notes.push(note);
+                    Ok(())
+                },
+            )?;
+
             Ok(Self { engine, linker })
         }
 
@@ -102,6 +130,22 @@ mod tests {
             let (result,) = typed.call(&mut store, ())?;
             let received = store.data().received_lists.clone();
             Ok((result, received))
+        }
+
+        /// 加载一段组件字节，实例化后调用 `probe-note` 导出，返回宿主记录到的记录入参。
+        ///
+        /// 本轮只验证 record 入参（guest lowering → 宿主 lift 为 [`Note`]）；record 作为
+        /// 组件导出结果的 lift 回传，随完整 WIT 接口初稿一并铺开（见任务 #27）。
+        fn probe_note(&self, guest: &[u8]) -> wasmtime::Result<Vec<Note>> {
+            let component = Component::new(&self.engine, guest)?;
+            let mut store = Store::new(&self.engine, ComponentState::default());
+            let instance = self.linker.instantiate(&mut store, &component)?;
+            let func = instance
+                .get_func(&mut store, "probe-note")
+                .ok_or_else(|| wasmtime::Error::msg("probe-note 导出缺失"))?;
+            let typed = func.typed::<(), ()>(&store)?;
+            typed.call(&mut store, ())?;
+            Ok(store.data().received_notes.clone())
         }
     }
 
@@ -240,6 +284,81 @@ mod tests {
             vec![vec!["apple".to_string(), "kiwi".to_string()]]
         );
         assert_eq!(result, vec!["apple".to_string(), "kiwi".to_string()]);
+        Ok(())
+    }
+
+    /// 记录内存布局（provider memory）：
+    /// - `@0`  `"你好"`（6 字节）；`@16` `"DeskMat"`（7 字节）；
+    /// - `@32` title 字符串对 `(ptr=0, len=6)`；`@40` body 字符串对 `(ptr=16, len=7)`。
+    ///
+    /// 导入实例类型块内先声明 record 命名类型并导出，宿主函数在该实例类型内按本地类型
+    /// 索引引用（组件模型校验要求：被导入函数引用的类型必须是已注册的命名类型，不能在
+    /// 导入函数签名里内联匿名 record）。
+    const PROBE_NOTE_WAT: &str = r#"
+        (component
+            (type $bridge-iface (instance
+                (type $note (record (field "title" string) (field "body" string)))
+                (export "note" (type (eq 0)))
+                (type $record-func (func (param "note" 1)))
+                (export "record-note" (func (type 2)))))
+            (import "deskmat:host/bridge" (instance $bridge (type $bridge-iface)))
+
+            (core module $mem-provider
+                (memory $mem 1)
+                (global $free (mut i32) (i32.const 128))
+                (data (i32.const 0) "你好")
+                (data (i32.const 16) "DeskMat")
+                (data (i32.const 32) "\00\00\00\00\06\00\00\00")
+                (data (i32.const 40) "\10\00\00\00\07\00\00\00")
+                (func $realloc (param i32 i32 i32 i32) (result i32)
+                    global.get $free
+                    local.get 2
+                    i32.add
+                    global.set $free
+                    global.get $free)
+                (export "memory" (memory $mem))
+                (export "realloc" (func $realloc)))
+
+            (core module $main
+                (import "mem" "memory" (memory $mem 1))
+                (import "bridge" "record-note" (func $record (param i32 i32 i32 i32)))
+                (func $probe-note
+                    (i32.const 0)
+                    (i32.const 6)
+                    (i32.const 16)
+                    (i32.const 7)
+                    (call $record))
+                (export "probe-note" (func $probe-note)))
+
+            (core instance $mem-provider (instantiate $mem-provider))
+            (alias core export $mem-provider "memory" (core memory $mem))
+            (alias core export $mem-provider "realloc" (core func $realloc))
+
+            (alias export $bridge "record-note" (func $record-comp))
+            (core func $record-lower (canon lower (func $record-comp) (memory $mem) (realloc $realloc) string-encoding=utf8))
+
+            (core instance $bridge-core (export "record-note" (func $record-lower)))
+            (core instance $main (instantiate $main
+                (with "mem" (instance $mem-provider))
+                (with "bridge" (instance $bridge-core))))
+
+            (alias core export $main "probe-note" (core func $probe-note-core))
+            (func $probe-note (canon lift (core func $probe-note-core) (memory $mem) (realloc $realloc) string-encoding=utf8))
+            (export "probe-note" (func $probe-note)))
+    "#;
+
+    #[test]
+    fn component_record_round_trips_through_host() -> wasmtime::Result<()> {
+        let runtime = ProbeRuntime::new()?;
+        let guest = wat::parse_str(PROBE_NOTE_WAT)?;
+
+        let received = runtime.probe_note(&guest)?;
+
+        let expected = Note {
+            title: "你好".to_string(),
+            body: "DeskMat".to_string(),
+        };
+        assert_eq!(received, vec![expected]);
         Ok(())
     }
 }

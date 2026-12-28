@@ -259,7 +259,8 @@ pub trait Plugin: Send {
 **待运行时 / SDK 落地**
 
 - [x] `wasmtime` 52.0.1 组件模型可行性验证：`string` / `list<string>` 跨边界桥接 spike 打通（`deskmat-plugin-wasm/src/component.rs` 组件 WAT 往返断言；多字节 UTF-8 已覆盖）
-- [ ] 组件模型记录类型桥接（`bindgen!` 生成记录结构）与完整 WIT 接口初稿（`deskmat:host` / `deskmat:plugin`）
+- [~] 组件模型记录类型入参桥接：派生记录结构（`ComponentType` / `Lift` / `Lower`）+ guest lowering / 宿主 lift 往返已打通（`component.rs` record 往返断言）；记录作为组件导出结果的 lift、variant/option 等其余复合类型与完整编解码容错待后续
+- [ ] 完整 WIT 接口初稿（`deskmat:host` / `deskmat:plugin`）
 - [ ] 真实 Rust 组件 guest 工具链（wasm32 组件目标 + wit-component）替代手写组件 WAT 夹具
 - [ ] JSON-RPC 方法清单与错误码表
 - [x] 插件目录结构与安装包格式（见 [ADR-0005](0005-plugin-directory-layout.md)）
