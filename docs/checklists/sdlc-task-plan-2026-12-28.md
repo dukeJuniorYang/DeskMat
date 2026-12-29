@@ -44,7 +44,7 @@
 - `[x]` 关键 ADR：0001 分层形态、0002 快照序列化、0003 异步运行时（std 线程 + channel，不引 tokio）、0004 引擎选型、0005 目录布局、0006 宿主上下文挂载。
 - `[x]` 通信模型：事件总线（类型化负载 + FIFO）、Request/Response 信封、插件钩子目录（A3.1~A3.3，`docs/events.md`）。
 - `[x]` 状态与错误：`AppState` 状态机、配置订阅、后台任务注册表；错误归类 `Plugin/Timeout/PermissionDenied` 等。
-- `[~]` 组件模型契约：基础复合类型（string/list/record/variant/option/enum/flags/result）canonical ABI 双向往返已通；WIT 初稿（`deskmat:l1` world，host/plugin 接口，含 `plugin-event`/`config-change` record）已落地；host 8 函数已与 core `PluginContext`/`PluginStorage` 核对全覆盖；`PluginEvent`/`ConfigChange` record 经真实 guest 边界往返无损。剩余：WIT 错误类型映射、option/flags/list 越界容错探针。
+- `[~]` 组件模型契约：基础复合类型（string/list/record/variant/option/enum/flags/result）canonical ABI 双向往返已通；WIT 初稿（`deskmat:l1` world，host/plugin 接口，含 `plugin-event`/`config-change` record）已落地；host 8 函数已与 core `PluginContext`/`PluginStorage` 核对全覆盖；`PluginEvent`/`ConfigChange` record 经真实 guest 边界往返无损。跨边界错误契约已定（ADR-0007）：L1 host 导入 best-effort、不定义错误枚举，完整 `result` 契约推迟 L2/L3。
 - `[ ]` L2/L3 IPC 协议：命名管道 + JSON-RPC 2.0 的方法清单、错误码表细化（挂 R1 运行时落地）。
 
 ## 阶段 2 · 数据模型与持久化设计
@@ -64,7 +64,7 @@
 
 - `[x]` core 端口齐全：`Plugin`/`PluginContext`/`ConfigStore`/`PluginAdapterFactory`/后台注册表/调度器/权限授权器等，16 个 `Fake*` 替身可脱离 Win32 运行（G1.1/G1.2）。
 - `[x]` 状态机与边界规则：启动/关闭/挂起恢复/配置变更/主题切换有决策与契约测试。
-- `[~]` 组件模型记录类型：record 入参 lowering / 出参 lift 双向往返已通，`PluginEvent`/`ConfigChange` 经真实 Rust guest 边界往返断言无损；剩余 WIT 错误类型枚举落地。
+- `[~]` 组件模型记录类型：record 入参 lowering / 出参 lift 双向往返已通，`PluginEvent`/`ConfigChange` 经真实 Rust guest 边界往返断言无损；L1 不定义 WIT 错误枚举（ADR-0007），错误变体映射随 L2/L3 IPC 再定。
 - `[~]` 运行时接线设计：权限检查点执行、钩子超时中断、钩子失败结构化日志、周期任务与插件生命周期绑定，端口已定、接入路径待落地（C2.1~C2.4/C3.2/C3.3/F6.1/F6.2）。
 - `[ ]` A4.1 一次性平台 helper 端口化：`main.rs`/`log.rs`/`crash.rs` 直调的 message_box/local_date/write_minidump 是否抽象为端口，低优先 R5 取舍。
 
@@ -85,7 +85,7 @@
 
 ### 5.1 R1 · 插件运行时（WASM/IPC 实例化与生命周期）
 - `[x]` 已通：引擎/模块/实例加载与 activate/deactivate 往返；燃料计量 + epoch 中断 + 陷阱归类；Store 状态通路与实例隔离；上下文挂载与权限/通知/徽标/进度/预览动作/私有存储转发；事件与四类次要钩子转发；shell 装配管线（读字节 → 工厂实例化 → 挂载 → 批量激活/停用）；内存限额、加载拒绝、实例内存隔离、死循环打断、grow 超限、越界访问、单实例故障不影响健康实例；严格 UTF-8 与缓冲区所有权骨架；组件模型 string/list 桥接。
-- `[~]` 组件模型收口：record 类型桥接、完整 WIT 接口初稿、真实 Rust 组件 guest 工具链（wasm32 组件目标 + wit-component，宿主装配与 guest↔host 往返已打通，record 字段边界往返断言无损）；enum/result/variant/option 越界判别值、string/list 长度越界、非法 UTF-8 编解码容错已落地，flags 未定义位按规范掩码忽略；剩余：WIT 错误类型映射、真实 guest 替代手写 WAT 夹具、fixture 构建在 CI 实跑（本地 `cargo xtask fixtures` 构建入口已落地）。
+- `[~]` 组件模型收口：record 类型桥接、完整 WIT 接口初稿、真实 Rust 组件 guest 工具链（wasm32 组件目标 + wit-component，宿主装配与 guest↔host 往返已打通，record 字段边界往返断言无损）；enum/result/variant/option 越界判别值、string/list 长度越界、非法 UTF-8 编解码容错已落地，flags 未定义位按规范掩码忽略；跨边界错误契约已定（ADR-0007，L1 best-effort、错误枚举推迟 L2/L3）；剩余：真实 guest 替代手写 WAT 夹具、fixture 构建在 CI 实跑（本地 `cargo xtask fixtures` 构建入口已落地）。
 - `[x]` 隔离深度验证：真实 Rust guest abort/栈溢出/越界/爆内存 grow/死循环与多插件并发崩溃下共享资源不被污染的故障注入（A1.3），均归 `Plugin`/`Timeout` 并在组件适配器边界内收敛。
 - `[~]` 运行时接线：钩子超时中断（燃料/epoch）、失败结构化日志、私有存储跨目录验证、`plugin_id`/`hook` 日志字段、钩子执行耗时埋点、加载→激活全链路耗时（`load-to-activate`）已落地；剩余：权限撤销联动、周期任务绑定（C2/C3.2/C3.3/D5.1/F6；E3.1/E4.3 已收口）。
 - `[ ]` 分层挂载：L0/L2/L3 适配器接入与 L2/L3 IPC 客户端。
