@@ -1,0 +1,33 @@
+/// 宿主提供给 L1 插件的能力接口（插件世界的 `import`）。
+///
+/// 与 core 侧 [`PluginContext`](deskmat_core::plugin::PluginContext) /
+/// [`PluginStorage`](deskmat_core::plugin::PluginStorage) 方法一一对应；跨边界类型走
+/// 组件模型 canonical ABI（string / list / option / record），不再使用 core-module
+/// ABI 的线性内存指针-长度编码。
+///
+/// > 边界规则：插件只能经由本接口影响宿主，拿不到窗口句柄或直接绘制能力（架构规则 5）。
+interface host {
+    /// 请求一项能力，返回是否已授予；未装配 / 未授权按 `false`（deny-by-default）。
+    request-capability: func(name: string) -> bool;
+
+    /// 投递一条系统通知。
+    notify: func(title: string, body: string);
+
+    /// 设置图标徽标数字；`none` 表示清除徽标。
+    set-badge: func(count: option<u32>);
+
+    /// 设置图标进度；`none` 清除进度，`some(-1.0)` 表示不确定态。
+    set-progress: func(progress: option<f32>);
+
+    /// 设置悬停预览的按钮组（按钮文案列表）。
+    set-preview-actions: func(actions: list<string>);
+
+    /// 读取私有存储字符串；未命中返回 `none`。
+    storage-get: func(key: string) -> option<string>;
+
+    /// 写入私有存储字符串。
+    storage-set: func(key: string, value: string);
+
+    /// 删除私有存储键。
+    storage-remove: func(key: string);
+}

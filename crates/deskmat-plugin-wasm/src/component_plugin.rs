@@ -524,6 +524,69 @@ mod tests {
         Ok(())
     }
 
+    /// 越界访问 guest（`activate` 内 volatile 读取线性内存范围外地址）经生产 [`ComponentRuntime`]
+    /// 装配，原生内存越界 trap 必须归类为插件故障（`CoreError::Plugin`），而非超时；故障收敛在
+    /// 宿主边界。产物缺失时跳过（fixture 构建纳入 xtask 前的兜底）。
+    #[test]
+    fn oob_guest_memory_access_is_classified_as_plugin_error() -> wasmtime::Result<()> {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tests/fixtures/guest-oob/target/wasm32-wasip2/debug/guest_oob.wasm"
+        );
+        if std::fs::metadata(path).is_err() {
+            eprintln!("skip: oob guest fixture not built");
+            return Ok(());
+        }
+        let bytes = std::fs::read(path)?;
+
+        let runtime = ComponentRuntime::new()?;
+        let mut plugin = runtime.load(
+            Manifest::new("oob", "越界组件", "1.0.0", "icon.png"),
+            &bytes,
+        )?;
+        let mut activation_ctx = FakePluginContext::new();
+        let result = plugin.activate(&mut activation_ctx);
+        assert!(
+            matches!(result, Err(CoreError::Plugin(_))),
+            "原生内存越界访问必须归类为插件故障: {result:?}"
+        );
+        Ok(())
+    }
+
+    /// 无界递归 guest（`activate` 逐层压帧耗尽调用栈）经生产 [`ComponentRuntime`] 装配，栈溢出
+    /// trap 必须归类为插件故障（`CoreError::Plugin`），而非超时；故障收敛在宿主边界。
+    /// 产物缺失时跳过。
+    #[test]
+    fn recursive_guest_stack_overflow_is_classified_as_plugin_error() -> wasmtime::Result<()> {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tests/fixtures/guest-recursive/target/wasm32-wasip2/debug/guest_recursive.wasm"
+        );
+        if std::fs::metadata(path).is_err() {
+            eprintln!("skip: recursive guest fixture not built");
+            return Ok(());
+        }
+        let bytes = std::fs::read(path)?;
+
+        // 放开单次燃料预算，让调用栈先于燃料耗尽而触发栈溢出 trap（默认预算会先把递归截断为超时）。
+        let limits = RuntimeLimits {
+            fuel_per_call: u64::MAX,
+            ..RuntimeLimits::default()
+        };
+        let runtime = ComponentRuntime::with_limits(limits)?;
+        let mut plugin = runtime.load(
+            Manifest::new("recursive", "递归组件", "1.0.0", "icon.png"),
+            &bytes,
+        )?;
+        let mut activation_ctx = FakePluginContext::new();
+        let result = plugin.activate(&mut activation_ctx);
+        assert!(
+            matches!(result, Err(CoreError::Plugin(_))),
+            "栈溢出必须归类为插件故障: {result:?}"
+        );
+        Ok(())
+    }
+
     /// 死循环 guest（`activate` 内 `loop {}`）经生产 [`ComponentRuntime::load`] 装配，必须在燃料
     /// 耗尽后被归类为超时（`CoreError::Timeout`），而不是卡死宿主线程；故障收敛在宿主边界。
     /// 产物缺失时跳过（fixture 构建纳入 xtask 前的兜底）。

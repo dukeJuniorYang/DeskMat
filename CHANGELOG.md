@@ -39,6 +39,7 @@
 - **shell / plugin-wasm（组装层工厂并列路由）**：`WasmAdapterFactory` 并列持有 core-module `WasmRuntime` 与组件模型 `ComponentRuntime`；`ComponentRuntime::recognizes` 按字节做组件格式识别（`Component::new` 解析，不实例化），工厂 `build` 先判别组件产物、命中走组件运行时，否则回退 core-module 运行时。注册表装配接缝与失败归集不变；新增组件 / core-module 字节识别判别单测，shell 现有 core-module WAT 装配测试与 71 项 shell 单测保持通过。剩余：组件侧故障注入断言、真实 guest 端到端经工厂装配观测。
 - **plugin-wasm（组件适配器隔离故障断言）**：经生产 `ComponentRuntime` 运行时补三类隔离边界断言——故障 guest（`activate` panic/abort）陷阱归类为 `Plugin`；死循环 guest（`loop {}`）燃料耗尽归类为 `Timeout`、不卡死宿主线程；最小内存超限的组件在加载阶段被限额器拒绝。新增独立 fixture `tests/fixtures/guest-loop`（`loop {}` 死循环探针，独立 workspace、`target/` 不入库）。复用既有 `guest-faulty` / `guest-hello` 产物；越界原生访问、运行期爆内存 grow 与栈溢出断言留后续片。
 - **shell（组件 guest 工厂端到端链路）**：补真实组件 guest 经生产 `WasmAdapterFactory` → 注册表 `attach_from_bytes_or_record` → 生命周期 `Running` 激活的端到端用例；工厂按字节分流到组件运行时，装配与激活不 trap、无失败归集。组件 host 回调落盘往返仍由 wasm crate 直连替身测试覆盖。剩余：运行期爆内存 grow、原生越界访问、无界递归栈溢出断言。
+- **plugin-wasm（组件适配器深度故障探针）**：经生产 `ComponentRuntime` 补两类真实 Rust guest 故障归类断言——原生内存越界读取（`read_volatile` 越址）归 `Plugin`；无界递归耗尽调用栈（放开单次燃料预算让栈先耗尽）归 `Plugin`。新增独立 fixture `guest-oob`（越界访问）、`guest-recursive`（栈溢出），均独立 workspace、`target/` 不入库。结论：满足 `deskmat:l1` world 的手写组件 WAT 路径成本高、语法脆弱，故障探针统一走 Rust fixture。剩余：循环分配触发 `memory.grow` 超限拒绝的爆内存 grow 断言。
 
 ### 变更
 
