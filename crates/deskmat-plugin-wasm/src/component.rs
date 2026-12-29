@@ -19,8 +19,11 @@
 
 #[cfg(test)]
 mod tests {
-    use wasmtime::component::{flags, Component, ComponentType, Lift, Linker, Lower};
+    use wasmtime::component::{flags, Component, ComponentType, HasData, Lift, Linker, Lower};
     use wasmtime::{Engine, Store, StoreContextMut};
+    use wasmtime_wasi::{
+        p2::add_to_linker_sync, ResourceTable, WasiCtx, WasiCtxBuilder, WasiCtxView, WasiView,
+    };
 
     /// 组件模型记录类型：两个字符串字段，对应 WIT
     /// `record note { title: string, body: string }`。
@@ -981,6 +984,105 @@ mod tests {
         let engine = Engine::new(&wasmtime::Config::default())?;
         let component = Component::new(&engine, &bytes)?;
         let _ = component;
+        Ok(())
+    }
+
+    // ---- 真实 Rust guest 组件装配：bindgen Host trait + 组件 Linker 注册 host import ----
+
+    /// 装配录制状态：记录宿主能力被 guest 调用的情况，作为 Host trait 实现的归属状态，
+    /// 同时内嵌 WASI preview2 上下文与资源表，供真实 Rust guest（链入 std 启动）使用。
+    struct AssemblyState {
+        /// 收到的 `notify`（标题, 正文）。
+        notified: Vec<(String, String)>,
+        /// 最近一次 `set-badge` 入参（`None` 表示尚未调用）。
+        badge: Option<Option<u32>>,
+        /// WASI preview2 上下文配置。
+        wasi: WasiCtx,
+        /// guest 持有的资源表（文件/流/时钟等）。
+        table: ResourceTable,
+    }
+
+    impl AssemblyState {
+        fn new() -> Self {
+            Self {
+                notified: Vec::new(),
+                badge: None,
+                wasi: WasiCtxBuilder::new().build(),
+                table: ResourceTable::new(),
+            }
+        }
+    }
+
+    impl WasiView for AssemblyState {
+        fn ctx(&mut self) -> WasiCtxView<'_> {
+            WasiCtxView {
+                ctx: &mut self.wasi,
+                table: &mut self.table,
+            }
+        }
+    }
+
+    impl crate::bindings::deskmat::l1::host::Host for AssemblyState {
+        fn request_capability(&mut self, _name: String) -> bool {
+            false
+        }
+
+        fn notify(&mut self, title: String, body: String) {
+            self.notified.push((title, body));
+        }
+
+        fn set_badge(&mut self, count: Option<u32>) {
+            self.badge = Some(count);
+        }
+
+        fn set_progress(&mut self, _progress: Option<f32>) {}
+
+        fn set_preview_actions(&mut self, _actions: Vec<String>) {}
+
+        fn storage_get(&mut self, _key: String) -> Option<String> {
+            None
+        }
+
+        fn storage_set(&mut self, _key: String, _value: String) {}
+
+        fn storage_remove(&mut self, _key: String) {}
+    }
+
+    impl HasData for AssemblyState {
+        type Data<'a> = &'a mut AssemblyState;
+    }
+
+    #[test]
+    fn assemble_real_guest_component_and_call_hooks() -> wasmtime::Result<()> {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tests/fixtures/guest-hello/target/wasm32-wasip2/debug/guest_hello.wasm"
+        );
+        if std::fs::metadata(path).is_err() {
+            eprintln!("skip: guest fixture component not built");
+            return Ok(());
+        }
+        let bytes = std::fs::read(path)?;
+        let engine = Engine::new(&wasmtime::Config::default())?;
+        let mut linker: Linker<AssemblyState> = Linker::new(&engine);
+        crate::bindings::Deskmat::add_to_linker::<AssemblyState, AssemblyState>(
+            &mut linker,
+            |s: &mut AssemblyState| s,
+        )?;
+        add_to_linker_sync(&mut linker)?;
+
+        let mut store = Store::new(&engine, AssemblyState::new());
+        let component = Component::new(&engine, &bytes)?;
+        let bindings = crate::bindings::Deskmat::instantiate(&mut store, &component, &linker)?;
+
+        let guest = bindings.deskmat_l1_plugin();
+        guest.call_activate(&mut store)?;
+        let event = crate::bindings::exports::deskmat::l1::plugin::PluginEvent {
+            name: "theme_changed".to_string(),
+            body: String::new(),
+        };
+        guest.call_on_event(&mut store, &event)?;
+        guest.call_on_theme_changed(&mut store)?;
         Ok(())
     }
 }

@@ -36,17 +36,16 @@ deskmat-shell → deskmat-plugin-wasm → deskmat-core
 - `wit/` 目录是 L1 插件的组件模型接口初稿：包 `deskmat:l1`、世界 `deskmat`，
   `host` 接口（宿主能力，对齐 core `PluginContext` / `PluginStorage`）与 `plugin` 接口
   （插件生命周期 / 事件钩子）。
-- `src/bindings.rs` 经 `wasmtime::component::bindgen!` 按 WIT 生成 Rust 类型契约；当前
-  运行时仍走 core-module ABI（线性内存指针-长度编码），Host trait 实现与 Linker 注册
-  随真实 Rust guest 工具链接入。
+- `src/bindings.rs` 经 `wasmtime::component::bindgen!` 按 WIT 生成 Rust 类型契约；Host trait
+  实现与世界级 Linker 注册已在组件 spike 测试链路装配，生产适配器随运行时接线。
 
 ## 真实 Rust guest 样例
 
 - `tests/fixtures/guest-hello/` 是独立 workspace 的最小 L1 插件 guest，按本目录 `wit/`
   契约实现 `plugin` 接口钩子，经 cargo-component 编译为 wasm32-wasip2 组件；宿主侧
-  `Component::new` 解析通过。详见该样例自身 README。
-- 样例工程不进主仓 workspace members；其组件产物构建纳入 xtask/CI、宿主组件 Linker
-  装配与 guest↔host 往返验证仍待后续接线。
+  `Component::new` 解析通过，测试链路已实例化真实 guest 并回调 `activate` / `on-event` /
+  `on-theme-changed` 钩子不 trap（WASI preview2 由 dev 链路 `wasmtime-wasi` 提供）。详见该样例自身 README。
+- 样例工程不进主仓 workspace members；剩余：guest↔host 能力往返验证、fixture 构建纳入 xtask/CI。
 
 ## 相关文档
 

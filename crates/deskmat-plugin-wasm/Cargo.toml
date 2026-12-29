@@ -17,6 +17,9 @@ wasmtime = { version = "52.0.1", default-features = false, features = ["runtime"
 [dev-dependencies]
 deskmat-core = { workspace = true, features = ["testing"] }
 wat = "1"
+# 仅测试链路为真实 Rust guest（wasm32-wasip2，链入 Rust std 启动）提供 WASI preview2
+# 宿主实现；不进生产二进制。版本与 wasmtime 52.0.1 对齐。
+wasmtime-wasi = { version = "52.0.1" }
 
 [lints]
 workspace = true
