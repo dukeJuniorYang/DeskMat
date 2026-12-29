@@ -5,8 +5,10 @@
 //! 接口回调到按插件持有的 [`PluginContext`] 转发器（ADR-0006 方案 A）。
 //!
 //! 当前为上下文转发骨架：权限 / 通知 / 徽标 / 进度 / 预览动作 / 私有存储经转发器落地。
-//! WASI preview2 上下文 / 资源表挂载、燃料预算、内存限额、epoch 中断与超时归类，随组件侧
-//! 配额 / 依赖决策一并补齐（#29 后续片）；`wasmtime-wasi` 目前为 dev 依赖，不进生产二进制。
+//!
+//! WASI preview2 上下文 / 资源表目前仅在测试链路装配（`wasmtime-wasi` 为 dev 依赖，不进生产
+//! 二进制）；生产运行时的 WASI 装配与依赖层级（是否把 `wasmtime-wasi` 提升为正式依赖），连同
+//! 燃料 / 内存限额 / epoch 中断与超时归类，随生产接线片一并评审落地（#29 后续片）。
 
 use std::any::Any;
 
@@ -245,6 +247,13 @@ impl Plugin for ComponentPlugin {
 mod tests {
     use super::*;
     use crate::bindings::deskmat::l1::host::Host;
+    use deskmat_core::plugin::PluginStorage;
+    use deskmat_core::testing::FakePluginContext;
+    use wasmtime::component::{Component, HasData, Linker};
+    use wasmtime::{Engine, Store};
+    use wasmtime_wasi::{
+        p2::add_to_linker_sync, ResourceTable, WasiCtx, WasiCtxBuilder, WasiCtxView, WasiView,
+    };
 
     /// 未装配上下文时，宿主能力按 deny-by-default 兜底：能力查询拒绝，通知 / 存储方法空操作。
     #[test]
@@ -258,5 +267,123 @@ mod tests {
         Host::storage_set(&mut state, "key".into(), "value".into());
         assert!(Host::storage_get(&mut state, "key".into()).is_none());
         Host::storage_remove(&mut state, "key".into());
+    }
+
+    /// 集成测试装配状态：内嵌 core 上下文替身（接收宿主回调）与 WASI preview2 上下文 / 资源表。
+    ///
+    /// 生产 [`ComponentHostState`] 只持有 `Box<dyn PluginContext>`，不引用 wasi 类型；本测试态
+    /// 在 dev 链路额外挂上 WASI，使链入 Rust std 的真实 guest 可实例化。宿主回调经同一转发决策
+    /// 落到 core 上下文替身，验证适配器的 guest→host 接缝。
+    struct GuestTestState {
+        fake: FakePluginContext,
+        wasi: WasiCtx,
+        table: ResourceTable,
+    }
+
+    impl GuestTestState {
+        fn new() -> Self {
+            Self {
+                fake: FakePluginContext::new(),
+                wasi: WasiCtxBuilder::new().build(),
+                table: ResourceTable::new(),
+            }
+        }
+    }
+
+    impl WasiView for GuestTestState {
+        fn ctx(&mut self) -> WasiCtxView<'_> {
+            WasiCtxView {
+                ctx: &mut self.wasi,
+                table: &mut self.table,
+            }
+        }
+    }
+
+    impl HasData for GuestTestState {
+        type Data<'a> = &'a mut GuestTestState;
+    }
+
+    impl Host for GuestTestState {
+        fn request_capability(&mut self, name: String) -> bool {
+            self.fake.request_capability(&name)
+        }
+
+        fn notify(&mut self, title: String, body: String) {
+            self.fake.notify(&title, &body);
+        }
+
+        fn set_badge(&mut self, count: Option<u32>) {
+            self.fake.set_badge(count);
+        }
+
+        fn set_progress(&mut self, progress: Option<f32>) {
+            self.fake.set_progress(progress);
+        }
+
+        fn set_preview_actions(&mut self, actions: Vec<String>) {
+            self.fake.set_preview_actions(actions);
+        }
+
+        fn storage_get(&mut self, key: String) -> Option<String> {
+            self.fake.storage().get(&key)
+        }
+
+        fn storage_set(&mut self, key: String, value: String) {
+            PluginContext::storage(&mut self.fake).set(&key, &value);
+        }
+
+        fn storage_remove(&mut self, key: String) {
+            PluginContext::storage(&mut self.fake).remove(&key);
+        }
+    }
+
+    /// 真实 Rust guest（guest-hello）在 WASI 装配下实例化，activate 回调经 core 上下文替身落地：
+    /// 通知到达、徽标置 3、私有存储往返命中。产物缺失时跳过（fixture 构建纳入 xtask 前的兜底）。
+    #[test]
+    fn real_guest_forwarding_flows_through_plugin_context() -> wasmtime::Result<()> {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tests/fixtures/guest-hello/target/wasm32-wasip2/debug/guest_hello.wasm"
+        );
+        if std::fs::metadata(path).is_err() {
+            eprintln!("skip: guest fixture component not built");
+            return Ok(());
+        }
+        let bytes = std::fs::read(path)?;
+
+        let engine = Engine::new(&wasmtime::Config::default())?;
+        let mut linker: Linker<GuestTestState> = Linker::new(&engine);
+        crate::bindings::Deskmat::add_to_linker::<GuestTestState, GuestTestState>(
+            &mut linker,
+            |state: &mut GuestTestState| state,
+        )?;
+        // 真实 guest 链入 Rust std 启动链，必须提供整套 WASI preview2 实现。
+        add_to_linker_sync(&mut linker)?;
+
+        let mut store = Store::new(&engine, GuestTestState::new());
+        let component = Component::new(&engine, &bytes)?;
+        let bindings = crate::bindings::Deskmat::instantiate(&mut store, &component, &linker)?;
+        bindings.deskmat_l1_plugin().call_activate(&mut store)?;
+
+        let fake = &store.data().fake;
+        assert!(
+            fake.notifications()
+                .contains(&("guest-hello".to_string(), "activated".to_string())),
+            "activate 首条通知应到达上下文: {:?}",
+            fake.notifications()
+        );
+        assert_eq!(fake.badge(), Some(3));
+        assert_eq!(
+            fake.storage().get("roundtrip").as_deref(),
+            Some("ok"),
+            "私有存储往返应命中"
+        );
+        assert!(
+            fake.notifications()
+                .contains(&("guest-hello".to_string(), "ok".to_string())),
+            "存储回读值应经第二条通知到达: {:?}",
+            fake.notifications()
+        );
+        Ok(())
     }
 }
