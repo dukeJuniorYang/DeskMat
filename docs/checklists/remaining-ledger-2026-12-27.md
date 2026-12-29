@@ -189,7 +189,7 @@
 | I2.1 读屏可识别 | 讲述人读出图标名称与状态（设置面板控件已通过 MSAA 动态注记暴露名称/说明/快捷键提示；appbar 图标待补） | 无障碍 / UI |
 | I2.2 键盘可操作 | 仅键盘完成导航与激活（设置面板 Tab/Shift+Tab/Enter/Esc 与快捷键提示已完成；appbar 图标导航待补） | 无障碍 / UI |
 | I3.1 主题令牌完整 | 主栏背景/前景/悬停/分隔令牌 `BarTokens` 已按深浅模式派生（对齐 Win11 任务栏配色），分隔令牌已用于左侧交界侧轮廓线；剩余：间距/圆角/字号/动效令牌，UI 不出现魔法数字 | UI |
-| I3.2 深浅色切换完整 | 主栏深浅跟随系统 `SystemUsesLightTheme`（与任务栏同源），栏体接入 DWM Desktop Acrylic 透出壁纸、失败回退纯色兜底；剩余：运行中主题/壁纸切换经 `dyn Surface` 回刷主栏、其余元素颜色跟随与无残留旧色、亚克力窄条 popup 真机核验 | UI |
+| I3.2 深浅色切换完整 | 主栏深浅跟随系统 `SystemUsesLightTheme`（与任务栏同源），栏体接入 DWM Desktop Acrylic 透出壁纸、失败回退纯色兜底。2026-12-29 真机核验：切浅色/深色注册表后重启 appbar，日志 mode 分别为 light/dark；两模式 `DwmGetWindowAttribute(DWMWA_SYSTEMBACKDROP_TYPE=38)` 均返回 3（DWMSBT_TRANSIENTWINDOW）HRESULT=0，亚克力通道挂上；appbar 矩形 48×955 右侧定位正确。受限：宿主窗口全屏置顶遮挡，任务栏与竖条最终合成像素未能并排目视对比，毛玻璃透出壁纸与窄条边缘截断观感待非遮挡环境验收。剩余：运行中主题切换经 `dyn Surface` 回刷主栏、其余元素颜色跟随与无残留旧色、最终并排目视验收 | UI |
 | I4.1 高对比度令牌集 | 高对比度模式下文字可读 | UI |
 | I5.1 多分辨率图标 | 100%/150%/200% 无模糊 | UI |
 | I5.2 缩放变化不错乱 | 运行中改缩放布局自适应（启动期已声明 Per-Monitor V2 DPI 感知、栏厚按 DPI 缩放、占位按工作区裁剪并采用 `ABM_SETPOS` 系统返回矩形对齐；剩余：主栏 `WM_DPICHANGED` 运行中重定位、多显示器负坐标） | UI |
