@@ -623,6 +623,63 @@ mod tests {
             (export "probe-choice" (func $probe-choice)))
     "#;
 
+    /// 非法 variant tag 夹具：序号 `2` 超出 `none`/`text`（0/1）合法范围。
+    ///
+    /// 与 [`PROBE_CHOICE_WAT`] 布局一致，仅入参判别值改为非法序号；验证 variant
+    /// 带载荷布局下越界 tag 同样在 canonical 层收敛，不进入宿主。
+    const PROBE_CHOICE_INVALID_WAT: &str = r#"
+        (component
+            (type $bridge-iface (instance
+                (type $choice (variant (case "none") (case "text" string)))
+                (export "choice" (type (eq 0)))
+                (type $choice-func (func (param "choice" 1)))
+                (export "record-choice" (func (type 2)))))
+            (import "deskmat:host/bridge" (instance $bridge (type $bridge-iface)))
+            (alias export $bridge "choice" (type $choice-out))
+
+            (core module $mem-provider
+                (memory $mem 1)
+                (global $free (mut i32) (i32.const 128))
+                (data (i32.const 0) "你好")
+                (data (i32.const 40) "\01\00\00\00\00\00\00\00\06\00\00\00")
+                (func $realloc (param i32 i32 i32 i32) (result i32)
+                    global.get $free
+                    local.get 2
+                    i32.add
+                    global.set $free
+                    global.get $free)
+                (export "memory" (memory $mem))
+                (export "realloc" (func $realloc)))
+
+            (core module $main
+                (import "mem" "memory" (memory $mem 1))
+                (import "bridge" "record-choice" (func $record (param i32 i32 i32)))
+                (func $probe-choice (result i32)
+                    (i32.const 2)
+                    (i32.const 0)
+                    (i32.const 6)
+                    (call $record)
+                    (i32.const 40))
+                (export "probe-choice" (func $probe-choice)))
+
+            (core instance $mem-provider (instantiate $mem-provider))
+            (alias core export $mem-provider "memory" (core memory $mem))
+            (alias core export $mem-provider "realloc" (core func $realloc))
+
+            (alias export $bridge "record-choice" (func $record-comp))
+            (core func $record-lower (canon lower (func $record-comp) (memory $mem) (realloc $realloc) string-encoding=utf8))
+
+            (core instance $bridge-core (export "record-choice" (func $record-lower)))
+            (core instance $main (instantiate $main
+                (with "mem" (instance $mem-provider))
+                (with "bridge" (instance $bridge-core))))
+
+            (alias core export $main "probe-choice" (core func $probe-choice-core))
+            (func $probe-choice (result $choice-out)
+                (canon lift (core func $probe-choice-core) (memory $mem) (realloc $realloc) string-encoding=utf8))
+            (export "probe-choice" (func $probe-choice)))
+    "#;
+
     #[test]
     fn component_variant_round_trips_through_host() -> wasmtime::Result<()> {
         let runtime = ProbeRuntime::new()?;
@@ -633,6 +690,22 @@ mod tests {
         let expected = Choice::Text("你好".to_string());
         assert_eq!(received, vec![expected.clone()]);
         assert_eq!(result, expected);
+        Ok(())
+    }
+
+    #[test]
+    fn invalid_variant_tag_is_rejected_at_boundary() -> wasmtime::Result<()> {
+        let runtime = ProbeRuntime::new()?;
+        let guest = wat::parse_str(PROBE_CHOICE_INVALID_WAT)?;
+
+        let outcome = runtime.probe_choice(&guest);
+        assert!(outcome.is_err(), "越界 variant tag 必须在边界收敛为错误");
+        let debug = format!("{:?}", outcome.err());
+        assert!(
+            debug.contains("discriminant"),
+            "非法 variant tag 应报越界判别值，实际错误: {debug}"
+        );
+        // 非燃料/中断的 canonical 解码错误经 [`crate::classify_call`] 同样归 `Plugin`。
         Ok(())
     }
 
@@ -1029,6 +1102,63 @@ mod tests {
             (export "probe-result" (func $probe-result)))
     "#;
 
+    /// 非法 result tag 夹具：序号 `2` 超出 `Ok`/`Err`（0/1）合法范围。
+    ///
+    /// 与 [`PROBE_RESULT_OK_WAT`] 布局一致，仅入参判别值改为非法序号；验证带载荷
+    /// variant 布局下越界 tag 同样在 canonical 层收敛，不进入宿主。
+    const PROBE_RESULT_INVALID_WAT: &str = r#"
+        (component
+            (type $bridge-iface (instance
+                (type $res (result string (error string)))
+                (export "res" (type (eq 0)))
+                (type $res-func (func (param "res" 1)))
+                (export "record-result" (func (type 2)))))
+            (import "deskmat:host/bridge" (instance $bridge (type $bridge-iface)))
+            (alias export $bridge "res" (type $res-out))
+
+            (core module $mem-provider
+                (memory $mem 1)
+                (global $free (mut i32) (i32.const 128))
+                (data (i32.const 0) "你好")
+                (data (i32.const 40) "\00\00\00\00\00\00\00\00\06\00\00\00")
+                (func $realloc (param i32 i32 i32 i32) (result i32)
+                    global.get $free
+                    local.get 2
+                    i32.add
+                    global.set $free
+                    global.get $free)
+                (export "memory" (memory $mem))
+                (export "realloc" (func $realloc)))
+
+            (core module $main
+                (import "mem" "memory" (memory $mem 1))
+                (import "bridge" "record-result" (func $record (param i32 i32 i32)))
+                (func $probe-result (result i32)
+                    (i32.const 2)
+                    (i32.const 0)
+                    (i32.const 6)
+                    (call $record)
+                    (i32.const 40))
+                (export "probe-result" (func $probe-result)))
+
+            (core instance $mem-provider (instantiate $mem-provider))
+            (alias core export $mem-provider "memory" (core memory $mem))
+            (alias core export $mem-provider "realloc" (core func $realloc))
+
+            (alias export $bridge "record-result" (func $record-comp))
+            (core func $record-lower (canon lower (func $record-comp) (memory $mem) (realloc $realloc) string-encoding=utf8))
+
+            (core instance $bridge-core (export "record-result" (func $record-lower)))
+            (core instance $main (instantiate $main
+                (with "mem" (instance $mem-provider))
+                (with "bridge" (instance $bridge-core))))
+
+            (alias core export $main "probe-result" (core func $probe-result-core))
+            (func $probe-result (result $res-out)
+                (canon lift (core func $probe-result-core) (memory $mem) (realloc $realloc) string-encoding=utf8))
+            (export "probe-result" (func $probe-result)))
+    "#;
+
     #[test]
     fn component_result_err_round_trips_through_host() -> wasmtime::Result<()> {
         let runtime = ProbeRuntime::new()?;
@@ -1039,6 +1169,22 @@ mod tests {
         let expected: Result<String, String> = Err("出错了".to_string());
         assert_eq!(received, vec![expected.clone()]);
         assert_eq!(result, expected);
+        Ok(())
+    }
+
+    #[test]
+    fn invalid_result_tag_is_rejected_at_boundary() -> wasmtime::Result<()> {
+        let runtime = ProbeRuntime::new()?;
+        let guest = wat::parse_str(PROBE_RESULT_INVALID_WAT)?;
+
+        let outcome = runtime.probe_result(&guest);
+        assert!(outcome.is_err(), "越界 result tag 必须在边界收敛为错误");
+        let debug = format!("{:?}", outcome.err());
+        assert!(
+            debug.contains("discriminant"),
+            "非法 result tag 应报越界判别值，实际错误: {debug}"
+        );
+        // 非燃料/中断的 canonical 解码错误经 [`crate::classify_call`] 同样归 `Plugin`。
         Ok(())
     }
 
