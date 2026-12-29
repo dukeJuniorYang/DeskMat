@@ -37,7 +37,17 @@ deskmat-shell → deskmat-plugin-wasm → deskmat-core
   `host` 接口（宿主能力，对齐 core `PluginContext` / `PluginStorage`）与 `plugin` 接口
   （插件生命周期 / 事件钩子）。
 - `src/bindings.rs` 经 `wasmtime::component::bindgen!` 按 WIT 生成 Rust 类型契约；Host trait
-  实现与世界级 Linker 注册已在组件 spike 测试链路装配，生产适配器随运行时接线。
+  实现与世界级 Linker 注册已在组件 spike 测试链路装配。
+
+## 适配器实现
+
+- core-module ABI：`WasmRuntime` / `WasmPlugin`（env 宿主函数 + 线性内存指针-长度编解码），
+  已接入 shell 生产工厂。
+- 组件模型：`ComponentRuntime` / `ComponentPlugin`（`src/component_plugin.rs`）实现 core
+  `Plugin` trait，bindgen `host` 回调经按插件持有的 `PluginContext` 转发器落到权限 / 通知 /
+  徽标 / 进度 / 预览 / 私有存储，生命周期 / 事件 / 配置 / 主题钩子转发到组件 guest 导出。
+  尚为骨架：WASI preview2 上下文 / 资源表挂载、燃料 / 内存限额 / epoch 中断与超时归类、
+  工厂并列路由接入待后续片。
 
 ## 真实 Rust guest 样例
 

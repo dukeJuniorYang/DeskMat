@@ -32,6 +32,7 @@
 - **plugin-wasm（插件引擎 · 组件模型 spike）**：guest↔host 能力往返打通——fixture 在 `activate` 内主动回调 `notify` / `set-badge` / `storage-set` / `storage-get`，宿主装配状态以真实 `HashMap` 私有存储承接读写；测试断言通知到达（标题 / 正文）、徽标值 `Some(3)`、存储键往返命中，以及 `storage-get` 返回的 `option<string>` 经边界 lift 后回 guest 再通知。剩余：fixture 构建纳入 xtask/CI。
 - **plugin-wasm（插件引擎 · 组件模型 spike）**：真实 Rust guest 故障隔离首片——新增独立 fixture `tests/fixtures/guest-faulty`（`activate` 内 `panic!`，经 Rust panic runtime 走 `abort`），宿主测试 `faulty_real_guest_panic_is_isolated_from_healthy` 在同一引擎 / 链接器下为故障与健康 guest 各开独立 `Store`：故障 `activate` 收敛为可 `downcast` 的 `wasmtime::Trap`（带 wasm backtrace），健康 guest-hello 的通知 / 徽标 / 存储往返不受影响。剩余：无界递归栈溢出、循环分配爆内存（需组件侧装配内存限额）。
 - **plugin-wasm（插件引擎 · 组件模型 spike）**：多插件并发崩溃隔离——宿主测试 `concurrent_faulty_guest_does_not_pollute_healthy_instances` 在 `std::thread::scope` 内并发拉起 3 个健康 guest 实例与 1 个故障 guest 实例，共享同一引擎 / 组件 / 链接器、各开独立 `Store`；故障实例 `activate` 收敛为 `wasmtime::Trap`，健康实例各自的通知 / 徽标 / 私有存储（`HashMap`）往返均到达且互不串扰，线程错误不传染到主线程。剩余：真实 Rust guest 栈溢出、爆内存（需组件侧装配内存限额）故障注入。
+- **plugin-wasm（插件引擎 · 组件模型适配器）**：组件模型 `Plugin` 适配器骨架落地——新增 `ComponentRuntime` / `ComponentPlugin`，实现 core `Plugin` trait，把 bindgen `host` 接口回调经按插件持有的 `PluginContext` 转发器落到权限 / 通知 / 徽标 / 进度 / 预览动作 / 私有存储（ADR-0006 方案 A）；事件 / 挂起 / 恢复 / 配置变更 / 主题钩子转发到组件 guest 导出，调用错误归类为 `Plugin`。未装配上下文时能力查询 deny-by-default、宿主回调空操作（单测覆盖兜底）。剩余：WASI preview2 上下文 / 资源表挂载（`wasmtime-wasi` 现为 dev 依赖）、燃料 / 内存限额 / epoch 中断与超时归类、真实 guest 转发录制集成断言、工厂并列路由接入。
 
 ### 变更
 

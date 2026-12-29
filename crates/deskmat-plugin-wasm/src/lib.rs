@@ -21,6 +21,9 @@ use wasmtime::{
 
 mod bindings;
 mod component;
+mod component_plugin;
+
+pub use component_plugin::{ComponentPlugin, ComponentRuntime};
 
 /// 每次钩子调用允许消耗的燃料上限（A1.3 隔离，默认值；可经 [`RuntimeLimits`] 覆盖）。
 ///
