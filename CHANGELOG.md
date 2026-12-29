@@ -47,6 +47,7 @@
 - **plugin-wasm（组件模型编解码容错首片）**：补越界判别值边界收敛探针——手写组件 WAT 传入超出合法范围的 enum / result / variant 序号（enum 0/1/2 之外取 3；result Ok/Err 0/1 之外取 2；variant none/text 0/1 之外取 2），canonical 层以 `unexpected discriminant` 收敛为错误，不以未定义枚举值进入宿主；该非燃料/中断解码错误经 `classify_call` 同样归 `CoreError::Plugin`。剩余：越界字符串/列表长度载荷的容错探针。
 - **plugin-wasm（组件模型编解码容错 · 长度载荷片）**：补字符串越界长度载荷探针——手写组件 WAT 传 `ptr=0`、`len=100000`（超出单页线性内存范围），canonical 解码以 `string pointer/length out of bounds of memory` 内存访问陷阱收敛，不以越界指针读取进入宿主；该非燃料/中断陷阱经 `classify_call` 归 `CoreError::Plugin`。列表元素数越界复用同一 canonical 内存边界校验，未单独补探针。
 - **shell（组装层观测埋点 · 加载全链路）**：注册表在挂载（工厂构造 / 实例化）起点记录 `loaded_at`，激活完成后据此核算加载→激活全链路耗时，以 `hook=load-to-activate` 的 `debug` 日志输出 `elapsed_ms`（失败附 `error`），与单次钩子 `activate` 执行耗时分列；条目无挂载起点时跳过。耗时仅作观测字段，不进纯决策结构；现有 72 项 shell 单测保持通过。
+- **工程化（本地 demo）**：新增 `scripts/run-demo.ps1` 一键脚本，自动把 `guest-hello` 组件产物部署到用户插件目录并启动 release/debug 二进制；README 补充本地 demo 步骤、日志与私有存储路径。release 冒烟：演示插件清单通过、activate/事件/主题钩子派发、私有存储读写往返落盘均正常。
 
 ### 变更
 

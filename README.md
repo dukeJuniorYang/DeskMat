@@ -64,6 +64,30 @@ cargo build --workspace
 cargo test --workspace
 ```
 
+## 本地 demo
+
+最小可运行桌面演示：构建并启动 `deskmat.exe`，附带一个真实 Rust WASM 组件演示插件。
+
+一键启动（脚本自动把 `tests/fixtures/guest-hello` 产物部署到用户插件目录）：
+
+```powershell
+pwsh scripts/run-demo.ps1
+```
+
+或手动分步：
+
+```powershell
+cargo build --release -p deskmat-shell
+# 演示插件目录：%LOCALAPPDATA%\DeskMat\plugins\hello（manifest.json + plugin.wasm）
+./target/release/deskmat.exe
+```
+
+演示插件 `hello` 在 `activate` 时主动回调宿主：发送通知、设置徽标、私有存储读写往返；
+启动后事件与主题钩子自动派发到插件适配器。右键边栏可打开设置面板。
+
+- 日志：`%LOCALAPPDATA%\DeskMat\logs\deskmat-<日期>.log`（JSONL；`DESKMAT_LOG=debug` 提高级别）。
+- 私有存储：`%LOCALAPPDATA%\DeskMat\data\<plugin-id>\`。
+
 ## 门禁
 
 统一入口：在仓库根目录执行 `cargo xtask gate`，依次编排全量门禁（检查逻辑全部在 xtask Rust 内，无游离脚本）：
