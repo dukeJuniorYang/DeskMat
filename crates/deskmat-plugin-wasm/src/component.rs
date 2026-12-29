@@ -21,7 +21,7 @@
 mod tests {
     use std::collections::HashMap;
     use wasmtime::component::{flags, Component, ComponentType, HasData, Lift, Linker, Lower};
-    use wasmtime::{Engine, Store, StoreContextMut};
+    use wasmtime::{Engine, Store, StoreContextMut, Trap};
     use wasmtime_wasi::{
         p2::add_to_linker_sync, ResourceTable, WasiCtx, WasiCtxBuilder, WasiCtxView, WasiView,
     };
@@ -1102,6 +1102,70 @@ mod tests {
         };
         guest.call_on_event(&mut store, &event)?;
         guest.call_on_theme_changed(&mut store)?;
+        Ok(())
+    }
+
+    /// 真实 Rust guest 故障隔离：`activate` 内 panic 的故障 guest 应在宿主边界内收敛为
+    /// 错误，同一引擎 / 链接器下另一个健康 guest 的独立 Store 不受影响。
+    #[test]
+    fn faulty_real_guest_panic_is_isolated_from_healthy() -> wasmtime::Result<()> {
+        let faulty_path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tests/fixtures/guest-faulty/target/wasm32-wasip2/debug/guest_faulty.wasm"
+        );
+        let healthy_path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tests/fixtures/guest-hello/target/wasm32-wasip2/debug/guest_hello.wasm"
+        );
+        if std::fs::metadata(faulty_path).is_err() || std::fs::metadata(healthy_path).is_err() {
+            eprintln!("skip: faulty/healthy guest components not built");
+            return Ok(());
+        }
+        let faulty_bytes = std::fs::read(faulty_path)?;
+        let healthy_bytes = std::fs::read(healthy_path)?;
+
+        let engine = Engine::new(&wasmtime::Config::default())?;
+        let mut linker: Linker<AssemblyState> = Linker::new(&engine);
+        crate::bindings::Deskmat::add_to_linker::<AssemblyState, AssemblyState>(
+            &mut linker,
+            |s: &mut AssemblyState| s,
+        )?;
+        add_to_linker_sync(&mut linker)?;
+
+        // 故障 guest：activate 内 panic，宿主应收到收敛错误，而不是把 panic 传染到测试线程。
+        let mut faulty_store = Store::new(&engine, AssemblyState::new());
+        let faulty_component = Component::new(&engine, &faulty_bytes)?;
+        let faulty_bindings =
+            crate::bindings::Deskmat::instantiate(&mut faulty_store, &faulty_component, &linker)?;
+        let faulty_guest = faulty_bindings.deskmat_l1_plugin();
+        let faulty_result = faulty_guest.call_activate(&mut faulty_store);
+        assert!(
+            faulty_result.is_err(),
+            "故障 guest 的 activate 应收敛为错误: {faulty_result:?}"
+        );
+        let faulty_err = match faulty_result {
+            Err(e) => e,
+            Ok(()) => return Ok(()),
+        };
+        assert!(
+            faulty_err.downcast_ref::<Trap>().is_some(),
+            "故障应收敛为 wasm trap: {faulty_err:?}"
+        );
+
+        // 健康 guest：独立 Store，故障不应污染其上下文与执行。
+        let mut healthy_store = Store::new(&engine, AssemblyState::new());
+        let healthy_component = Component::new(&engine, &healthy_bytes)?;
+        let healthy_bindings =
+            crate::bindings::Deskmat::instantiate(&mut healthy_store, &healthy_component, &linker)?;
+        let healthy_guest = healthy_bindings.deskmat_l1_plugin();
+        healthy_guest.call_activate(&mut healthy_store)?;
+        assert!(
+            healthy_store
+                .data()
+                .notified
+                .contains(&("guest-hello".to_string(), "activated".to_string())),
+            "健康 guest 不应受故障 guest 影响"
+        );
         Ok(())
     }
 }

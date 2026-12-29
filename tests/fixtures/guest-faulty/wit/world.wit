@@ -1,0 +1,8 @@
+/// DeskMat L1 插件世界（与宿主 crate `crates/deskmat-plugin-wasm/wit` 同一份契约）：
+/// 宿主能力由 `host` 接口导入，插件钩子由 `plugin` 接口导出。
+package deskmat:l1;
+
+world deskmat {
+    import host;
+    export plugin;
+}

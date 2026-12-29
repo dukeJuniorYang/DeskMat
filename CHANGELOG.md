@@ -30,6 +30,7 @@
 - **plugin-wasm（插件引擎 · 组件模型 spike）**：真实 Rust guest 工具链样例跑通——独立 fixture `tests/fixtures/guest-hello`（剥离主 workspace）按 `deskmat:l1` world 实现 `plugin` 接口空钩子，经 cargo-component 编译为 wasm32-wasip2 组件；宿主侧 `Component::new` 解析通过（产物缺失时测试跳过）。剩余：fixture 构建纳入 xtask/CI、宿主组件 Linker 装配 host import 并回调导出钩子、guest↔host 能力往返验证。
 - **plugin-wasm（插件引擎 · 组件模型 spike）**：真实 Rust guest 宿主装配打通——`bindgen!` 生成的 `host::Host` trait 由装配录制状态实现（能力查询 deny-by-default，通知 / 徽标录制），经世界级 `Deskmat::add_to_linker` 注册 host import；为链入 Rust std 启动的 wasm32-wasip2 guest，dev 链路引入 `wasmtime-wasi` 52（preview2 同步实现，`add_to_linker_sync` 挂载 WASI 上下文与资源表，仅 dev 构建、不进生产二进制）。测试实例化真实 guest 组件并回调 `activate` / `on-event` / `on-theme-changed` 钩子，均不 trap。剩余：guest 侧主动回调 host 能力（notify / 私有存储等）真实往返、fixture 构建纳入 xtask/CI。
 - **plugin-wasm（插件引擎 · 组件模型 spike）**：guest↔host 能力往返打通——fixture 在 `activate` 内主动回调 `notify` / `set-badge` / `storage-set` / `storage-get`，宿主装配状态以真实 `HashMap` 私有存储承接读写；测试断言通知到达（标题 / 正文）、徽标值 `Some(3)`、存储键往返命中，以及 `storage-get` 返回的 `option<string>` 经边界 lift 后回 guest 再通知。剩余：fixture 构建纳入 xtask/CI。
+- **plugin-wasm（插件引擎 · 组件模型 spike）**：真实 Rust guest 故障隔离首片——新增独立 fixture `tests/fixtures/guest-faulty`（`activate` 内 `panic!`，经 Rust panic runtime 走 `abort`），宿主测试 `faulty_real_guest_panic_is_isolated_from_healthy` 在同一引擎 / 链接器下为故障与健康 guest 各开独立 `Store`：故障 `activate` 收敛为可 `downcast` 的 `wasmtime::Trap`（带 wasm backtrace），健康 guest-hello 的通知 / 徽标 / 存储往返不受影响。剩余：无界递归栈溢出、循环分配爆内存（需组件侧装配内存限额）、多插件并发崩溃下共享资源不被污染的隔离断言。
 
 ### 变更
 

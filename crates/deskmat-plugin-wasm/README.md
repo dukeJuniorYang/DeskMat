@@ -46,6 +46,9 @@ deskmat-shell → deskmat-plugin-wasm → deskmat-core
   `Component::new` 解析通过，测试链路已实例化真实 guest 并回调 `activate` / `on-event` /
   `on-theme-changed` 钩子不 trap（WASI preview2 由 dev 链路 `wasmtime-wasi` 提供）；guest 在
   `activate` 内回调 `notify` / `set-badge` / 私有存储读写，宿主断言通知、徽标与存储往返到达。详见该样例自身 README。
+- `tests/fixtures/guest-faulty/` 是独立 workspace 的故障探针 guest，`activate` 内 `panic!`，
+  经 Rust panic runtime 走 `abort`；宿主测试断言故障在边界收敛为 `wasmtime::Trap`，同一引擎 /
+  链接器下健康 guest-hello 实例的独立 Store 不受影响。栈溢出 / 爆内存 / 多插件并发隔离待后续。
 - 样例工程不进主仓 workspace members；剩余：fixture 构建纳入 xtask/CI。
 
 ## 相关文档
