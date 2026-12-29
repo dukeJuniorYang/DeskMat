@@ -401,6 +401,57 @@ mod tests {
             (export "probe-string" (func $probe-string)))
     "#;
 
+    /// 字符串长度越界夹具：`ptr=0` 但 `len=100000` 超出单页线性内存范围。
+    ///
+    /// 验证组件 canonical 解码路径下，长度越界不导致宿主 panic/UB，而是以内存访问
+    /// 陷阱收敛；生产 [`crate::classify_call`] 将非燃料/中断 Trap 归 `Plugin`。
+    const PROBE_STRING_OOB_WAT: &str = r#"
+        (component
+            (import "deskmat:host/bridge" (instance $bridge
+                (export "record-string" (func $record-comp (param "input" string)))))
+
+            (core module $mem-provider
+                (memory $mem 1)
+                (global $free (mut i32) (i32.const 128))
+                (data (i32.const 0) "你好DeskMat")
+                (data (i32.const 128) "\00\00\00\00\0d\00\00\00")
+                (func $realloc (param i32 i32 i32 i32) (result i32)
+                    global.get $free
+                    local.get 2
+                    i32.add
+                    global.set $free
+                    global.get $free)
+                (export "memory" (memory $mem))
+                (export "realloc" (func $realloc)))
+
+            (core module $main
+                (import "mem" "memory" (memory $mem 1))
+                (import "bridge" "record-string" (func $record (param i32 i32)))
+                (func $probe (result i32)
+                    (i32.const 0)
+                    (i32.const 100000)
+                    (call $record)
+                    (i32.const 128))
+                (export "probe" (func $probe)))
+
+            (core instance $mem-provider (instantiate $mem-provider))
+            (alias core export $mem-provider "memory" (core memory $mem))
+            (alias core export $mem-provider "realloc" (core func $realloc))
+
+            (alias export $bridge "record-string" (func $record-comp))
+            (core func $record-lower (canon lower (func $record-comp) (memory $mem) (realloc $realloc) string-encoding=utf8))
+
+            (core instance $bridge-core (export "record-string" (func $record-lower)))
+            (core instance $main (instantiate $main
+                (with "mem" (instance $mem-provider))
+                (with "bridge" (instance $bridge-core))))
+
+            (alias core export $main "probe" (core func $probe-core))
+            (func $probe-string (result string)
+                (canon lift (core func $probe-core) (memory $mem) (realloc $realloc) string-encoding=utf8))
+            (export "probe-string" (func $probe-string)))
+    "#;
+
     #[test]
     fn component_string_round_trips_through_host() -> wasmtime::Result<()> {
         let runtime = ProbeRuntime::new()?;
@@ -410,6 +461,22 @@ mod tests {
 
         assert_eq!(received, vec!["你好DeskMat".to_string()]);
         assert_eq!(result, "你好DeskMat");
+        Ok(())
+    }
+
+    #[test]
+    fn oob_string_length_is_rejected_at_boundary() -> wasmtime::Result<()> {
+        let runtime = ProbeRuntime::new()?;
+        let guest = wat::parse_str(PROBE_STRING_OOB_WAT)?;
+
+        let outcome = runtime.probe_string(&guest);
+        assert!(outcome.is_err(), "越界字符串长度必须在边界收敛为错误");
+        let debug = format!("{:?}", outcome.err());
+        assert!(
+            debug.contains("bounds"),
+            "长度越界应触发内存访问陷阱，实际错误: {debug}"
+        );
+        // 非燃料/中断的内存访问陷阱经 [`crate::classify_call`] 归 `Plugin`。
         Ok(())
     }
 

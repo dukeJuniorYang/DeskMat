@@ -45,6 +45,7 @@
 - **xtask（工程化工门禁）**：L1 guest fixture 构建纳入统一门禁——新增 `cargo xtask fixtures` 子命令，遍历 `tests/fixtures/*` 独立 workspace，在各自目录跑 `cargo component build --target wasm32-wasip2` 并校验 `target/wasm32-wasip2/debug/<pkg>.wasm` 产物落位；`gate` 前置先构建 fixture，确保后续 wasm 测试加载真实产物而非走产物缺失跳过兜底。未检测到 `cargo-component` 工具链时告警放行（Linux core 范围 CI 不构建 fixture）；`gate-core` 不接入。CI 流水线实跑随 #39 Windows 自托管 agent 启用。
 - **shell（组装层观测埋点）**：注册表派发层为每次适配器钩子调用计时——activate / deactivate / 事件 / 挂起 / 恢复 / 配置变更 / 主题切换钩子均记录执行耗时 `elapsed_ms` 到结构化日志（`debug` 级，带 `plugin` / `hook` / `elapsed_ms`，失败附带 `error`）；耗时仅作观测字段，不进纯决策 `HookFailure` 结构，失败上层告警仍由 app 编排层输出，不重复告警文案。现有 72 项 shell 单测保持通过；加载→激活全链路耗时（含实例化）仍待加载链路计时。
 - **plugin-wasm（组件模型编解码容错首片）**：补越界判别值边界收敛探针——手写组件 WAT 传入超出合法范围的 enum / result / variant 序号（enum 0/1/2 之外取 3；result Ok/Err 0/1 之外取 2；variant none/text 0/1 之外取 2），canonical 层以 `unexpected discriminant` 收敛为错误，不以未定义枚举值进入宿主；该非燃料/中断解码错误经 `classify_call` 同样归 `CoreError::Plugin`。剩余：越界字符串/列表长度载荷的容错探针。
+- **plugin-wasm（组件模型编解码容错 · 长度载荷片）**：补字符串越界长度载荷探针——手写组件 WAT 传 `ptr=0`、`len=100000`（超出单页线性内存范围），canonical 解码以 `string pointer/length out of bounds of memory` 内存访问陷阱收敛，不以越界指针读取进入宿主；该非燃料/中断陷阱经 `classify_call` 归 `CoreError::Plugin`。列表元素数越界复用同一 canonical 内存边界校验，未单独补探针。
 
 ### 变更
 
