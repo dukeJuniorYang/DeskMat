@@ -23,7 +23,7 @@
 
 use crate::background_registry::ThreadBackgroundRegistry;
 use crate::config_pump::{spawn_config_pump, ConfigInbox};
-use crate::i18n::Messages;
+use crate::i18n::{Locale, Messages};
 use crate::plugin_context::NullPluginContext;
 use crate::plugin_registry::PluginRegistry;
 use deskmat_core::appbar::AppBarHost;
@@ -188,15 +188,7 @@ impl App {
         // 配色与 DPI 令牌取自当前系统主题和窗口 DPI；文案与快捷键提示由国际化资源注入。
         let fields = settings_fields(&schema, &messages);
         let values = settings_values(&schema, config.as_ref());
-        let panel_strings = SettingsPanelStrings {
-            title: messages.text("settings.title").to_string(),
-            save_button: messages.text("settings.save_button").to_string(),
-            saving_status: messages.text("settings.saving_status").to_string(),
-            bool_checked_text: messages.text("settings.bool_checked_text").to_string(),
-            field_tooltip_suffix: messages.text("settings.field_tooltip_suffix").to_string(),
-            save_tooltip: messages.text("settings.save_tooltip").to_string(),
-            panel_description: messages.text("settings.panel_description").to_string(),
-        };
+        let panel_strings = panel_strings(&messages);
         let settings_panel = SettingsPanel::create(hwnd, &panel_strings, &fields, &values, theme)?;
 
         // 3. 对象进登记表：句柄可跨线程，对象不跨线程
@@ -409,6 +401,20 @@ impl App {
         self.settings_panel.set_status(status, kind);
     }
 
+    /// 按配置 `locale` 重建语言资源，并重注设置面板的静态文案、选项、Tooltip 与读屏注记。
+    ///
+    /// 回退链复用 [`Locale::resolve`]：配置 `locale` > `DESKMAT_LOCALE` > 系统区域 > zh-CN；
+    /// 仅刷新面板文案，不改主题、布局与控件当前值。`self.messages` 同步更新，后续状态提示
+    /// 与失败文案也按新语言输出。
+    fn apply_locale(&mut self) {
+        let locale = Locale::resolve(self.config.get("locale").as_deref());
+        let messages = Messages::for_locale(locale);
+        let fields = settings_fields(&self.schema, &messages);
+        let strings = panel_strings(&messages);
+        self.settings_panel.apply_strings(&strings, &fields);
+        self.messages = messages;
+    }
+
     /// 处理设置面板提交：先按 schema 整批校验，全部合法后经 `ConfigStore::set` 落盘。
     ///
     /// `set` 会把每条变更推送到订阅队列；随后后台配置泵写入收件箱、UI 线程派发
@@ -506,6 +512,9 @@ impl App {
                     .and_then(ThemePreference::parse)
                     .unwrap_or_default();
                 self.refresh_theme_if_changed();
+            }
+            if change.key == "locale" {
+                self.apply_locale();
             }
             let failures = self.registry.dispatch_config_changed(&change);
             let waited_ms = waited.as_millis() as u64;
@@ -689,6 +698,19 @@ fn apply_lifecycle_transition(
     Ok(failures)
 }
 
+/// 按当前语言资源构造设置面板面向用户的文案集合；运行中切语言时由 `apply_locale` 复用。
+fn panel_strings(messages: &Messages) -> SettingsPanelStrings {
+    SettingsPanelStrings {
+        title: messages.text("settings.title").to_string(),
+        save_button: messages.text("settings.save_button").to_string(),
+        saving_status: messages.text("settings.saving_status").to_string(),
+        bool_checked_text: messages.text("settings.bool_checked_text").to_string(),
+        field_tooltip_suffix: messages.text("settings.field_tooltip_suffix").to_string(),
+        save_tooltip: messages.text("settings.save_tooltip").to_string(),
+        panel_description: messages.text("settings.panel_description").to_string(),
+    }
+}
+
 /// 按基线 schema 生成设置面板字段：枚举 → 下拉框，布尔 → 复选框，其余 → 文本编辑框。
 /// 字段标签来自 schema（已按当前语言资源化），枚举显示文案按 `config.<key>.option.<value>` 取词。
 fn settings_fields(schema: &ConfigSchema, messages: &Messages) -> Vec<SettingsField> {
@@ -696,11 +718,16 @@ fn settings_fields(schema: &ConfigSchema, messages: &Messages) -> Vec<SettingsFi
         .entries()
         .into_iter()
         .map(|entry| {
-            let label = if entry.description.trim().is_empty() {
-                entry.key.clone()
+            // 标签优先取当前语言资源 `config.{key}.label`，缺失时回退 schema 固化的描述文案；
+            // 运行中切语言时由当前 messages 实时取词，避免沿用启动语言的旧标签。
+            let fallback = if entry.description.trim().is_empty() {
+                entry.key.as_str()
             } else {
-                entry.description.clone()
+                entry.description.as_str()
             };
+            let label = messages
+                .text_or(&format!("config.{}.label", entry.key), fallback)
+                .to_string();
             let (kind, option_labels) = match entry.value_type {
                 ConfigType::Enum => match &entry.range {
                     ValueRange::Variants(variants) => (
@@ -756,7 +783,6 @@ fn drain_config_changes(inbox: &ConfigInbox, registry: &mut PluginRegistry) -> V
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::i18n::Locale;
     use crate::plugin_factory::WasmAdapterFactory;
     use crate::plugin_registry::PluginAdapterFactory;
     use deskmat_core::config::{ConfigChange, ValidatingConfigStore};

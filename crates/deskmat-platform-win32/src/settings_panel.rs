@@ -31,7 +31,7 @@ use windows::Win32::UI::Accessibility::{
 };
 use windows::Win32::UI::Controls::{
     HOVER_DEFAULT, TOOLTIPS_CLASS, TTF_IDISHWND, TTF_SUBCLASS, TTM_ADDTOOLW, TTM_SETMAXTIPWIDTH,
-    TTS_ALWAYSTIP, TTS_NOPREFIX, TTTOOLINFOW, WM_MOUSEHOVER, WM_MOUSELEAVE,
+    TTM_UPDATETIPTEXTW, TTS_ALWAYSTIP, TTS_NOPREFIX, TTTOOLINFOW, WM_MOUSEHOVER, WM_MOUSELEAVE,
 };
 use windows::Win32::UI::HiDpi::{GetDpiForSystem, GetDpiForWindow};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
@@ -44,12 +44,12 @@ use windows::Win32::UI::WindowsAndMessaging::{
     IsChild, IsZoomed, LoadCursorW, MoveWindow, PostMessageW, RegisterClassExW, SendMessageW,
     SetForegroundWindow, SetWindowLongPtrW, SetWindowTextW, ShowWindow, BM_GETCHECK, BM_SETCHECK,
     BS_AUTOCHECKBOX, BS_PUSHBUTTON, CBS_DROPDOWNLIST, CB_ADDSTRING, CB_GETCURSEL,
-    CB_GETDROPPEDSTATE, CB_SETCURSEL, ES_AUTOHSCROLL, GWLP_USERDATA, GWLP_WNDPROC, HMENU,
-    IDC_ARROW, MSG, OBJID_CLIENT, SM_CXSCREEN, SW_HIDE, SW_SHOW, WINDOW_EX_STYLE, WINDOW_STYLE,
-    WM_CLOSE, WM_COMMAND, WM_CTLCOLORBTN, WM_CTLCOLOREDIT, WM_CTLCOLORLISTBOX, WM_CTLCOLORSTATIC,
-    WM_DPICHANGED, WM_ERASEBKGND, WM_KEYDOWN, WM_MOUSEMOVE, WM_NCDESTROY, WM_NULL, WM_PAINT,
-    WM_SETFONT, WM_SIZE, WNDCLASSEXW, WNDPROC, WS_BORDER, WS_CAPTION, WS_CHILD, WS_POPUP,
-    WS_SYSMENU, WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
+    CB_GETDROPPEDSTATE, CB_RESETCONTENT, CB_SETCURSEL, ES_AUTOHSCROLL, GWLP_USERDATA, GWLP_WNDPROC,
+    HMENU, IDC_ARROW, MSG, OBJID_CLIENT, SM_CXSCREEN, SW_HIDE, SW_SHOW, WINDOW_EX_STYLE,
+    WINDOW_STYLE, WM_CLOSE, WM_COMMAND, WM_CTLCOLORBTN, WM_CTLCOLOREDIT, WM_CTLCOLORLISTBOX,
+    WM_CTLCOLORSTATIC, WM_DPICHANGED, WM_ERASEBKGND, WM_KEYDOWN, WM_MOUSEMOVE, WM_NCDESTROY,
+    WM_NULL, WM_PAINT, WM_SETFONT, WM_SIZE, WNDCLASSEXW, WNDPROC, WS_BORDER, WS_CAPTION, WS_CHILD,
+    WS_POPUP, WS_SYSMENU, WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
 };
 
 /// 设置面板窗口类名。
@@ -786,6 +786,108 @@ impl SettingsPanel {
         }
         Ok(())
     }
+
+    /// 用新的语言文案重注面板静态文字、下拉选项、Tooltip 与读屏注记（运行中切换语言）。
+    ///
+    /// **只在 UI 线程调用。** `fields` 由 shell 按当前语言资源重新生成；按字段 `key` 对齐
+    /// 现有控件，标签与枚举选项文案随新语言更新，复选框文字与保存按钮文案一并刷新；下拉
+    /// 重建选项时保留原选中值。主题令牌、控件布局与当前控件值不受影响。
+    pub fn apply_strings(&self, strings: &SettingsPanelStrings, fields: &[SettingsField]) {
+        // SAFETY: 面板窗口与挂接状态在 Drop 前有效；本方法只在 UI 线程调用。
+        unsafe {
+            let state = GetWindowLongPtrW(self.hwnd, GWLP_USERDATA) as *mut PanelState;
+            if state.is_null() {
+                return;
+            }
+            let state = &mut *state;
+            state.strings = strings.clone();
+
+            // 面板标题 / 读屏名称与面板说明。
+            write_control_text(self.hwnd, &strings.title);
+            annotate_accessibility(
+                self.hwnd,
+                &strings.title,
+                Some(&strings.panel_description),
+                None,
+            );
+
+            // 保存按钮文字 / 读屏名称 / Tooltip。
+            write_control_text(state.save_button, &strings.save_button);
+            annotate_accessibility(
+                state.save_button,
+                &strings.save_button,
+                Some(&strings.save_tooltip),
+                Some("Enter"),
+            );
+
+            let mut tooltip_buffers: Vec<Box<[u16]>> = Vec::new();
+            for field in &mut state.fields {
+                let new_field = fields.iter().find(|candidate| candidate.key == field.key);
+                let label_text = new_field
+                    .map(|candidate| candidate.label.clone())
+                    .unwrap_or_else(|| field.label_text.clone());
+                field.label_text = label_text.clone();
+                write_control_text(field.label, &label_text);
+
+                match &field.kind {
+                    SettingsFieldKind::Bool => {
+                        write_control_text(field.control, &strings.bool_checked_text);
+                    }
+                    SettingsFieldKind::Enum(variants) => {
+                        let selected =
+                            SendMessageW(field.control, CB_GETCURSEL, WPARAM(0), LPARAM(0)).0;
+                        let _ = SendMessageW(field.control, CB_RESETCONTENT, WPARAM(0), LPARAM(0));
+                        let option_labels = new_field
+                            .map(|candidate| candidate.option_labels.clone())
+                            .unwrap_or_default();
+                        for (index, variant) in variants.iter().enumerate() {
+                            let display = option_labels
+                                .get(index)
+                                .filter(|label| !label.is_empty())
+                                .map_or(variant.as_str(), String::as_str);
+                            let item = wide(display);
+                            SendMessageW(
+                                field.control,
+                                CB_ADDSTRING,
+                                WPARAM(0),
+                                LPARAM(item.as_ptr() as isize),
+                            );
+                        }
+                        let selected = selected as i32;
+                        let selected = selected.max(0).min(variants.len() as i32 - 1);
+                        SendMessageW(
+                            field.control,
+                            CB_SETCURSEL,
+                            WPARAM(selected as usize),
+                            LPARAM(0),
+                        );
+                    }
+                    SettingsFieldKind::Text => {}
+                }
+
+                let tooltip = field_tooltip_text(strings, &label_text);
+                update_tooltip_text(
+                    state.tooltip_hwnd,
+                    self.hwnd,
+                    field.control,
+                    &tooltip,
+                    &mut tooltip_buffers,
+                );
+                annotate_accessibility(field.control, &label_text, Some(&tooltip), Some("Tab"));
+            }
+
+            update_tooltip_text(
+                state.tooltip_hwnd,
+                self.hwnd,
+                state.save_button,
+                &strings.save_tooltip,
+                &mut tooltip_buffers,
+            );
+
+            // 旧 Tooltip 缓冲随替换释放；指针已由 TTM_UPDATETIPTEXTW 指向新缓冲。
+            state._tooltip_texts = tooltip_buffers;
+        }
+    }
 }
 
 #[allow(unsafe_code)]
@@ -1354,6 +1456,37 @@ unsafe fn add_tooltip(
     );
 }
 
+/// 更新已挂接 Tooltip 的提示文本；`buffers` 持有新文本缓冲直到面板销毁。
+#[allow(unsafe_code)]
+unsafe fn update_tooltip_text(
+    tooltip: HWND,
+    owner: HWND,
+    control: HWND,
+    text: &str,
+    buffers: &mut Vec<Box<[u16]>>,
+) {
+    if tooltip.0.is_null() || control.0.is_null() {
+        return;
+    }
+    let buffer: Box<[u16]> = wide(text).into_boxed_slice();
+    let ptr = buffer.as_ptr() as *mut u16;
+    buffers.push(buffer);
+    let mut info = TTTOOLINFOW {
+        cbSize: std::mem::size_of::<TTTOOLINFOW>() as u32,
+        uFlags: TTF_IDISHWND | TTF_SUBCLASS,
+        hwnd: owner,
+        uId: control.0 as usize,
+        lpszText: PWSTR(ptr),
+        ..Default::default()
+    };
+    let _ = SendMessageW(
+        tooltip,
+        TTM_UPDATETIPTEXTW,
+        WPARAM(0),
+        LPARAM(&mut info as *mut TTTOOLINFOW as isize),
+    );
+}
+
 /// 通过 MSAA 动态注记设置控件的读屏名称、说明与快捷键提示（best-effort）。
 #[allow(unsafe_code)]
 unsafe fn annotate_accessibility(
@@ -1578,6 +1711,69 @@ mod tests {
         assert_eq!(contrast.error, rgb_to_colorref(0x00FF_5C5C));
         // HC 下成功与错误仍须可区分。
         assert_ne!(contrast.success, contrast.error);
+    }
+
+    #[test]
+    #[allow(unsafe_code)]
+    fn apply_strings_reapplies_labels_options_and_keeps_selection() -> Result<()> {
+        let _guard = crate::UI_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let owner = Win32Window::create("语言重注 Owner", Rect::new(0, 0, 48, 100), &Theme::DARK)?;
+        let fields = vec![SettingsField {
+            key: "theme".to_string(),
+            label: "主题".to_string(),
+            kind: SettingsFieldKind::Enum(vec!["dark".to_string(), "light".to_string()]),
+            option_labels: vec!["深色".to_string(), "浅色".to_string()],
+        }];
+        let initial = vec![("theme".to_string(), "light".to_string())];
+        let strings = test_strings();
+        let panel = SettingsPanel::create(owner.hwnd(), &strings, &fields, &initial, Theme::DARK)?;
+
+        let en_fields = vec![SettingsField {
+            key: "theme".to_string(),
+            label: "Interface theme".to_string(),
+            kind: SettingsFieldKind::Enum(vec!["dark".to_string(), "light".to_string()]),
+            option_labels: vec!["Dark".to_string(), "Light".to_string()],
+        }];
+        let en_strings = SettingsPanelStrings {
+            title: "DeskMat Settings".to_string(),
+            save_button: "Save".to_string(),
+            saving_status: "Saving…".to_string(),
+            bool_checked_text: "Enabled".to_string(),
+            field_tooltip_suffix: " (Tab to move focus, Enter to save, Esc to close)".to_string(),
+            save_tooltip: "Save settings (Enter)".to_string(),
+            panel_description: "Settings panel: Tab or Shift+Tab to move between controls"
+                .to_string(),
+        };
+        panel.apply_strings(&en_strings, &en_fields);
+
+        unsafe {
+            let state = GetWindowLongPtrW(panel.hwnd(), GWLP_USERDATA) as *mut PanelState;
+            assert!(!state.is_null());
+            let fields = &(*state).fields;
+            let field = &fields[0];
+            // 重注选项后应保留原选中值（light = index 1）。
+            let selected = SendMessageW(field.control, CB_GETCURSEL, WPARAM(0), LPARAM(0)).0;
+            assert_eq!(selected, 1, "重注选项后应保留原选中值");
+            assert_eq!(
+                read_control_text(field.label),
+                "Interface theme",
+                "字段标签应随新语言重注"
+            );
+            assert_eq!(
+                read_control_text((*state).save_button),
+                "Save",
+                "保存按钮文案应重注"
+            );
+            assert_eq!(
+                read_control_text(panel.hwnd()),
+                "DeskMat Settings",
+                "窗口标题应重注"
+            );
+        }
+        panel.hide();
+        Ok(())
     }
 
     #[test]

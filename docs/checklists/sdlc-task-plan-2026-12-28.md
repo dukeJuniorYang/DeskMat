@@ -22,7 +22,7 @@
 | 8 系统测试与发布 | `[ ]` | 未开工：打包、安装/升级/损坏/离线/兼容场景、强杀无残留 |
 | 9 运维与迭代 | `[~]` | 日志/崩溃记录骨架就位；崩溃收集链路、诊断导出接线与技术债清理待续 |
 
-本地门禁现状：`cargo xtask gate` 全绿（fmt / clippy / test / doc / deny / API 基线 1072 / 依赖上限 / 分层边界 / feature 组合）；单测 core 149 · platform 24 + 契约 3 · wasm 60 · shell 75。
+本地门禁现状：`cargo xtask gate` 全绿（fmt / clippy / test / doc / deny / API 基线 1072 / 依赖上限 / 分层边界 / feature 组合）；单测 core 149 · platform 25 + 契约 3 · wasm 60 · shell 75。
 
 ---
 
@@ -92,7 +92,7 @@
 
 ### 5.2 R2 · UI 层（界面与交互委托）
 - `[x]` 已通：最小原生设置面板（schema 生成枚举下拉/Bool 复选/文本框、整批校验、配置泵派发）；Tab/Shift+Tab/Enter/Esc 焦点与快捷键；主题令牌 + DPI/`WM_DPICHANGED` 重排；zh-CN/en-US 资源、MSAA 读屏名称/说明/快捷键提示、Tooltip、成功/错误状态色。
-- `[~]` 国际化：回退链（配置 `locale` > `DESKMAT_LOCALE` > 系统区域 > zh-CN）与启动选语言已落地；剩余运行中切语言的面板文案重注端口（`SettingsPanelStrings` 仅 create 注入），全界面跟随无需重启（I1.2）；内部错误字符串与后续 UI 文案继续资源化（I1.1）。
+- `[~]` 国际化：回退链（配置 `locale` > `DESKMAT_LOCALE` > 系统区域 > zh-CN）、启动选语言与运行中面板文案重注已落地；`locale` 变更后重建 Messages 并重注标题/按钮/标签/选项/Tooltip/读屏注记，保留选中值。剩余真机多语言并排目视；内部错误字符串与后续 UI 文案继续资源化（I1.1）。
 - `[ ]` 无障碍：appbar 图标读屏名称/状态与纯键盘导航激活（I2.1/I2.2）。
 - `[ ]` 主题与适配：主题令牌补全、深浅色无残留旧色、高对比度令牌集、多分辨率图标、运行中缩放不错乱（I3.1/I3.2/I4.1/I5.1/I5.2）。AppBar 启动期 Per-Monitor V2 DPI 感知、栏厚 DPI 缩放、工作区裁剪与 `ABM_SETPOS` 系统返回矩形对齐已落地；主栏背景/前景/悬停/分隔令牌 `BarTokens` 已按深浅模式派生，分隔令牌用于左侧交界侧轮廓线；深浅模式跟随系统 `SystemUsesLightTheme`（与任务栏同源，不再按壁纸明暗覆盖）；配置 `theme` 偏好 `auto/light/dark` 叠加系统采样，`auto` 跟随系统、手动 light/dark 仅覆盖 mode（accent/HC 沿用系统），运行中系统变更仅 auto 下回刷；栏体接入 DWM Desktop Acrylic 桌面亚克力透出壁纸，启用失败回退纯色兜底；运行中主题切换经 `Surface::apply_theme` 端口 + `WM_SETTINGCHANGE` 监听回刷主令牌并重绘，无需重启；设置面板 `apply_theme` 同步重算背景/文字/控件令牌并重建画刷重绘；高对比度经 `SPI_GETHIGHCONTRAST` 同源采样，主栏/面板切纯黑底白字高饱和强调令牌，HC 下关闭亚克力强制纯色兜底；保存按钮 hover 背景令牌与过渡时长令牌 `HOVER_FADE_MS` / `PANEL_POPUP_MS` 已沉淀（当前即时切换，待帧循环接入渐变）；悬停跟踪按官方 `WM_MOUSEMOVE` 时机重注册 `TrackMouseEvent`；三态 hover 精确色值（浅 `#E5E5E5` / 深 `#2D2D2D` / HC `#1A1A1A`）已固化进单测断言，作为受限环境替代像素目视的代码层证据。剩余：真机目视验证按钮离开后再次进入的悬停刷新、悬停/弹出渐变帧动画、无残留旧色核验、亚克力窄条 popup 并排目视、主栏运行中 `WM_DPICHANGED` 重定位与多显示器负坐标。
 - `[ ]` 交互委托：图标禁用态说明、悬停 flyout、预览/通知/徽标委托、快捷键触发、快照导出触发（C7.2/D5.2/D6.1/E4.2/E5.1）。
@@ -142,7 +142,7 @@
 ## 阻塞面与可推进切口（沿用台账）
 
 - **R1 插件运行时**：组件模型 record/完整 WIT/真实 guest、隔离深度、L0/L2/L3 挂载、运行时接线。
-- **R2 UI 层**：面板运行中语言重注（S3.1）、appbar 无障碍、主题/高对比度/缩放、交互委托。
+- **R2 UI 层**：appbar 无障碍、主题/高对比度/缩放、交互委托。
 - **R3 CI/工程化流水线**：自托管 agent 注册、流水线实跑、覆盖率/性能/体积基线、PDB 符号化。
 - **R4 端到端残留**：强杀无残留、真实启动与失败路径集成测试。
 - **R5 低优先**：A4.1 helper 端口化。
