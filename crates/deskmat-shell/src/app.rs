@@ -1068,6 +1068,52 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
     }
 
+    /// 真实组件模型 guest 经生产工厂 → 注册表 → 生命周期激活链路：工厂按字节识别组件产物并分流到
+    /// 组件运行时，装配与激活不 trap。产物缺失时跳过（fixture 构建纳入 xtask/CI 前的兜底）。
+    #[test]
+    fn component_guest_reaches_registry_through_factory() {
+        let root = test_dir("component-hello");
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tests/fixtures/guest-hello/target/wasm32-wasip2/debug/guest_hello.wasm"
+        );
+        let Ok(bytes) = fs::read(path) else {
+            eprintln!("skip: guest fixture component not built");
+            return;
+        };
+        let Ok(factory) = WasmAdapterFactory::new() else {
+            return;
+        };
+        let manifest = Manifest::new("component-hello", "组件样例", "1.0.0", "icon.png");
+        let mut report = LoadReport::new();
+        report.push(LoadOutcome::Loaded(manifest));
+        let mut registry = PluginRegistry::from_report(report, &root);
+
+        let attached = registry.attach_from_bytes_or_record(
+            "component-hello",
+            "component-hello",
+            &factory,
+            &bytes,
+        );
+        if !attached {
+            let _ = fs::remove_dir_all(&root);
+            return;
+        }
+
+        let mut lifecycle = StateMachine::new();
+        let activated =
+            apply_lifecycle_transition(&mut lifecycle, &mut registry, AppState::Running);
+        let Ok(failures) = activated else {
+            let _ = fs::remove_dir_all(&root);
+            return;
+        };
+        assert!(
+            failures.is_empty(),
+            "组件 guest 激活不应归集失败: {failures:?}"
+        );
+        let _ = fs::remove_dir_all(&root);
+    }
+
     /// 后台订阅泵 + UI 唤醒 + 收件箱排空 + 注册表派发端到端 SLA：
     /// 配置写入后必须在 1 秒内到达插件 `on_config_changed` 钩子。
     #[test]

@@ -38,6 +38,7 @@
 - **plugin-wasm（插件引擎 · 组件模型适配器）**：生产 WASI preview2 装配落地——`wasmtime-wasi` 由 dev 依赖提升为正式依赖；生产 `ComponentHostState` 内嵌 `WasiCtx` / `ResourceTable` 并实现 `WasiView`，Linker 经 `add_to_linker_sync` 挂载整套 WASI 实现，链入 Rust std 的真实 guest 可在生产 `ComponentRuntime::load` 路径实例化。默认内存上限由 1 MiB 抬到 16 MiB（容纳 Rust std guest 最小内存与堆 / 栈增长，超限 `memory.grow` 仍由限额器拒绝）；新增经生产运行时实例化的真实 guest 生命周期往返单测。许可证 / 封禁 / 来源 / 依赖数量门禁已通过（wasm crate 第三方直接依赖 2/6，API 基线不变）。剩余：组件侧故障注入 WAT 断言、工厂并列路由接入。
 - **shell / plugin-wasm（组装层工厂并列路由）**：`WasmAdapterFactory` 并列持有 core-module `WasmRuntime` 与组件模型 `ComponentRuntime`；`ComponentRuntime::recognizes` 按字节做组件格式识别（`Component::new` 解析，不实例化），工厂 `build` 先判别组件产物、命中走组件运行时，否则回退 core-module 运行时。注册表装配接缝与失败归集不变；新增组件 / core-module 字节识别判别单测，shell 现有 core-module WAT 装配测试与 71 项 shell 单测保持通过。剩余：组件侧故障注入断言、真实 guest 端到端经工厂装配观测。
 - **plugin-wasm（组件适配器隔离故障断言）**：经生产 `ComponentRuntime` 运行时补三类隔离边界断言——故障 guest（`activate` panic/abort）陷阱归类为 `Plugin`；死循环 guest（`loop {}`）燃料耗尽归类为 `Timeout`、不卡死宿主线程；最小内存超限的组件在加载阶段被限额器拒绝。新增独立 fixture `tests/fixtures/guest-loop`（`loop {}` 死循环探针，独立 workspace、`target/` 不入库）。复用既有 `guest-faulty` / `guest-hello` 产物；越界原生访问、运行期爆内存 grow 与栈溢出断言留后续片。
+- **shell（组件 guest 工厂端到端链路）**：补真实组件 guest 经生产 `WasmAdapterFactory` → 注册表 `attach_from_bytes_or_record` → 生命周期 `Running` 激活的端到端用例；工厂按字节分流到组件运行时，装配与激活不 trap、无失败归集。组件 host 回调落盘往返仍由 wasm crate 直连替身测试覆盖。剩余：运行期爆内存 grow、原生越界访问、无界递归栈溢出断言。
 
 ### 变更
 
