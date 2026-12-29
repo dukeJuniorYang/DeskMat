@@ -35,6 +35,8 @@ struct RegistryEntry {
     context: Option<Box<dyn PluginContext>>,
     /// 可驱动适配器；资产加载接线前为 `None`。
     adapter: Option<Box<dyn Plugin>>,
+    /// 挂载（工厂构造 / 实例化）起点；激活时据此核算加载→激活全链路耗时（E4.3 观测）。
+    loaded_at: Option<std::time::Instant>,
 }
 
 impl RegistryEntry {
@@ -71,6 +73,36 @@ fn record_hook_timing(
     }
 }
 
+/// 记录从挂载（工厂构造 / 实例化）到激活完成的全链路耗时（E4.3 观测）。
+///
+/// 与单次钩子执行耗时区分：本值覆盖加载链路，仅作观测字段，不进纯决策结构。
+/// 条目尚无挂载起点（手工装配或未走工厂构造）时跳过。
+fn record_load_to_activate(
+    plugin_id: &str,
+    loaded_at: Option<std::time::Instant>,
+    result: &deskmat_core::Result<()>,
+) {
+    let Some(loaded_at) = loaded_at else {
+        return;
+    };
+    let elapsed_ms = loaded_at.elapsed().as_millis() as u64;
+    match result {
+        Ok(()) => tracing::debug!(
+            plugin = plugin_id,
+            hook = "load-to-activate",
+            elapsed_ms,
+            "插件加载到激活完成"
+        ),
+        Err(err) => tracing::debug!(
+            plugin = plugin_id,
+            hook = "load-to-activate",
+            elapsed_ms,
+            error = %err,
+            "插件加载到激活失败"
+        ),
+    }
+}
+
 /// 插件注册表：持有已登记条目与加载失败记录。
 pub struct PluginRegistry {
     entries: Vec<RegistryEntry>,
@@ -99,6 +131,7 @@ impl PluginRegistry {
                     storage,
                     context: Some(context),
                     adapter: None,
+                    loaded_at: None,
                 }
             })
             .collect();
@@ -158,10 +191,12 @@ impl PluginRegistry {
                 "插件 {id} 适配器已挂载"
             )));
         }
+        let start = std::time::Instant::now();
         if let Some(context) = entry.context.take() {
             adapter.attach_context(context);
         }
         entry.adapter = Some(adapter);
+        entry.loaded_at = Some(start);
         Ok(())
     }
 
@@ -187,11 +222,13 @@ impl PluginRegistry {
                 "插件 {id} 适配器已挂载"
             )));
         }
+        let start = std::time::Instant::now();
         let mut adapter = factory.build(&entry.manifest, bytes)?;
         if let Some(context) = entry.context.take() {
             adapter.attach_context(context);
         }
         entry.adapter = Some(adapter);
+        entry.loaded_at = Some(start);
         Ok(())
     }
 
@@ -235,6 +272,7 @@ impl PluginRegistry {
             let start = std::time::Instant::now();
             let result = adapter.activate(ctx);
             record_hook_timing(entry.id(), PluginHook::Activate, start, &result);
+            record_load_to_activate(entry.id(), entry.loaded_at, &result);
             if let Err(err) = result {
                 failures.push(HookFailure::new(
                     entry.id().to_string(),
@@ -257,6 +295,7 @@ impl PluginRegistry {
         let start = std::time::Instant::now();
         let result = adapter.activate(ctx);
         record_hook_timing(entry.id(), PluginHook::Activate, start, &result);
+        record_load_to_activate(entry.id(), entry.loaded_at, &result);
         match result {
             Ok(()) => None,
             Err(err) => Some(HookFailure::new(
