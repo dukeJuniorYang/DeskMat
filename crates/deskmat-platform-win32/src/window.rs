@@ -28,6 +28,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
 /// 窗口类名。
 const CLASS_NAME: PCWSTR = w!("DeskMatBarWindow");
 
+/// 栏体与桌面交界侧分隔线宽度（物理像素，96 DPI 基准）。
+const SEPARATOR_WIDTH: i32 = 1;
+
 /// AppBar 使用的窗口样式：不抢焦点、不进任务栏、无边框。
 const EX_STYLE: WINDOW_EX_STYLE = WINDOW_EX_STYLE(
     windows::Win32::UI::WindowsAndMessaging::WS_EX_TOOLWINDOW.0
@@ -399,7 +402,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                     let sep_rc = RECT {
                         left: 0,
                         top: 0,
-                        right: 1,
+                        right: SEPARATOR_WIDTH,
                         bottom: rc.bottom,
                     };
                     let _ = FillRect(hdc, &sep_rc, sep_brush);

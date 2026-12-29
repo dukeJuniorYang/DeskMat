@@ -55,6 +55,10 @@ use windows::Win32::UI::WindowsAndMessaging::{
 /// appbar 厚度（物理像素，接近 Win11 任务栏的 48px）。
 const BAR_THICKNESS: i32 = 48;
 
+/// 窗口创建时的占位高度（物理像素）；随后会被系统占位矩形或工作区 bounds 覆盖，
+/// 仅用于创建瞬间的临时矩形。
+const INITIAL_PLACEHOLDER_HEIGHT: i32 = 100;
+
 /// UI 线程持有的界面对象登记表。
 ///
 /// 编号即向量下标，只增不减；注销通过把槽位置为 `None` 表达。
@@ -162,7 +166,7 @@ impl App {
         let theme = theme_source.current();
 
         // 1. 先建表面（appbar 注册需要窗口句柄）；同时取回右键等交互事件队列
-        let initial = Rect::new(0, 0, thickness, 100);
+        let initial = Rect::new(0, 0, thickness, INITIAL_PLACEHOLDER_HEIGHT);
         let (window, window_events) = Win32Window::create_with_events(
             messages.text("app.window_title").as_str(),
             initial,

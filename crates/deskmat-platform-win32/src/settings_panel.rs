@@ -56,28 +56,39 @@ const PANEL_CLASS_NAME: PCWSTR = w!("DeskMatSettingsWindow");
 const ID_SAVE: u32 = 1001;
 
 // 设计令牌（96 DPI 基准值，实际布局经 `PanelTokens::scale` 按 DPI 缩放）。
+//
+// 间距令牌：元素之间的横向/纵向留白。
+const SPACE_XS: i32 = 4;
+const BUTTON_GAP: i32 = 8;
+const SCREEN_LEFT_GAP: i32 = 20;
+const SCREEN_RIGHT_GAP: i32 = 90;
+
+// 位置令牌：控件在面板内与相对屏幕的坐标基准。
+const WINDOW_TOP: i32 = 100;
+const LABEL_X: i32 = 16;
+const CONTROL_X: i32 = 150;
+const STATUS_OFFSET_Y: i32 = 34;
+
+// 尺寸令牌：面板与各控件的宽高。
 const OUTER_WIDTH: i32 = 440;
 const OUTER_HEIGHT_BASE: i32 = 124;
 const ROW_HEIGHT: i32 = 38;
-const WINDOW_TOP: i32 = 100;
-const SCREEN_RIGHT_GAP: i32 = 90;
-const SCREEN_LEFT_GAP: i32 = 20;
-const SPACE_XS: i32 = 4;
-const LABEL_X: i32 = 16;
 const LABEL_WIDTH: i32 = 125;
 const LABEL_HEIGHT: i32 = 20;
-const CONTROL_X: i32 = 150;
 const CONTROL_WIDTH: i32 = 260;
 const COMBO_HEIGHT: i32 = 180;
 const BOOL_HEIGHT: i32 = 22;
 const EDIT_HEIGHT: i32 = 24;
-const BUTTON_GAP: i32 = 8;
 const BUTTON_WIDTH: i32 = 90;
 const BUTTON_HEIGHT: i32 = 26;
-const STATUS_OFFSET_Y: i32 = 34;
 const STATUS_WIDTH: i32 = 400;
 const STATUS_HEIGHT: i32 = 22;
+
+// 字号令牌（GDI 字体高度，96 DPI 基准）。
 const FONT_HEIGHT: i32 = 15;
+
+// Tooltip 文本最大宽度（96 DPI 基准，随 DPI 缩放）。
+const TOOLTIP_MAX_WIDTH: i32 = 320;
 
 /// 设置字段的控件类型。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -483,7 +494,7 @@ impl SettingsPanel {
                     tooltip_hwnd,
                     TTM_SETMAXTIPWIDTH,
                     WPARAM(0),
-                    LPARAM(tokens.scale(320) as isize),
+                    LPARAM(tokens.scale(TOOLTIP_MAX_WIDTH) as isize),
                 );
                 for field in &panel_fields {
                     let tooltip = field_tooltip_text(strings, &field.label_text);
@@ -977,7 +988,7 @@ unsafe fn relayout_for_dpi(
             state.tooltip_hwnd,
             TTM_SETMAXTIPWIDTH,
             WPARAM(0),
-            LPARAM(state.tokens.scale(320) as isize),
+            LPARAM(state.tokens.scale(TOOLTIP_MAX_WIDTH) as isize),
         );
     }
     if let Ok((new_font, _owned)) = create_panel_font(state.tokens.dpi) {
