@@ -21,13 +21,25 @@ impl Guest for Component {
 
     fn deactivate() {}
 
-    fn on_event(_event: PluginEvent) {}
+    fn on_event(event: PluginEvent) {
+        // 把 record 字段经私有存储回显，供宿主侧断言 PluginEvent 跨边界无损往返。
+        use bindings::deskmat::l1::host;
+        host::storage_set("event-name", &event.name);
+        host::storage_set("event-body", &event.body);
+    }
 
     fn on_suspend() {}
 
     fn on_resume() {}
 
-    fn on_config_changed(_change: ConfigChange) {}
+    fn on_config_changed(change: ConfigChange) {
+        // 把 record 字段经私有存储回显；`option<string>` 为 `none` 时写入哨兵 `__none__`，
+        // 供宿主侧区分"未命中"与空字符串，断言 option 往返无损。
+        use bindings::deskmat::l1::host;
+        host::storage_set("cfg-key", &change.key);
+        host::storage_set("cfg-old", change.old.as_deref().unwrap_or("__none__"));
+        host::storage_set("cfg-new", change.new.as_deref().unwrap_or("__none__"));
+    }
 
     fn on_theme_changed() {}
 }

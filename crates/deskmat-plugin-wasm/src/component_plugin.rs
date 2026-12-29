@@ -467,6 +467,74 @@ mod tests {
         Ok(())
     }
 
+    /// 真实 Rust guest 经 `PluginEvent` / `ConfigChange` record 入参往返：宿主把两字符串字段与
+    /// 两个 `option<string>` 经组件边界传给 guest，guest 把字段经私有存储回显，宿主断言无损。
+    /// 产物缺失时跳过（fixture 构建纳入 xtask 前的兜底）。
+    #[test]
+    fn guest_record_fields_round_trip_through_boundary() -> wasmtime::Result<()> {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tests/fixtures/guest-hello/target/wasm32-wasip2/debug/guest_hello.wasm"
+        );
+        if std::fs::metadata(path).is_err() {
+            eprintln!("skip: guest fixture component not built");
+            return Ok(());
+        }
+        let bytes = std::fs::read(path)?;
+
+        let engine = Engine::new(&wasmtime::Config::default())?;
+        let mut linker: Linker<GuestTestState> = Linker::new(&engine);
+        crate::bindings::Deskmat::add_to_linker::<GuestTestState, GuestTestState>(
+            &mut linker,
+            |state: &mut GuestTestState| state,
+        )?;
+        add_to_linker_sync(&mut linker)?;
+
+        let mut store = Store::new(&engine, GuestTestState::new());
+        let component = Component::new(&engine, &bytes)?;
+        let bindings = crate::bindings::Deskmat::instantiate(&mut store, &component, &linker)?;
+        bindings.deskmat_l1_plugin().call_activate(&mut store)?;
+
+        // PluginEvent record：name / body 两字符串字段往返。
+        let event = PluginEvent {
+            name: "evt-demo".to_string(),
+            body: "负载✓".to_string(),
+        };
+        bindings
+            .deskmat_l1_plugin()
+            .call_on_event(&mut store, &event)?;
+
+        // ConfigChange record：key 字符串 + old `Some` + new `none` 两个 option 往返。
+        let change = GuestConfigChange {
+            key: "theme".to_string(),
+            old: Some("light".to_string()),
+            new: None,
+        };
+        bindings
+            .deskmat_l1_plugin()
+            .call_on_config_changed(&mut store, &change)?;
+
+        let fake = &store.data().fake;
+        assert_eq!(
+            fake.storage().get("event-name").as_deref(),
+            Some("evt-demo"),
+            "PluginEvent.name 应跨边界无损"
+        );
+        assert_eq!(
+            fake.storage().get("event-body").as_deref(),
+            Some("负载✓"),
+            "PluginEvent.body 应跨边界无损"
+        );
+        assert_eq!(fake.storage().get("cfg-key").as_deref(), Some("theme"));
+        assert_eq!(fake.storage().get("cfg-old").as_deref(), Some("light"));
+        assert_eq!(
+            fake.storage().get("cfg-new").as_deref(),
+            Some("__none__"),
+            "ConfigChange.new 为 none 时应回显哨兵，不与空串混淆"
+        );
+        Ok(())
+    }
+
     /// 真实 Rust guest 经生产 [`ComponentRuntime::load`] 装配（内嵌 WASI 上下文 / 资源表、限额与
     /// 燃料预算），生命周期往返不 trap；回调落地断言由 [`GuestTestState`] 直连测试覆盖，本测试
     /// 验证生产实例化链路：WASI 装配让 guest 启动链跑通、host 导入解析成功、实例化不抛陷阱。

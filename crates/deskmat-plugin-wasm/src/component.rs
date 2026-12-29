@@ -549,6 +549,71 @@ mod tests {
         Ok(())
     }
 
+    /// 列表元素数越界夹具：元素数组 `ptr=0` 但计数 `len=100000` 超出单页线性内存范围。
+    ///
+    /// list 与 string 同以 `(ptr, len)` 对承载，元素序列访问复用同一内存边界校验；此处
+    /// 单独补一条探针，固化元素计数越界同样在 canonical 层以内存访问陷阱收敛，不以越界
+    /// 元素进入宿主。生产 [`crate::classify_call`] 将非燃料/中断 Trap 归 `Plugin`。
+    const PROBE_LIST_OOB_WAT: &str = r#"
+        (component
+            (import "deskmat:host/bridge" (instance $bridge
+                (export "record-list" (func $record-comp (param "items" (list string))))))
+
+            (core module $mem-provider
+                (memory $mem 1)
+                (global $free (mut i32) (i32.const 128))
+                (func $realloc (param i32 i32 i32 i32) (result i32)
+                    global.get $free
+                    local.get 2
+                    i32.add
+                    global.set $free
+                    global.get $free)
+                (export "memory" (memory $mem))
+                (export "realloc" (func $realloc)))
+
+            (core module $main
+                (import "mem" "memory" (memory $mem 1))
+                (import "bridge" "record-list" (func $record (param i32 i32)))
+                (func $probe-list (result i32)
+                    (i32.const 0)
+                    (i32.const 100000)
+                    (call $record)
+                    (i32.const 128))
+                (export "probe-list" (func $probe-list)))
+
+            (core instance $mem-provider (instantiate $mem-provider))
+            (alias core export $mem-provider "memory" (core memory $mem))
+            (alias core export $mem-provider "realloc" (core func $realloc))
+
+            (alias export $bridge "record-list" (func $record-comp))
+            (core func $record-lower (canon lower (func $record-comp) (memory $mem) (realloc $realloc) string-encoding=utf8))
+
+            (core instance $bridge-core (export "record-list" (func $record-lower)))
+            (core instance $main (instantiate $main
+                (with "mem" (instance $mem-provider))
+                (with "bridge" (instance $bridge-core))))
+
+            (alias core export $main "probe-list" (core func $probe-list-core))
+            (func $probe-list (result (list string))
+                (canon lift (core func $probe-list-core) (memory $mem) (realloc $realloc) string-encoding=utf8))
+            (export "probe-list" (func $probe-list)))
+    "#;
+
+    #[test]
+    fn oob_list_length_is_rejected_at_boundary() -> wasmtime::Result<()> {
+        let runtime = ProbeRuntime::new()?;
+        let guest = wat::parse_str(PROBE_LIST_OOB_WAT)?;
+
+        let outcome = runtime.probe_list(&guest);
+        assert!(outcome.is_err(), "越界列表元素计数必须在边界收敛为错误");
+        let debug = format!("{:?}", outcome.err());
+        assert!(
+            debug.contains("bounds"),
+            "列表元素计数越界应触发内存访问陷阱，实际错误: {debug}"
+        );
+        Ok(())
+    }
+
     /// 记录内存布局（provider memory）：
     /// - `@0`  `"你好"`（6 字节）；`@16` `"DeskMat"`（7 字节）；
     /// - `@32` title 字符串对 `(ptr=0, len=6)`；`@40` body 字符串对 `(ptr=16, len=7)`；
@@ -832,6 +897,63 @@ mod tests {
             (export "probe-option" (func $probe-option)))
     "#;
 
+    /// 非法 option tag 夹具：序号 `2` 超出 `none`/`some`（0/1）合法范围。
+    ///
+    /// 与 [`PROBE_OPTION_WAT`] 布局一致，仅判别值改为非法序号；验证 option 越界 tag 在
+    /// canonical 层收敛，不以未定义 presence 进入宿主。
+    const PROBE_OPTION_INVALID_WAT: &str = r#"
+        (component
+            (type $bridge-iface (instance
+                (type $opt (option string))
+                (export "opt" (type (eq 0)))
+                (type $opt-func (func (param "opt" 1)))
+                (export "record-option" (func (type 2)))))
+            (import "deskmat:host/bridge" (instance $bridge (type $bridge-iface)))
+            (alias export $bridge "opt" (type $opt-out))
+
+            (core module $mem-provider
+                (memory $mem 1)
+                (global $free (mut i32) (i32.const 128))
+                (data (i32.const 0) "你好")
+                (data (i32.const 40) "\02\00\00\00\00\00\00\00\06\00\00\00")
+                (func $realloc (param i32 i32 i32 i32) (result i32)
+                    global.get $free
+                    local.get 2
+                    i32.add
+                    global.set $free
+                    global.get $free)
+                (export "memory" (memory $mem))
+                (export "realloc" (func $realloc)))
+
+            (core module $main
+                (import "mem" "memory" (memory $mem 1))
+                (import "bridge" "record-option" (func $record (param i32 i32 i32)))
+                (func $probe-option (result i32)
+                    (i32.const 2)
+                    (i32.const 0)
+                    (i32.const 6)
+                    (call $record)
+                    (i32.const 40))
+                (export "probe-option" (func $probe-option)))
+
+            (core instance $mem-provider (instantiate $mem-provider))
+            (alias core export $mem-provider "memory" (core memory $mem))
+            (alias core export $mem-provider "realloc" (core func $realloc))
+
+            (alias export $bridge "record-option" (func $record-comp))
+            (core func $record-lower (canon lower (func $record-comp) (memory $mem) (realloc $realloc) string-encoding=utf8))
+
+            (core instance $bridge-core (export "record-option" (func $record-lower)))
+            (core instance $main (instantiate $main
+                (with "mem" (instance $mem-provider))
+                (with "bridge" (instance $bridge-core))))
+
+            (alias core export $main "probe-option" (core func $probe-option-core))
+            (func $probe-option (result $opt-out)
+                (canon lift (core func $probe-option-core) (memory $mem) (realloc $realloc) string-encoding=utf8))
+            (export "probe-option" (func $probe-option)))
+    "#;
+
     #[test]
     fn component_option_round_trips_through_host() -> wasmtime::Result<()> {
         let runtime = ProbeRuntime::new()?;
@@ -842,6 +964,24 @@ mod tests {
         let expected = Some("你好".to_string());
         assert_eq!(received, vec![expected.clone()]);
         assert_eq!(result, expected);
+        Ok(())
+    }
+
+    #[test]
+    fn invalid_option_tag_is_rejected_at_boundary() -> wasmtime::Result<()> {
+        let runtime = ProbeRuntime::new()?;
+        let guest = wat::parse_str(PROBE_OPTION_INVALID_WAT)?;
+
+        let outcome = runtime.probe_option(&guest);
+        assert!(outcome.is_err(), "越界 option tag 必须在边界收敛为错误");
+        let debug = match outcome.err() {
+            Some(err) => format!("{err:?}"),
+            None => String::new(),
+        };
+        assert!(
+            debug.contains("discriminant"),
+            "非法 option tag 应报越界判别值，实际错误: {debug}"
+        );
         Ok(())
     }
 
@@ -1044,6 +1184,71 @@ mod tests {
         let expected = Permissions::READ | Permissions::WRITE;
         assert_eq!(received, vec![expected]);
         assert_eq!(result, expected);
+        Ok(())
+    }
+
+    /// flags 越界位夹具：位集 `0b1000` = 第 3 位（bit3），超出 `read`/`write`/`execute`
+    /// （bit0/1/2）定义范围。与 enum/variant/option 不同，flags canonical ABI 规范对未定义
+    /// 位做掩码忽略而非判别值校验；wasmtime 按此把未定义位丢弃，不以非法位集进入宿主。
+    const PROBE_PERMS_INVALID_WAT: &str = r#"
+        (component
+            (type $bridge-iface (instance
+                (type $perms (flags "read" "write" "execute"))
+                (export "perms" (type (eq 0)))
+                (type $perms-func (func (param "perms" 1)))
+                (export "record-perms" (func (type 2)))))
+            (import "deskmat:host/bridge" (instance $bridge (type $bridge-iface)))
+            (alias export $bridge "perms" (type $perms-out))
+
+            (core module $mem-provider
+                (memory $mem 1)
+                (global $free (mut i32) (i32.const 128))
+                (func $realloc (param i32 i32 i32 i32) (result i32)
+                    global.get $free
+                    local.get 2
+                    i32.add
+                    global.set $free
+                    global.get $free)
+                (export "memory" (memory $mem))
+                (export "realloc" (func $realloc)))
+
+            (core module $main
+                (import "mem" "memory" (memory $mem 1))
+                (import "bridge" "record-perms" (func $record (param i32)))
+                (func $probe-perms (result i32)
+                    (i32.const 8)
+                    (call $record)
+                    (i32.const 8))
+                (export "probe-perms" (func $probe-perms)))
+
+            (core instance $mem-provider (instantiate $mem-provider))
+            (alias core export $mem-provider "memory" (core memory $mem))
+            (alias core export $mem-provider "realloc" (core func $realloc))
+
+            (alias export $bridge "record-perms" (func $record-comp))
+            (core func $record-lower (canon lower (func $record-comp) (memory $mem) (realloc $realloc) string-encoding=utf8))
+
+            (core instance $bridge-core (export "record-perms" (func $record-lower)))
+            (core instance $main (instantiate $main
+                (with "mem" (instance $mem-provider))
+                (with "bridge" (instance $bridge-core))))
+
+            (alias core export $main "probe-perms" (core func $probe-perms-core))
+            (func $probe-perms (result $perms-out)
+                (canon lift (core func $probe-perms-core) (memory $mem) (realloc $realloc) string-encoding=utf8))
+            (export "probe-perms" (func $probe-perms)))
+    "#;
+
+    #[test]
+    fn flags_undefined_bit_is_masked_not_passed_through() -> wasmtime::Result<()> {
+        let runtime = ProbeRuntime::new()?;
+        let guest = wat::parse_str(PROBE_PERMS_INVALID_WAT)?;
+
+        let (result, received) = runtime.probe_perms(&guest)?;
+        // 未定义位被掩码为空集，不污染任何已定义权限位。
+        let empty = Permissions::empty();
+        assert_eq!(received, vec![empty]);
+        assert_eq!(result, empty);
         Ok(())
     }
 
