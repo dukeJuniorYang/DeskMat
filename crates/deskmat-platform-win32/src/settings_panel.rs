@@ -1555,6 +1555,12 @@ mod tests {
             "高对比主题悬停背景仍须与纯黑底区分"
         );
 
+        // 三态悬停背景固定为灰度令牌（COLORREF 0x00BBGGRR），替代目视像素比对：
+        // 浅 #E5E5E5、深 #2D2D2D、高对比 #1A1A1A。
+        assert_eq!(light.hover.0, 0x00E5_E5E5, "浅色 hover 应为 #E5E5E5");
+        assert_eq!(dark.hover.0, 0x002D_2D2D, "深色 hover 应为 #2D2D2D");
+        assert_eq!(contrast.hover.0, 0x001A_1A1A, "高对比 hover 应为 #1A1A1A");
+
         // 预留动效时长：对齐 Win11 平滑过渡，落在短促区间内，待帧循环接入后播放。
         assert!((0..=500).contains(&HOVER_FADE_MS));
         assert!((0..=500).contains(&PANEL_POPUP_MS));
