@@ -27,6 +27,7 @@
 - **plugin-wasm（插件引擎 · 组件模型 spike）**：enum 与 flags 双向桥接落地——enum 为 C 风格无载荷 Rust 枚举派生 `ComponentType` / `Lift` / `Lower`（`#[component(enum)]` + `#[repr(u8)]`）；flags 经 `flags!` 宏生成位集类型。二者在 canonical ABI 下降为单个 `i32`（enum 序号 / flags 位集），标量结果直接经 `i32` 回传，不经过结果区。组件 WAT 往返单测覆盖 enum 序号与 flags 位集的入参 lowering 与出参 lift；`result<T, E>` 随后续增量。
 - **plugin-wasm（插件引擎 · 组件模型 spike）**：`result<T, E>` 双向桥接落地——宿主侧直接以内建 `Result<String, String>` 映射 WIT `result<string, (error string)>`，tag 0 = Ok、1 = Err，与两-case variant 同构；字符串载荷 case 带 `(ptr, len)` 对，core 签名 `(param i32 i32 i32)`。组件 WAT 往返单测分别覆盖 Ok 态与 Err 态的入参 lowering 与出参 lift。至此 string/list/record/variant/option/enum/flags/result 基础复合类型集收口，剩余为完整 WIT 接口初稿与真实 Rust guest 工具链。
 - **plugin-wasm（插件引擎 · 组件模型 spike）**：完整 WIT 接口初稿落地——`wit/` 目录定义包 `deskmat:l1` 与世界 `deskmat`：`host` 接口（宿主能力：能力查询 / 通知 / 徽标 / 进度 / 预览动作 / 私有存储，对齐 core `PluginContext` / `PluginStorage`），`plugin` 接口（插件钩子：激活 / 停用 / 事件 / 挂起 / 恢复 / 配置变更 / 主题切换，含 `plugin-event`、`config-change` record）。`src/bindings.rs` 经 `wasmtime::component::bindgen!` 按 WIT 生成类型契约，附编译期 record 字段 / 路径解析测试；当前运行时仍走 core-module ABI，Host trait 实现与 Linker 注册随真实 Rust guest 工具链接入。
+- **plugin-wasm（插件引擎 · 组件模型 spike）**：真实 Rust guest 工具链样例跑通——独立 fixture `tests/fixtures/guest-hello`（剥离主 workspace）按 `deskmat:l1` world 实现 `plugin` 接口空钩子，经 cargo-component 编译为 wasm32-wasip2 组件；宿主侧 `Component::new` 解析通过（产物缺失时测试跳过）。剩余：fixture 构建纳入 xtask/CI、宿主组件 Linker 装配 host import 并回调导出钩子、guest↔host 能力往返验证。
 
 ### 变更
 

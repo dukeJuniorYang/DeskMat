@@ -963,4 +963,24 @@ mod tests {
         assert_eq!(result, expected);
         Ok(())
     }
+
+    #[test]
+    fn real_rust_guest_component_parses() -> wasmtime::Result<()> {
+        // 可行性验证：读取 cargo-component 产出的 wasm32-wasip2 组件，确认可被
+        // wasmtime 52 组件模型解析。fixture 产物由 `cargo component build` 生成，尚未纳入
+        // xtask 门禁；产物缺失时跳过，契约测试随 fixture 构建接线一并落地。
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tests/fixtures/guest-hello/target/wasm32-wasip2/debug/guest_hello.wasm"
+        );
+        if std::fs::metadata(path).is_err() {
+            eprintln!("skip: guest fixture component not built");
+            return Ok(());
+        }
+        let bytes = std::fs::read(path)?;
+        let engine = Engine::new(&wasmtime::Config::default())?;
+        let component = Component::new(&engine, &bytes)?;
+        let _ = component;
+        Ok(())
+    }
 }

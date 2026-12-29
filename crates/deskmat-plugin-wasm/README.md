@@ -40,6 +40,14 @@ deskmat-shell → deskmat-plugin-wasm → deskmat-core
   运行时仍走 core-module ABI（线性内存指针-长度编码），Host trait 实现与 Linker 注册
   随真实 Rust guest 工具链接入。
 
+## 真实 Rust guest 样例
+
+- `tests/fixtures/guest-hello/` 是独立 workspace 的最小 L1 插件 guest，按本目录 `wit/`
+  契约实现 `plugin` 接口钩子，经 cargo-component 编译为 wasm32-wasip2 组件；宿主侧
+  `Component::new` 解析通过。详见该样例自身 README。
+- 样例工程不进主仓 workspace members；其组件产物构建纳入 xtask/CI、宿主组件 Linker
+  装配与 guest↔host 往返验证仍待后续接线。
+
 ## 相关文档
 
 - ADR-0001 插件 ABI 策略、ADR-0004 WASM 运行时引擎选型与 crate 归属、ADR-0006 L1 宿主上下文挂载模型

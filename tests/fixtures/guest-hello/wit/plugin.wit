@@ -1,0 +1,47 @@
+/// 插件导出给宿主的生命周期 / 事件钩子（插件世界的 `export`）。
+///
+/// 与 core 侧 [`Plugin`](deskmat_core::plugin::Plugin) 适配器方法一一对应；除激活 / 停用外
+/// 均为可选导出，插件未提供时宿主按空操作处理。
+interface plugin {
+    /// 跨边界事件。
+    ///
+    /// 骨架期以事件名 + 负载字符串透传（对齐当前 core ABI 的 `event_parts` 编码）；
+    /// 事件目录固化后再收敛为枚举 / record 变体（A3.1）。
+    record plugin-event {
+        /// 事件稳定名（如 `theme_changed` / `plugin_activated` / 自定义事件名）。
+        name: string,
+        /// 序列化后的正文；无负载时为空串。
+        body: string,
+    }
+
+    /// 配置项变更记录。
+    record config-change {
+        /// 配置键。
+        key: string,
+        /// 旧值；`none` 表示此前无该键（与空字符串区分）。
+        old: option<string>,
+        /// 新值；`none` 表示本次被清除。
+        new: option<string>,
+    }
+
+    /// 激活。宿主保证调用前已授予清单声明的能力。
+    activate: func();
+
+    /// 停用。之后宿主不再调用其他钩子。
+    deactivate: func();
+
+    /// 收到一条类型化事件；模块未导出本钩子时按不处理事件。
+    on-event: func(event: plugin-event);
+
+    /// 进入后台 / 挂起（宿主窗口被隐藏或失焦前调用）。
+    on-suspend: func();
+
+    /// 从后台 / 挂起恢复。
+    on-resume: func();
+
+    /// 配置项发生变更。
+    on-config-changed: func(change: config-change);
+
+    /// 主题发生切换。
+    on-theme-changed: func();
+}
