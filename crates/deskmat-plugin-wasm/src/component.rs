@@ -19,6 +19,7 @@
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashMap;
     use wasmtime::component::{flags, Component, ComponentType, HasData, Lift, Linker, Lower};
     use wasmtime::{Engine, Store, StoreContextMut};
     use wasmtime_wasi::{
@@ -1000,6 +1001,8 @@ mod tests {
         wasi: WasiCtx,
         /// guest 持有的资源表（文件/流/时钟等）。
         table: ResourceTable,
+        /// 录制态私有存储，用于 guest `storage-set` / `storage-get` 往返断言。
+        storage: HashMap<String, String>,
     }
 
     impl AssemblyState {
@@ -1009,6 +1012,7 @@ mod tests {
                 badge: None,
                 wasi: WasiCtxBuilder::new().build(),
                 table: ResourceTable::new(),
+                storage: HashMap::new(),
             }
         }
     }
@@ -1039,13 +1043,17 @@ mod tests {
 
         fn set_preview_actions(&mut self, _actions: Vec<String>) {}
 
-        fn storage_get(&mut self, _key: String) -> Option<String> {
-            None
+        fn storage_get(&mut self, key: String) -> Option<String> {
+            self.storage.get(&key).cloned()
         }
 
-        fn storage_set(&mut self, _key: String, _value: String) {}
+        fn storage_set(&mut self, key: String, value: String) {
+            self.storage.insert(key, value);
+        }
 
-        fn storage_remove(&mut self, _key: String) {}
+        fn storage_remove(&mut self, key: String) {
+            self.storage.remove(&key);
+        }
     }
 
     impl HasData for AssemblyState {
@@ -1077,6 +1085,17 @@ mod tests {
 
         let guest = bindings.deskmat_l1_plugin();
         guest.call_activate(&mut store)?;
+        {
+            let state = store.data();
+            assert_eq!(state.badge, Some(Some(3)));
+            assert!(state
+                .notified
+                .contains(&("guest-hello".to_string(), "activated".to_string())));
+            assert_eq!(state.storage.get("roundtrip"), Some(&"ok".to_string()));
+            assert!(state
+                .notified
+                .contains(&("guest-hello".to_string(), "ok".to_string())));
+        }
         let event = crate::bindings::exports::deskmat::l1::plugin::PluginEvent {
             name: "theme_changed".to_string(),
             body: String::new(),

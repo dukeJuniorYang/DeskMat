@@ -8,7 +8,16 @@ use bindings::exports::deskmat::l1::plugin::{ConfigChange, Guest, PluginEvent};
 struct Component;
 
 impl Guest for Component {
-    fn activate() {}
+    fn activate() {
+        // 主动回调宿主能力，验证 guest→host 跨边界往返（通知 / 徽标 / 私有存储读写）。
+        use bindings::deskmat::l1::host;
+        host::notify("guest-hello", "activated");
+        host::set_badge(Some(3));
+        host::storage_set("roundtrip", "ok");
+        if let Some(value) = host::storage_get("roundtrip") {
+            host::notify("guest-hello", &value);
+        }
+    }
 
     fn deactivate() {}
 

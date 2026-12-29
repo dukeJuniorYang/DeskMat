@@ -22,5 +22,6 @@ cargo component build --target wasm32-wasip2
 
 - 本工程是独立 workspace（`Cargo.toml` 顶部 `[workspace]` 空表），**不属于**主仓库
   workspace members，不参与主仓 `cargo build` / 门禁编译。
-- 当前实现为 `plugin` 接口全部钩子的空操作样例；宿主侧已在组件 spike 测试链路完成
-  Linker 装配、host import 注册与钩子回调，剩余 guest 主动回调 host 能力的往返验证。
+- 当前实现为 `plugin` 接口全部钩子的空操作样例；`activate` 内主动回调 `notify` /
+  `set-badge` / `storage-set` / `storage-get`，宿主测试已断言通知、徽标与存储往返到达；
+  剩余 fixture 构建纳入 xtask/CI。

@@ -261,7 +261,7 @@ pub trait Plugin: Send {
 - [x] `wasmtime` 52.0.1 组件模型可行性验证：`string` / `list<string>` 跨边界桥接 spike 打通（`deskmat-plugin-wasm/src/component.rs` 组件 WAT 往返断言；多字节 UTF-8 已覆盖）
 - [~] 组件模型复合类型桥接：记录（record）、variant、`option<string>`、enum、flags、`result<string,string>` 入参 lowering / 出参 lift 双向往返已打通（`component.rs` 往返断言，Ok/Err 双态均覆盖）；剩余为完整编解码容错与真实 guest 工具链
 - [x] 完整 WIT 接口初稿（`deskmat:l1/host` 宿主能力、`deskmat:l1/plugin` 插件钩子，`wit/` 目录 + `bindgen!` 类型契约；Host trait 实现经测试链路装配，生产适配器随运行时接线）
-- [~] 真实 Rust 组件 guest 工具链：样例 guest（`tests/fixtures/guest-hello`）经 cargo-component 编译为 wasm32-wasip2 组件并被 wasmtime 52 解析；测试链路已实现 `host::Host` trait、经世界级 Linker 注册 host import 并挂载 WASI preview2（dev 链路 `wasmtime-wasi`），实例化真实 guest 并回调 `activate` / `on-event` / `on-theme-changed` 钩子不 trap；剩余：guest 侧主动回调 host 能力往返验证、fixture 构建纳入 xtask/CI，再替代手写组件 WAT 夹具
+- [~] 真实 Rust 组件 guest 工具链：样例 guest（`tests/fixtures/guest-hello`）经 cargo-component 编译为 wasm32-wasip2 组件并被 wasmtime 52 解析；测试链路已实现 `host::Host` trait、经世界级 Linker 注册 host import 并挂载 WASI preview2（dev 链路 `wasmtime-wasi`），实例化真实 guest 并回调 `activate` / `on-event` / `on-theme-changed` 钩子不 trap；guest 在 `activate` 内主动回调 `notify` / `set-badge` / `storage-set` / `storage-get`，宿主以真实 `HashMap` 私有存储承接读写并断言通知、徽标与存储往返到达（含 `option<string>` 返回 lift）；剩余：fixture 构建纳入 xtask/CI，再替代手写组件 WAT 夹具
 - [ ] JSON-RPC 方法清单与错误码表
 - [x] 插件目录结构与安装包格式（见 [ADR-0005](0005-plugin-directory-layout.md)）
 - [x] L1 宿主上下文挂载模型（见 [ADR-0006](0006-l1-host-context-mount.md)）

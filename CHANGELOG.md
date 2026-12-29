@@ -29,6 +29,7 @@
 - **plugin-wasm（插件引擎 · 组件模型 spike）**：完整 WIT 接口初稿落地——`wit/` 目录定义包 `deskmat:l1` 与世界 `deskmat`：`host` 接口（宿主能力：能力查询 / 通知 / 徽标 / 进度 / 预览动作 / 私有存储，对齐 core `PluginContext` / `PluginStorage`），`plugin` 接口（插件钩子：激活 / 停用 / 事件 / 挂起 / 恢复 / 配置变更 / 主题切换，含 `plugin-event`、`config-change` record）。`src/bindings.rs` 经 `wasmtime::component::bindgen!` 按 WIT 生成类型契约，附编译期 record 字段 / 路径解析测试；当前运行时仍走 core-module ABI，Host trait 实现与 Linker 注册随真实 Rust guest 工具链接入。
 - **plugin-wasm（插件引擎 · 组件模型 spike）**：真实 Rust guest 工具链样例跑通——独立 fixture `tests/fixtures/guest-hello`（剥离主 workspace）按 `deskmat:l1` world 实现 `plugin` 接口空钩子，经 cargo-component 编译为 wasm32-wasip2 组件；宿主侧 `Component::new` 解析通过（产物缺失时测试跳过）。剩余：fixture 构建纳入 xtask/CI、宿主组件 Linker 装配 host import 并回调导出钩子、guest↔host 能力往返验证。
 - **plugin-wasm（插件引擎 · 组件模型 spike）**：真实 Rust guest 宿主装配打通——`bindgen!` 生成的 `host::Host` trait 由装配录制状态实现（能力查询 deny-by-default，通知 / 徽标录制），经世界级 `Deskmat::add_to_linker` 注册 host import；为链入 Rust std 启动的 wasm32-wasip2 guest，dev 链路引入 `wasmtime-wasi` 52（preview2 同步实现，`add_to_linker_sync` 挂载 WASI 上下文与资源表，仅 dev 构建、不进生产二进制）。测试实例化真实 guest 组件并回调 `activate` / `on-event` / `on-theme-changed` 钩子，均不 trap。剩余：guest 侧主动回调 host 能力（notify / 私有存储等）真实往返、fixture 构建纳入 xtask/CI。
+- **plugin-wasm（插件引擎 · 组件模型 spike）**：guest↔host 能力往返打通——fixture 在 `activate` 内主动回调 `notify` / `set-badge` / `storage-set` / `storage-get`，宿主装配状态以真实 `HashMap` 私有存储承接读写；测试断言通知到达（标题 / 正文）、徽标值 `Some(3)`、存储键往返命中，以及 `storage-get` 返回的 `option<string>` 经边界 lift 后回 guest 再通知。剩余：fixture 构建纳入 xtask/CI。
 
 ### 变更
 

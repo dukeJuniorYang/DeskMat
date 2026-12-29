@@ -44,8 +44,9 @@ deskmat-shell → deskmat-plugin-wasm → deskmat-core
 - `tests/fixtures/guest-hello/` 是独立 workspace 的最小 L1 插件 guest，按本目录 `wit/`
   契约实现 `plugin` 接口钩子，经 cargo-component 编译为 wasm32-wasip2 组件；宿主侧
   `Component::new` 解析通过，测试链路已实例化真实 guest 并回调 `activate` / `on-event` /
-  `on-theme-changed` 钩子不 trap（WASI preview2 由 dev 链路 `wasmtime-wasi` 提供）。详见该样例自身 README。
-- 样例工程不进主仓 workspace members；剩余：guest↔host 能力往返验证、fixture 构建纳入 xtask/CI。
+  `on-theme-changed` 钩子不 trap（WASI preview2 由 dev 链路 `wasmtime-wasi` 提供）；guest 在
+  `activate` 内回调 `notify` / `set-badge` / 私有存储读写，宿主断言通知、徽标与存储往返到达。详见该样例自身 README。
+- 样例工程不进主仓 workspace members；剩余：fixture 构建纳入 xtask/CI。
 
 ## 相关文档
 
