@@ -141,6 +141,7 @@ impl deskmat_core::startup::StartupStep
 impl deskmat_core::startup::StepResult
 impl deskmat_core::startup::StepResult
 impl deskmat_core::theme::Theme
+impl deskmat_core::theme::ThemePreference
 impl deskmat_core::types::Rect
 impl deskmat_core::types::Rect
 impl<Req, Resp> deskmat_core::request::Request<Req, Resp>
@@ -516,6 +517,9 @@ pub deskmat_core::startup::StepStatus::Succeeded
 pub deskmat_core::theme::Theme::accent: u32
 pub deskmat_core::theme::Theme::high_contrast: bool
 pub deskmat_core::theme::Theme::mode: deskmat_core::types::ThemeMode
+pub deskmat_core::theme::ThemePreference::Auto
+pub deskmat_core::theme::ThemePreference::Dark
+pub deskmat_core::theme::ThemePreference::Light
 pub deskmat_core::types::Edge::Bottom
 pub deskmat_core::types::Edge::Left
 pub deskmat_core::types::Edge::Right
@@ -550,6 +554,7 @@ pub enum deskmat_core::single_instance::ForwardResult
 pub enum deskmat_core::single_instance::HandshakeOutcome
 pub enum deskmat_core::single_instance::InstanceLock
 pub enum deskmat_core::startup::StepStatus
+pub enum deskmat_core::theme::ThemePreference
 pub enum deskmat_core::types::Edge
 pub enum deskmat_core::types::ThemeMode
 pub fn deskmat_core::BackgroundRegistry::active_count(&self) -> usize
@@ -924,6 +929,9 @@ pub fn deskmat_core::surface::Surface::set_bounds(&self, deskmat_core::types::Re
 pub fn deskmat_core::surface::Surface::show(&self) -> deskmat_core::error::Result<()>
 pub fn deskmat_core::theme::Theme::new(deskmat_core::types::ThemeMode, u32) -> Self
 pub fn deskmat_core::theme::Theme::with_contrast(deskmat_core::types::ThemeMode, u32, bool) -> Self
+pub fn deskmat_core::theme::ThemePreference::apply_to(self, deskmat_core::theme::Theme) -> deskmat_core::theme::Theme
+pub fn deskmat_core::theme::ThemePreference::as_str(self) -> &'static str
+pub fn deskmat_core::theme::ThemePreference::parse(&str) -> core::option::Option<Self>
 pub fn deskmat_core::theme::ThemeSource::current(&self) -> deskmat_core::theme::Theme
 pub fn deskmat_core::theme::ThemeSource::has_changed(&self) -> bool
 pub fn deskmat_core::types::Rect::area(&self) -> i64

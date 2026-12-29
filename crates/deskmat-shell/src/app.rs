@@ -38,7 +38,7 @@ use deskmat_core::lifecycle::{AppState, StateMachine};
 use deskmat_core::plugin::HookFailure;
 use deskmat_core::single_instance::{AppIntent, ConfigAssignment, SingleInstanceGuard};
 use deskmat_core::surface::Surface;
-use deskmat_core::theme::{Theme, ThemeSource};
+use deskmat_core::theme::{Theme, ThemePreference, ThemeSource};
 use deskmat_core::types::{Edge, Rect};
 use deskmat_platform_win32::{
     scale, system_dpi, work_area, PanelStatusKind, RegistryThemeSource, SettingsField,
@@ -112,7 +112,9 @@ pub struct App {
     appbar_id: AppBarId,
     /// 主题来源（端口类型，可替换为替身实现）。
     theme_source: Box<dyn ThemeSource>,
-    /// 当前已应用到界面的主题快照；与 `theme_source.current()` 比对以识别运行中变更。
+    /// 配置项中的手动主题偏好（`auto` / `light` / `dark`）；`auto` 跟随系统采样。
+    theme_preference: ThemePreference,
+    /// 当前已应用到界面的主题快照；与有效主题比对以识别运行中变更。
     current_theme: Theme,
     /// 配置存储（生产为文件实现；schema 校验包装层与消费方待接入）。
     config: Box<dyn ConfigStore>,
@@ -163,7 +165,12 @@ impl App {
         let thickness = scale(BAR_THICKNESS, dpi);
 
         let theme_source = RegistryThemeSource::new();
-        let theme = theme_source.current();
+        let theme_preference = config
+            .get("theme")
+            .as_deref()
+            .and_then(ThemePreference::parse)
+            .unwrap_or_default();
+        let theme = theme_preference.apply_to(theme_source.current());
 
         // 1. 先建表面（appbar 注册需要窗口句柄）；同时取回右键等交互事件队列
         let initial = Rect::new(0, 0, thickness, INITIAL_PLACEHOLDER_HEIGHT);
@@ -190,13 +197,7 @@ impl App {
             save_tooltip: messages.text("settings.save_tooltip").to_string(),
             panel_description: messages.text("settings.panel_description").to_string(),
         };
-        let settings_panel = SettingsPanel::create(
-            hwnd,
-            &panel_strings,
-            &fields,
-            &values,
-            theme_source.current(),
-        )?;
+        let settings_panel = SettingsPanel::create(hwnd, &panel_strings, &fields, &values, theme)?;
 
         // 3. 对象进登记表：句柄可跨线程，对象不跨线程
         let mut host = Host::new();
@@ -244,6 +245,7 @@ impl App {
             surface_id,
             appbar_id,
             theme_source: Box::new(theme_source),
+            theme_preference,
             current_theme: theme,
             config,
             schema,
@@ -295,7 +297,7 @@ impl App {
         self.publish(AppEvent::ThemeChanged);
 
         let cold_start_ms = self.started_at.elapsed().as_millis() as u64;
-        let theme = self.theme_source.current();
+        let theme = self.current_theme;
         tracing::info!(
             mode = match theme.mode {
                 deskmat_core::types::ThemeMode::Light => "light",
@@ -365,7 +367,8 @@ impl App {
     /// 由 `WM_SETTINGCHANGE` 触发；只在 UI 线程调用。主题未变化时不触碰界面、不派发事件。
     /// 设置面板的控件令牌重绘随后续面板主题端口一并落地。
     fn refresh_theme_if_changed(&mut self) {
-        self.apply_theme_snapshot(self.theme_source.current());
+        let effective = self.theme_preference.apply_to(self.theme_source.current());
+        self.apply_theme_snapshot(effective);
     }
 
     /// 应用给定主题到界面快照：与当前快照比对，有变化则重算主栏令牌并重排队重绘，再派发主题事件。
@@ -496,6 +499,14 @@ impl App {
     fn dispatch_config_changes(&mut self) {
         let loaded_plugins = self.registry.loaded_ids().len();
         for (change, waited) in self.config_inbox.drain_timed() {
+            if change.key == "theme" {
+                self.theme_preference = change
+                    .new_value
+                    .as_deref()
+                    .and_then(ThemePreference::parse)
+                    .unwrap_or_default();
+                self.refresh_theme_if_changed();
+            }
             let failures = self.registry.dispatch_config_changed(&change);
             let waited_ms = waited.as_millis() as u64;
             if failures.is_empty() {
@@ -574,7 +585,7 @@ impl App {
     /// 当前主题快照，供 UI 层使用。
     #[allow(dead_code)] // UI 层接入后启用
     pub fn theme(&self) -> deskmat_core::theme::Theme {
-        self.theme_source.current()
+        self.current_theme
     }
 
     /// 当前配置存储，供后续配置消费方 / UI 读取。
@@ -1594,12 +1605,18 @@ mod tests {
             Some("Interface theme"),
             "英文资源下主题字段标签应为英文"
         );
-        let expected_options = vec!["Dark".to_string(), "Light".to_string()];
+        let expected_options = vec![
+            "Follow system".to_string(),
+            "Light".to_string(),
+            "Dark".to_string(),
+        ];
         assert_eq!(
             theme.map(|field| field.option_labels.as_slice()),
             Some(expected_options.as_slice()),
             "枚举显示文案应走资源文件，原始取值保持不变"
         );
+        let locale = fields.iter().find(|field| field.key == "locale");
+        assert_eq!(locale.map(|field| field.label.as_str()), Some("Language"));
         let enabled = fields.iter().find(|field| field.key == "enabled");
         assert_eq!(
             enabled.map(|field| field.label.as_str()),

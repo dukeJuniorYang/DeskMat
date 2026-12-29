@@ -107,8 +107,13 @@ fn run(messages: &i18n::Messages) -> deskmat_core::error::Result<()> {
         }
     };
 
+    // D3：按配置 locale 重建文案；回退链 配置 > DESKMAT_LOCALE 环境变量 > 系统区域 > zh-CN。
+    // 早期损坏提示仍使用入参的兜底文案，到此处才按配置选定最终语言。
+    let configured_locale = migrated.entries.get("locale").cloned();
+    let messages = i18n::Messages::for_locale(i18n::Locale::resolve(configured_locale.as_deref()));
+
     // D2/D1.2：基线 schema 校验包装层包裹文件存储，注入组装层（trait 对象持有）。
-    let schema = config_schema::baseline_schema(messages)?;
+    let schema = config_schema::baseline_schema(&messages)?;
     let inner = config_store::FileConfigStore::open_entries(config_path, migrated.entries);
     let entry_count = inner.len();
     let config: Box<dyn ConfigStore> = Box::new(ValidatingConfigStore::new(schema.clone(), inner));

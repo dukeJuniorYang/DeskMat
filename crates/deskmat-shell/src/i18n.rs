@@ -27,8 +27,18 @@ impl Locale {
         }
     }
 
-    /// 检测当前语言：优先 `DESKMAT_LOCALE` 环境变量，其次系统用户区域语言，最后回退中文。
-    pub fn detect() -> Self {
+    /// 检测当前语言：优先配置项 `locale`，其次 `DESKMAT_LOCALE` 环境变量，
+    /// 再次系统用户区域语言，最后回退中文。
+    ///
+    /// 配置值为 `auto`（或缺省/非法）时视为未显式指定，继续向后回退；
+    /// 显式 `zh-CN` / `en-US`（及 `zh`* / `en`* 前缀）直接命中。
+    pub fn resolve(configured: Option<&str>) -> Self {
+        if let Some(raw) = configured {
+            if let Some(locale) = Self::parse(raw) {
+                return locale;
+            }
+            // `auto` 或未识别值：继续向后回退链。
+        }
         if let Ok(raw) = std::env::var("DESKMAT_LOCALE") {
             if let Some(locale) = Self::parse(&raw) {
                 return locale;
@@ -38,6 +48,11 @@ impl Locale {
             return locale;
         }
         Self::ZhCn
+    }
+
+    /// 检测当前语言（不读取配置项，等价于 `resolve(None)`）。
+    pub fn detect() -> Self {
+        Self::resolve(None)
     }
 }
 
@@ -126,6 +141,21 @@ mod tests {
         assert_eq!(Locale::parse("en-US"), Some(Locale::EnUs));
         assert_eq!(Locale::parse("en"), Some(Locale::EnUs));
         assert_eq!(Locale::parse("fr-FR"), None);
+    }
+
+    #[test]
+    fn resolve_prefers_explicit_configured_locale() {
+        assert_eq!(Locale::resolve(Some("en-US")), Locale::EnUs);
+        assert_eq!(Locale::resolve(Some("zh-CN")), Locale::ZhCn);
+        assert_eq!(Locale::resolve(Some("en")), Locale::EnUs);
+    }
+
+    #[test]
+    fn resolve_auto_is_not_an_explicit_language() {
+        // `auto` 与未识别值不被当作显式语言，进入 env / 系统区域回退链；
+        // 最终取值受环境影响，这里只断言它不被 parse 直接命中。
+        assert!(Locale::parse("auto").is_none());
+        assert!(Locale::parse("").is_none());
     }
 
     #[test]

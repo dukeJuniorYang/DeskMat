@@ -17,9 +17,17 @@ pub fn baseline_schema(messages: &Messages) -> Result<ConfigSchema> {
     schema.register(ConfigSchemaEntry::new(
         "theme",
         ConfigType::Enum,
-        Some("dark".into()),
-        ValueRange::Variants(vec!["dark".into(), "light".into()]),
+        Some("auto".into()),
+        ValueRange::Variants(vec!["auto".into(), "light".into(), "dark".into()]),
         messages.text("config.theme.label"),
+    ))?;
+
+    schema.register(ConfigSchemaEntry::new(
+        "locale",
+        ConfigType::Enum,
+        Some("auto".into()),
+        ValueRange::Variants(vec!["auto".into(), "zh-CN".into(), "en-US".into()]),
+        messages.text("config.locale.label"),
     ))?;
 
     schema.register(ConfigSchemaEntry::new(
@@ -51,6 +59,9 @@ mod tests {
         let messages = Messages::for_locale(Locale::ZhCn);
         let schema = baseline_schema(&messages)?;
         schema.validate("theme", "light")?;
+        schema.validate("theme", "auto")?;
+        schema.validate("locale", "zh-CN")?;
+        schema.validate("locale", "en-US")?;
         schema.validate("opacity", "0.5")?;
         schema.validate("enabled", "false")?;
         Ok(())
@@ -61,6 +72,7 @@ mod tests {
         let messages = Messages::for_locale(Locale::ZhCn);
         let schema = baseline_schema(&messages)?;
         assert!(schema.validate("theme", "blue").is_err());
+        assert!(schema.validate("locale", "fr-FR").is_err());
         assert!(schema.validate("opacity", "1.5").is_err());
         assert!(schema.validate("enabled", "yes").is_err());
         assert!(schema.validate("missing", "x").is_err());

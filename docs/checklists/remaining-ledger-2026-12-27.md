@@ -110,7 +110,7 @@
 ### 3.1 core 决策 / 端口就位，待运行时或 shell 接线
 | 条目 | 已落地 | 剩余缺口 |
 |---|---|---|
-| A1.2 双版本互通 | ABI 定为 WIT/JSON-RPC，避开 Rust 稳定 ABI | 双 rustc 版本编译宿主/插件加载激活，待运行时落地 |
+| A1.2 双版本互通 | ABI 定为 WIT/JSON-RPC，避开 Rust 稳定 ABI；口径已定：stable 与 MSRV 1.98 分编宿主/guest，按 WIT 契约版本校验，不比对 Rust 内部 ABI | 双工具链编译宿主/guest 加载激活实测待 R1/R3 环境；本轮无代码改动、无版本断言进门禁 |
 | A1.3 崩溃隔离 | 隔离策略已定（L1 WASM trap 捕获、L2/L3 进程级隔离） | 故障注入（panic/abort/死循环/爆内存）验证待运行时 |
 | B1.3 状态可查询 | `StateMachine::state()` | 诊断快照纳入状态字段 |
 | B2.3 启动耗时可见 | `StepRecord.elapsed` 记录每步耗时 | 接入日志门面输出每步耗时 |
@@ -185,11 +185,11 @@
 | D2.3 配置 UI 自动生成 | 最小原生设置面板已落地（右键打开、按 schema 生成枚举下拉 / Bool 复选框 / 文本框，保存走 schema 整批校验与配置泵派发；Tab/Shift+Tab 焦点循环、Enter 保存、Esc 关闭、保存后控件/状态回刷、主题令牌与 DPI/`WM_DPICHANGED` 重排已接入，真实进程冒烟通过）；文案资源化与 `i18n` 模块（zh-CN/en-US）、MSAA 读屏名称/说明/快捷键提示、Tooltip、成功/错误状态色已接入；剩余：运行时语言切换与 appbar 等完整无障碍 | UI |
 | E4.2 悬停延迟可测 | 鼠标移入到 flyout 可见耗时 | flyout UI |
 | I1.1 文案不硬编码 | 面向用户文案走资源文件（设置面板、schema 标签/枚举显示文案、状态提示、启动弹窗已统一走 `i18n` 资源；内部错误字符串与后续 UI 待迁移） | 国际化 / UI |
-| I1.2 可切换语言 | 切换语言全界面跟随，无需重启（当前仅启动时按 `DESKMAT_LOCALE`/系统区域选语言） | 国际化 / UI |
+| I1.2 可切换语言 | 回退链已落地：配置 `locale` → `DESKMAT_LOCALE` 环境变量 → 系统区域 → zh-CN，启动时按配置选定语言；schema 新增 `locale` 枚举（`auto`/`zh-CN`/`en-US`，默认 `auto`） | 运行中切语言的面板文案重注端口未做（`SettingsPanelStrings` 仅 create 注入），全界面跟随无需重启留 S3.1 |
 | I2.1 读屏可识别 | 讲述人读出图标名称与状态（设置面板控件已通过 MSAA 动态注记暴露名称/说明/快捷键提示；appbar 图标待补） | 无障碍 / UI |
 | I2.2 键盘可操作 | 仅键盘完成导航与激活（设置面板 Tab/Shift+Tab/Enter/Esc 与快捷键提示已完成；appbar 图标导航待补） | 无障碍 / UI |
 | I3.1 主题令牌完整 | 主栏背景/前景/悬停/分隔令牌 `BarTokens` 已按深浅模式派生（对齐 Win11 任务栏配色），分隔令牌已用于左侧交界侧轮廓线；面板间距/位置/尺寸/字号、tooltip 宽度与主栏分隔线宽度已收敛为命名令牌并按 DPI 缩放；设置面板浮窗圆角半径令牌已落地，非最大化圆角、最大化/全屏直角；保存按钮 hover 背景令牌（浅 `#E5E5E5` / 深 `#2D2D2D` / HC `#1A1A1A`）与过渡时长令牌 `HOVER_FADE_MS` / `PANEL_POPUP_MS` 已沉淀；悬停跟踪按 Win32 官方规则在 `WM_MOUSEMOVE` 时机重注册 `TrackMouseEvent`（跟踪状态位避免高频移动反复重置计时），LEAVE 内立即重注册与 PostMessage 延迟重注册两类忙等做法已弃用；三态 hover 精确色值（浅 `#E5E5E5` / 深 `#2D2D2D` / HC `#1A1A1A`）已固化进单测断言，作为受限环境下替代像素目视比对的代码层证据。剩余：真机目视验证离开后再次进入的悬停刷新、悬停/弹出渐变帧动画；当前桌面 GCU 清单不含自编译 deskmat、规则禁止 shell 拉起程序，hover 背景像素与再次进入交互时序需在非遮挡人工环境完成 | UI |
-| I3.2 深浅色切换完整 | 主栏深浅跟随系统 `SystemUsesLightTheme`（与任务栏同源），栏体接入 DWM Desktop Acrylic 透出壁纸、失败回退纯色兜底。2026-12-29 真机核验：切浅色/深色注册表后重启 appbar，日志 mode 分别为 light/dark；两模式 `DwmGetWindowAttribute(38)=3`（DWMSBT_TRANSIENTWINDOW）HRESULT=0，亚克力通道挂上；appbar 矩形 48×955 右侧定位正确。运行中主题切换通路已落地：`Surface::apply_theme` 端口 + shell 监听 `WM_SETTINGCHANGE`，比对快照后重算主栏令牌并重绘、派发 `ThemeChanged`，无需重启；设置面板 `apply_theme` 同步重算背景/文字/控件令牌并重建画刷重绘，与主栏同源。受限：宿主窗口全屏置顶遮挡，任务栏与竖条最终合成像素未并排目视对比，毛玻璃透壁纸与窄条边缘截断待非遮挡环境验收。剩余：无残留旧色核验、最终并排目视验收 | UI |
+| I3.2 深浅色切换完整 | 主栏深浅跟随系统 `SystemUsesLightTheme`（与任务栏同源）；配置 `theme` 偏好 `auto`/`light`/`dark` 已叠加系统采样：`auto` 跟随系统，手动 `light`/`dark` 仅覆盖 mode（accent 与高对比标记沿用系统），运行中系统主题变更仅在 `auto` 下回刷，配置 `theme` 变更后更新偏好并重刷主栏与面板。栏体接入 DWM Desktop Acrylic 透出壁纸、失败回退纯色兜底。2026-12-29 真机核验：切浅色/深色注册表后重启 appbar，日志 mode 分别为 light/dark；两模式 `DwmGetWindowAttribute(38)=3`（DWMSBT_TRANSIENTWINDOW）HRESULT=0，亚克力通道挂上；appbar 矩形 48×955 右侧定位正确。运行中主题切换通路已落地：`Surface::apply_theme` 端口 + shell 监听 `WM_SETTINGCHANGE`，比对快照后重算主栏令牌并重绘、派发 `ThemeChanged`，无需重启；设置面板 `apply_theme` 同步重算背景/文字/控件令牌并重建画刷重绘，与主栏同源。受限：宿主窗口全屏置顶遮挡，任务栏与竖条最终合成像素未并排目视对比，毛玻璃透壁纸与窄条边缘截断待非遮挡环境验收。剩余：无残留旧色核验、最终并排目视验收 | UI |
 | I4.1 高对比度令牌集 | 已落地：`Theme.high_contrast` 经 `SPI_GETHIGHCONTRAST` 与系统同源采样；主栏/面板 HC 令牌为纯黑底、纯白文字、高饱和强调（亮黄/亮绿/亮红），HC 下关闭亚克力强制纯色兜底，运行中回刷链路覆盖 HC 标记。受限：高对比真机并排目视待非遮挡环境验收 | UI |
 | I5.1 多分辨率图标 | 100%/150%/200% 无模糊 | UI |
 | I5.2 缩放变化不错乱 | 运行中改缩放布局自适应（启动期已声明 Per-Monitor V2 DPI 感知、栏厚按 DPI 缩放、占位按工作区裁剪并采用 `ABM_SETPOS` 系统返回矩形对齐；剩余：主栏 `WM_DPICHANGED` 运行中重定位、多显示器负坐标） | UI |
