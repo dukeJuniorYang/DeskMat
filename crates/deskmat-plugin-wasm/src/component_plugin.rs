@@ -587,6 +587,41 @@ mod tests {
         Ok(())
     }
 
+    /// 爆内存 guest（`activate` 按块持续分配直到 `memory.grow` 被限额器拒绝）经生产
+    /// [`ComponentRuntime`] 装配，grow 失败必须归类为插件故障（`CoreError::Plugin`），而非超时；
+    /// 故障收敛在宿主边界。产物缺失时跳过。
+    #[test]
+    fn bigmem_guest_memory_growth_rejected_as_plugin_error() -> wasmtime::Result<()> {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tests/fixtures/guest-bigmem/target/wasm32-wasip2/debug/guest_bigmem.wasm"
+        );
+        if std::fs::metadata(path).is_err() {
+            eprintln!("skip: bigmem guest fixture not built");
+            return Ok(());
+        }
+        let bytes = std::fs::read(path)?;
+
+        // 限额高于 guest 最小内存（约 18 页）、低于持续分配目标；放开燃料预算，让内存限额先于
+        // 燃料耗尽触发 grow 拒绝。
+        let limits = RuntimeLimits {
+            fuel_per_call: u64::MAX,
+            max_memory_bytes: Some(2 * 1024 * 1024),
+        };
+        let runtime = ComponentRuntime::with_limits(limits)?;
+        let mut plugin = runtime.load(
+            Manifest::new("bigmem", "爆内存", "1.0.0", "icon.png"),
+            &bytes,
+        )?;
+        let mut activation_ctx = FakePluginContext::new();
+        let result = plugin.activate(&mut activation_ctx);
+        assert!(
+            matches!(result, Err(CoreError::Plugin(_))),
+            "内存 grow 被拒必须归类为插件故障: {result:?}"
+        );
+        Ok(())
+    }
+
     /// 死循环 guest（`activate` 内 `loop {}`）经生产 [`ComponentRuntime::load`] 装配，必须在燃料
     /// 耗尽后被归类为超时（`CoreError::Timeout`），而不是卡死宿主线程；故障收敛在宿主边界。
     /// 产物缺失时跳过（fixture 构建纳入 xtask 前的兜底）。
