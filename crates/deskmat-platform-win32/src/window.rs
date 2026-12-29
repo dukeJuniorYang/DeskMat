@@ -33,7 +33,7 @@ const EX_STYLE: WINDOW_EX_STYLE = WINDOW_EX_STYLE(
 
 /// 主栏皮肤令牌，配色对齐 Win11 任务栏（浅色模式下为浅灰白亚克力的纯色兜底）。
 ///
-/// `foreground` / `hover` / `separator` 为后续图标列与悬停态预留，当前栏体仅落地背景。
+/// `separator` 已用于栏体与桌面交界侧的轮廓线；`foreground` / `hover` 为后续图标列与悬停态预留。
 #[allow(dead_code)]
 #[derive(Debug, Clone, Copy)]
 struct BarTokens {
@@ -43,7 +43,7 @@ struct BarTokens {
     foreground: COLORREF,
     /// 图标悬停底色。
     hover: COLORREF,
-    /// 图标分组分隔线。
+    /// 栏体与桌面交界侧轮廓线。
     separator: COLORREF,
 }
 
@@ -108,6 +108,8 @@ struct WindowProcState {
     events: WindowEvents,
     /// 栏体背景色（GDI COLORREF，存为 u32）。
     background: AtomicU32,
+    /// 栏体与桌面交界侧的分隔线颜色（GDI COLORREF，存为 u32）。
+    separator: AtomicU32,
 }
 
 /// Win32 窗口实现。
@@ -136,7 +138,9 @@ impl Win32Window {
         theme: &Theme,
     ) -> Result<(Self, WindowEvents)> {
         let events = WindowEvents::default();
-        let background = BarTokens::for_theme(theme).background.0;
+        let tokens = BarTokens::for_theme(theme);
+        let background = tokens.background.0;
+        let separator = tokens.separator.0;
         // SAFETY: 传入的指针均指向有效静态字符串，尺寸参数由调用方保证非负。
         unsafe {
             let hinstance = crate::error::map_result(GetModuleHandleW(None))?;
@@ -171,6 +175,7 @@ impl Win32Window {
             let state = Box::into_raw(Box::new(WindowProcState {
                 events: events.clone(),
                 background: AtomicU32::new(background),
+                separator: AtomicU32::new(separator),
             }));
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, state as isize);
             Ok((
@@ -186,12 +191,15 @@ impl Win32Window {
 
     /// 按新主题刷新栏体皮肤，并排队重绘。**只在 UI 线程调用。**
     pub fn apply_theme(&self, theme: &Theme) {
-        let background = BarTokens::for_theme(theme).background.0;
+        let tokens = BarTokens::for_theme(theme);
+        let background = tokens.background.0;
+        let separator = tokens.separator.0;
         // SAFETY: hwnd 有效；state 指针在 WM_NCDESTROY 前一直有效。
         unsafe {
             let state = GetWindowLongPtrW(self.hwnd, GWLP_USERDATA) as *mut WindowProcState;
             if !state.is_null() {
                 (*state).background.store(background, Ordering::Release);
+                (*state).separator.store(separator, Ordering::Release);
             }
             let _ = InvalidateRect(self.hwnd, None, true);
         }
@@ -315,12 +323,29 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 } else {
                     (*state).background.load(Ordering::Acquire)
                 };
+                let separator = if state.is_null() {
+                    rgb(0xDA_DADA).0
+                } else {
+                    (*state).separator.load(Ordering::Acquire)
+                };
+                let mut rc = RECT::default();
+                let _ = GetClientRect(hwnd, &mut rc);
                 let brush = CreateSolidBrush(COLORREF(background));
                 if !brush.is_invalid() {
-                    let mut rc = RECT::default();
-                    let _ = GetClientRect(hwnd, &mut rc);
                     let _ = FillRect(hdc, &rc, brush);
                     let _ = DeleteObject(brush);
+                }
+                // 左缘是与桌面交界侧：浅色 / 浅色壁纸背景对比偏弱时，靠这条分隔线勾勒栏体轮廓。
+                let sep_brush = CreateSolidBrush(COLORREF(separator));
+                if !sep_brush.is_invalid() {
+                    let sep_rc = RECT {
+                        left: 0,
+                        top: 0,
+                        right: 1,
+                        bottom: rc.bottom,
+                    };
+                    let _ = FillRect(hdc, &sep_rc, sep_brush);
+                    let _ = DeleteObject(sep_brush);
                 }
                 let _ = EndPaint(hwnd, &ps);
             }
@@ -360,9 +385,11 @@ mod tests {
         let light = BarTokens::for_theme(&Theme::new(ThemeMode::Light, 0x0078D4));
         assert_eq!(light.background, rgb(0xF3_F3F3));
         assert_eq!(light.foreground, rgb(0x20_2020));
+        assert_eq!(light.separator, rgb(0xDA_DADA));
         let dark = BarTokens::for_theme(&Theme::DARK);
         assert_eq!(dark.background, rgb(0x20_2020));
         assert_eq!(dark.foreground, rgb(0xF0_F0F0));
+        assert_eq!(dark.separator, rgb(0x3A_3A3A));
     }
 
     #[test]
