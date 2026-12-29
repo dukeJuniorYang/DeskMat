@@ -13,13 +13,13 @@ deskmat-core.workspace = true
 # `component-model` 开启组件模型 API（Component / Linker / 类型 Lift/Lower），用于 WIT 字符串桥接；
 # 异步组件、GC、线程栈切换等能力仍关闭。
 wasmtime = { version = "52.0.1", default-features = false, features = ["runtime", "cranelift", "component-model"] }
+# 为链入 Rust std 的真实 Rust guest（wasm32-wasip2）提供整套 WASI preview2 宿主实现；
+# 生产运行时实例化组件必须装配。版本与 wasmtime 52.0.1 对齐；许可证 / 来源门禁已通过。
+wasmtime-wasi = { version = "52.0.1" }
 
 [dev-dependencies]
 deskmat-core = { workspace = true, features = ["testing"] }
 wat = "1"
-# 仅测试链路为真实 Rust guest（wasm32-wasip2，链入 Rust std 启动）提供 WASI preview2
-# 宿主实现；不进生产二进制。版本与 wasmtime 52.0.1 对齐。
-wasmtime-wasi = { version = "52.0.1" }
 
 [lints]
 workspace = true

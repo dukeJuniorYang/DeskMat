@@ -33,8 +33,9 @@ const FUEL_BUDGET: u64 = 100_000;
 
 /// 单个线性内存允许增长到的默认字节上限（A1.3 爆内存防护）。
 ///
-/// 64 KiB 为一个 WASM 页；默认按 16 页（1 MiB）封顶，超出的 `memory.grow` 被拒绝。
-const DEFAULT_MAX_MEMORY_BYTES: usize = 16 * 64 * 1024;
+/// 64 KiB 为一个 WASM 页；链入 Rust std 的真实 guest（wasm32-wasip2）最小内存已约 17 页且
+/// 运行时会按需增长堆 / 栈，故默认按 16 MiB 封顶；超出限额的 `memory.grow` 仍被限额器拒绝。
+const DEFAULT_MAX_MEMORY_BYTES: usize = 16 * 1024 * 1024;
 
 /// 单个 WASM 插件实例的执行配额（host 侧、引擎专属；core 不感知 wasmtime）。
 ///

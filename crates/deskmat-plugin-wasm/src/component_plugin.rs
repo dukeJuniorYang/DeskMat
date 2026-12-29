@@ -6,9 +6,9 @@
 //!
 //! 当前为上下文转发骨架：权限 / 通知 / 徽标 / 进度 / 预览动作 / 私有存储经转发器落地。
 //!
-//! WASI preview2 上下文 / 资源表目前仅在测试链路装配（`wasmtime-wasi` 为 dev 依赖，不进生产
-//! 二进制）；生产运行时的 WASI 装配与依赖层级（是否把 `wasmtime-wasi` 提升为正式依赖），连同
-//! 燃料 / 内存限额 / epoch 中断与超时归类，随生产接线片一并评审落地（#29 后续片）。
+//! WASI preview2 上下文 / 资源表在生产运行时一并装配（`wasmtime-wasi` 为正式依赖）：状态
+//! 内嵌 [`WasiCtx`] / [`ResourceTable`] 并实现 [`WasiView`]，Linker 经 `add_to_linker_sync`
+//! 挂载整套 WASI 实现，使链入 Rust std 的真实 Rust guest 可在生产路径实例化。
 
 use std::any::Any;
 
@@ -18,22 +18,49 @@ use deskmat_core::error::Error as CoreError;
 use deskmat_core::plugin::{Manifest, Plugin, PluginContext};
 use wasmtime::component::{Component, HasData, Linker};
 use wasmtime::{Config, Engine, Store, StoreLimits};
+use wasmtime_wasi::{
+    p2::add_to_linker_sync, ResourceTable, WasiCtx, WasiCtxBuilder, WasiCtxView, WasiView,
+};
 
 use crate::bindings::exports::deskmat::l1::plugin::{
     ConfigChange as GuestConfigChange, PluginEvent,
 };
 use crate::{classify_call, RuntimeLimits};
 
-/// 组件实例宿主状态：持有按插件装配的上下文转发器与本实例资源限额。
+/// 组件实例宿主状态：持有按插件装配的上下文转发器、本实例资源限额与 WASI preview2 上下文 / 资源表。
 ///
 /// 归属模型对齐 ADR-0006：上下文由上层装配拥有，本状态只承载 owned 转发器；宿主函数只经
-/// 转发器访问权限 / 通知 / 私有存储，不直接持有上层借用。WASI 上下文 / 资源表待正式依赖接入。
-#[derive(Default)]
+/// 转发器访问权限 / 通知 / 私有存储，不直接持有上层借用。WASI 上下文随实例隔离，为 guest 提供
+/// 标准启动链所需的标准库 / 文件 / 随机数等宿主能力。
 struct ComponentHostState {
     /// 按插件装配的上下文转发器；未装配时能力查询按拒绝、通知 / 存储不落地（deny-by-default）。
     context: Option<Box<dyn PluginContext>>,
     /// 本实例线性内存 / 表资源限额；随实例隔离，约束 guest 爆内存。
     limits: StoreLimits,
+    /// WASI preview2 上下文：标准流、参数、环境变量与标准库启动所需的宿主状态。
+    wasi: WasiCtx,
+    /// WASI 资源表：登记文件 / 目录 / 流等 host 侧资源句柄。
+    table: ResourceTable,
+}
+
+impl Default for ComponentHostState {
+    fn default() -> Self {
+        Self {
+            context: None,
+            limits: StoreLimits::default(),
+            wasi: WasiCtxBuilder::new().build(),
+            table: ResourceTable::new(),
+        }
+    }
+}
+
+impl WasiView for ComponentHostState {
+    fn ctx(&mut self) -> WasiCtxView<'_> {
+        WasiCtxView {
+            ctx: &mut self.wasi,
+            table: &mut self.table,
+        }
+    }
 }
 
 impl HasData for ComponentHostState {
@@ -137,6 +164,8 @@ impl ComponentRuntime {
             &mut linker,
             |state: &mut ComponentHostState| state,
         )?;
+        // 挂载整套 WASI preview2 实现，供链入 Rust std 的真实 guest 启动链使用。
+        add_to_linker_sync(&mut linker)?;
         Ok(Self {
             engine,
             linker,
@@ -297,9 +326,6 @@ mod tests {
     use deskmat_core::testing::FakePluginContext;
     use wasmtime::component::{Component, HasData, Linker};
     use wasmtime::{Engine, Store};
-    use wasmtime_wasi::{
-        p2::add_to_linker_sync, ResourceTable, WasiCtx, WasiCtxBuilder, WasiCtxView, WasiView,
-    };
 
     /// 未装配上下文时，宿主能力按 deny-by-default 兜底：能力查询拒绝，通知 / 存储方法空操作。
     #[test]
@@ -317,8 +343,8 @@ mod tests {
 
     /// 集成测试装配状态：内嵌 core 上下文替身（接收宿主回调）与 WASI preview2 上下文 / 资源表。
     ///
-    /// 生产 [`ComponentHostState`] 只持有 `Box<dyn PluginContext>`，不引用 wasi 类型；本测试态
-    /// 在 dev 链路额外挂上 WASI，使链入 Rust std 的真实 guest 可实例化。宿主回调经同一转发决策
+    /// 与生产 [`ComponentHostState`] 并列：测试态在 dev 链路额外挂 core 上下文替身，便于
+    /// 直接断言 guest→host 回调落到替身；WASI 装配模式与生产一致。宿主回调经同一转发决策
     /// 落到 core 上下文替身，验证适配器的 guest→host 接缝。
     struct GuestTestState {
         fake: FakePluginContext,
@@ -430,6 +456,34 @@ mod tests {
             "存储回读值应经第二条通知到达: {:?}",
             fake.notifications()
         );
+        Ok(())
+    }
+
+    /// 真实 Rust guest 经生产 [`ComponentRuntime::load`] 装配（内嵌 WASI 上下文 / 资源表、限额与
+    /// 燃料预算），生命周期往返不 trap；回调落地断言由 [`GuestTestState`] 直连测试覆盖，本测试
+    /// 验证生产实例化链路：WASI 装配让 guest 启动链跑通、host 导入解析成功、实例化不抛陷阱。
+    /// 产物缺失时跳过（fixture 构建纳入 xtask 前的兜底）。
+    #[test]
+    fn real_guest_loads_through_production_runtime() -> wasmtime::Result<()> {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tests/fixtures/guest-hello/target/wasm32-wasip2/debug/guest_hello.wasm"
+        );
+        if std::fs::metadata(path).is_err() {
+            eprintln!("skip: guest fixture component not built");
+            return Ok(());
+        }
+        let bytes = std::fs::read(path)?;
+
+        let runtime = ComponentRuntime::new()?;
+        let mut plugin = runtime.load(
+            Manifest::new("hello", "组件样例", "1.0.0", "icon.png"),
+            &bytes,
+        )?;
+        // 未装配转发器时 host 回调按 deny-by-default 兜底空操作，guest 不应 trap。
+        let mut activation_ctx = FakePluginContext::new();
+        plugin.activate(&mut activation_ctx)?;
+        plugin.deactivate()?;
         Ok(())
     }
 }

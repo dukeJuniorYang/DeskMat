@@ -47,16 +47,18 @@ deskmat-shell → deskmat-plugin-wasm → deskmat-core
   `Plugin` trait，bindgen `host` 回调经按插件持有的 `PluginContext` 转发器落到权限 / 通知 /
   徽标 / 进度 / 预览 / 私有存储，生命周期 / 事件 / 配置 / 主题钩子转发到组件 guest 导出。
   配额复用 `RuntimeLimits`：燃料预算 + `StoreLimits` 内存限额 + epoch 中断，`OutOfFuel`/`Interrupt`
-  → `Timeout`。WASI preview2 上下文 / 资源表已在测试链路装配（`wasmtime-wasi` 为 dev 依赖，不进生产
-  二进制），真实 guest-hello 经 core `FakePluginContext` 的转发断言通过；生产运行时 WASI 装配与依赖层级、
-  组件侧故障注入断言、工厂并列路由接入待后续片。
+  → `Timeout`。WASI preview2 上下文 / 资源表已在生产运行时装配（`wasmtime-wasi` 为正式依赖，
+  `ComponentHostState` 内嵌 `WasiCtx` / `ResourceTable` 并实现 `WasiView`，Linker 经
+  `add_to_linker_sync` 挂载整套 WASI 实现），真实 guest-hello 既经测试态 `FakePluginContext`
+  做转发断言，也经生产 `ComponentRuntime::load` 完成生命周期往返实例化；默认内存上限 16 MiB。
+  剩余：组件侧故障注入断言、工厂并列路由接入待后续片。
 
 ## 真实 Rust guest 样例
 
 - `tests/fixtures/guest-hello/` 是独立 workspace 的最小 L1 插件 guest，按本目录 `wit/`
   契约实现 `plugin` 接口钩子，经 cargo-component 编译为 wasm32-wasip2 组件；宿主侧
   `Component::new` 解析通过，测试链路已实例化真实 guest 并回调 `activate` / `on-event` /
-  `on-theme-changed` 钩子不 trap（WASI preview2 由 dev 链路 `wasmtime-wasi` 提供）；guest 在
+  `on-theme-changed` 钩子不 trap（WASI preview2 由正式依赖 `wasmtime-wasi` 提供）；guest 在
   `activate` 内回调 `notify` / `set-badge` / 私有存储读写，宿主断言通知、徽标与存储往返到达。详见该样例自身 README。
 - `tests/fixtures/guest-faulty/` 是独立 workspace 的故障探针 guest，`activate` 内 `panic!`，
   经 Rust panic runtime 走 `abort`；宿主测试断言故障在边界收敛为 `wasmtime::Trap`，同一引擎 /
