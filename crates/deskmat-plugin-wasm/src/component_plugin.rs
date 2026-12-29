@@ -495,6 +495,93 @@ mod tests {
         Ok(())
     }
 
+    /// 故障 guest（`activate` 内 panic → Rust panic runtime abort）经生产 [`ComponentRuntime::load`]
+    /// 装配，陷阱必须归类为插件故障（`CoreError::Plugin`），而非超时；故障收敛在宿主边界，不污染
+    /// 健康实例。产物缺失时跳过（fixture 构建纳入 xtask 前的兜底）。
+    #[test]
+    fn faulty_guest_panic_is_classified_as_plugin_error() -> wasmtime::Result<()> {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tests/fixtures/guest-faulty/target/wasm32-wasip2/debug/guest_faulty.wasm"
+        );
+        if std::fs::metadata(path).is_err() {
+            eprintln!("skip: faulty guest fixture not built");
+            return Ok(());
+        }
+        let bytes = std::fs::read(path)?;
+
+        let runtime = ComponentRuntime::new()?;
+        let mut plugin = runtime.load(
+            Manifest::new("faulty", "故障组件", "1.0.0", "icon.png"),
+            &bytes,
+        )?;
+        let mut activation_ctx = FakePluginContext::new();
+        let result = plugin.activate(&mut activation_ctx);
+        assert!(
+            matches!(result, Err(CoreError::Plugin(_))),
+            "guest panic/abort 陷阱必须归类为插件故障: {result:?}"
+        );
+        Ok(())
+    }
+
+    /// 死循环 guest（`activate` 内 `loop {}`）经生产 [`ComponentRuntime::load`] 装配，必须在燃料
+    /// 耗尽后被归类为超时（`CoreError::Timeout`），而不是卡死宿主线程；故障收敛在宿主边界。
+    /// 产物缺失时跳过（fixture 构建纳入 xtask 前的兜底）。
+    #[test]
+    fn loop_guest_infinite_loop_is_classified_as_timeout() -> wasmtime::Result<()> {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tests/fixtures/guest-loop/target/wasm32-wasip2/debug/guest_loop.wasm"
+        );
+        if std::fs::metadata(path).is_err() {
+            eprintln!("skip: loop guest fixture not built");
+            return Ok(());
+        }
+        let bytes = std::fs::read(path)?;
+
+        let runtime = ComponentRuntime::new()?;
+        let mut plugin =
+            runtime.load(Manifest::new("loop", "死循环", "1.0.0", "icon.png"), &bytes)?;
+        let mut activation_ctx = FakePluginContext::new();
+        let result = plugin.activate(&mut activation_ctx);
+        assert!(
+            matches!(result, Err(CoreError::Timeout(_))),
+            "死循环必须因燃料耗尽归类为超时: {result:?}"
+        );
+        Ok(())
+    }
+
+    /// 内存限额拒绝：最小线性内存超出装配限额的组件必须在加载阶段（实例化 active data 段）被
+    /// 限额器拒绝，不能爆内存。产物缺失时跳过。
+    #[test]
+    fn oversized_memory_component_is_rejected_at_load() -> wasmtime::Result<()> {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tests/fixtures/guest-hello/target/wasm32-wasip2/debug/guest_hello.wasm"
+        );
+        if std::fs::metadata(path).is_err() {
+            eprintln!("skip: guest fixture component not built");
+            return Ok(());
+        }
+        let bytes = std::fs::read(path)?;
+        // 限额压到 1 页（64 KiB）；真实 Rust guest 最小内存约 17 页，实例化创建内存即超限。
+        let limits = RuntimeLimits {
+            max_memory_bytes: Some(64 * 1024),
+            ..RuntimeLimits::default()
+        };
+        let runtime = ComponentRuntime::with_limits(limits)?;
+
+        let result = runtime.load(
+            Manifest::new("bigmem", "大内存", "1.0.0", "icon.png"),
+            &bytes,
+        );
+        assert!(
+            result.is_err(),
+            "最小内存超出限额的组件必须在加载阶段被限额器拒绝"
+        );
+        Ok(())
+    }
+
     /// 组件格式识别须与 core-module 字节区分：core-module WAT 不被识别为组件，真实 guest 组件
     /// 被识别为组件；后者产物缺失时跳过（fixture 构建纳入 xtask 前的兜底）。
     #[test]

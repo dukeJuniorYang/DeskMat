@@ -52,7 +52,8 @@ deskmat-shell → deskmat-plugin-wasm → deskmat-core
   `add_to_linker_sync` 挂载整套 WASI 实现），真实 guest-hello 既经测试态 `FakePluginContext`
   做转发断言，也经生产 `ComponentRuntime::load` 完成生命周期往返实例化；默认内存上限 16 MiB。
   `ComponentRuntime::recognizes` 按字节识别组件产物，供 shell 并列工厂在组件 / core-module 运行时间分流。
-  剩余：组件侧故障注入断言待后续片。
+  隔离故障断言经生产运行时落地：panic/abort 归 `Plugin`、死循环归 `Timeout`、最小内存超限加载拒绝。
+  剩余：运行期爆内存 grow、原生越界访问、无界递归栈溢出断言待后续片。
 
 ## 真实 Rust guest 样例
 
