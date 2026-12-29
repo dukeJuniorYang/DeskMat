@@ -156,12 +156,17 @@ impl App {
         let dpi = system_dpi();
         let thickness = scale(BAR_THICKNESS, dpi);
 
+        let theme_source = RegistryThemeSource::new();
+        let theme = theme_source.current();
+
         // 1. 先建表面（appbar 注册需要窗口句柄）；同时取回右键等交互事件队列
         let initial = Rect::new(0, 0, thickness, 100);
-        let (window, window_events) =
-            Win32Window::create_with_events(messages.text("app.window_title").as_str(), initial)?;
+        let (window, window_events) = Win32Window::create_with_events(
+            messages.text("app.window_title").as_str(),
+            initial,
+            &theme,
+        )?;
         let hwnd = window.hwnd();
-        let theme_source = RegistryThemeSource::new();
 
         // 2. 投递器绑定到该窗口，之后所有跨线程调用都走它
         let dispatcher: Arc<dyn UiDispatcher> = Arc::new(Win32UiDispatcher::new(hwnd));
@@ -1414,8 +1419,11 @@ mod tests {
             )
             .is_ok());
 
-        let Ok(window) = Win32Window::create("DeskMat 配置延迟观测", Rect::new(0, 0, 160, 90))
-        else {
+        let Ok(window) = Win32Window::create(
+            "DeskMat 配置延迟观测",
+            Rect::new(0, 0, 160, 90),
+            &deskmat_core::theme::Theme::DARK,
+        ) else {
             let _ = fs::remove_dir_all(&root);
             return;
         };

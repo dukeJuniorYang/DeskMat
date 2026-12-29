@@ -4,14 +4,15 @@
 
 use deskmat_core::error::{Error, Result};
 use deskmat_core::surface::Surface;
-use deskmat_core::types::Rect;
-use std::sync::atomic::{AtomicBool, Ordering};
+use deskmat_core::theme::Theme;
+use deskmat_core::types::{Rect, ThemeMode};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::ThreadId;
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
-    BeginPaint, CreateSolidBrush, DeleteObject, EndPaint, FillRect, PAINTSTRUCT,
+    BeginPaint, CreateSolidBrush, DeleteObject, EndPaint, FillRect, InvalidateRect, PAINTSTRUCT,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -30,8 +31,47 @@ const EX_STYLE: WINDOW_EX_STYLE = WINDOW_EX_STYLE(
         | windows::Win32::UI::WindowsAndMessaging::WS_EX_NOACTIVATE.0,
 );
 
-/// 背景色（深色，接近 Win11 任务栏）。
-const BG_COLOR: COLORREF = COLORREF(0x0020_2020);
+/// 主栏皮肤令牌，配色对齐 Win11 任务栏（浅色模式下为浅灰白亚克力的纯色兜底）。
+///
+/// `foreground` / `hover` / `separator` 为后续图标列与悬停态预留，当前栏体仅落地背景。
+#[allow(dead_code)]
+#[derive(Debug, Clone, Copy)]
+struct BarTokens {
+    /// 栏体背景。
+    background: COLORREF,
+    /// 图标 / 前景文字。
+    foreground: COLORREF,
+    /// 图标悬停底色。
+    hover: COLORREF,
+    /// 图标分组分隔线。
+    separator: COLORREF,
+}
+
+impl BarTokens {
+    /// 按深浅模式取一套令牌；强调色暂不参与栏体背景。
+    fn for_theme(theme: &Theme) -> Self {
+        match theme.mode {
+            // Win11 浅色任务栏：浅灰白底、近黑前景、浅灰悬停。
+            ThemeMode::Light => Self {
+                background: rgb(0xF3_F3F3),
+                foreground: rgb(0x1F_1F1F),
+                hover: rgb(0xE5_E5E5),
+                separator: rgb(0xDA_DADA),
+            },
+            ThemeMode::Dark => Self {
+                background: rgb(0x20_2020),
+                foreground: rgb(0xF0_F0F0),
+                hover: rgb(0x2D_2D2D),
+                separator: rgb(0x3A_3A3A),
+            },
+        }
+    }
+}
+
+/// 把 `0xRRGGBB` 转为 GDI `COLORREF`（`0x00BBGGRR`）。
+fn rgb(rgb: u32) -> COLORREF {
+    COLORREF(((rgb & 0xFF) << 16) | (rgb & 0xFF00) | ((rgb >> 16) & 0xFF))
+}
 
 /// 窗口交互事件：由窗口过程写入，UI 线程消息循环在每轮开头取走处理。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -66,6 +106,8 @@ impl WindowEvents {
 /// 每个边栏窗口在 `GWLP_USERDATA` 中挂接的窗口过程状态。
 struct WindowProcState {
     events: WindowEvents,
+    /// 栏体背景色（GDI COLORREF，存为 u32）。
+    background: AtomicU32,
 }
 
 /// Win32 窗口实现。
@@ -83,13 +125,18 @@ pub struct Win32Window {
 #[allow(unsafe_code)]
 impl Win32Window {
     /// 创建窗口（不显示）。**必须在 UI 线程上调用。**
-    pub fn create(title: &str, bounds: Rect) -> Result<Self> {
-        Self::create_with_events(title, bounds).map(|(window, _events)| window)
+    pub fn create(title: &str, bounds: Rect, theme: &Theme) -> Result<Self> {
+        Self::create_with_events(title, bounds, theme).map(|(window, _events)| window)
     }
 
     /// 创建窗口并返回其交互事件队列，供消息循环接收右键等窗口事件。
-    pub fn create_with_events(title: &str, bounds: Rect) -> Result<(Self, WindowEvents)> {
+    pub fn create_with_events(
+        title: &str,
+        bounds: Rect,
+        theme: &Theme,
+    ) -> Result<(Self, WindowEvents)> {
         let events = WindowEvents::default();
+        let background = BarTokens::for_theme(theme).background.0;
         // SAFETY: 传入的指针均指向有效静态字符串，尺寸参数由调用方保证非负。
         unsafe {
             let hinstance = crate::error::map_result(GetModuleHandleW(None))?;
@@ -123,6 +170,7 @@ impl Win32Window {
             ))?;
             let state = Box::into_raw(Box::new(WindowProcState {
                 events: events.clone(),
+                background: AtomicU32::new(background),
             }));
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, state as isize);
             Ok((
@@ -133,6 +181,19 @@ impl Win32Window {
                 },
                 events,
             ))
+        }
+    }
+
+    /// 按新主题刷新栏体皮肤，并排队重绘。**只在 UI 线程调用。**
+    pub fn apply_theme(&self, theme: &Theme) {
+        let background = BarTokens::for_theme(theme).background.0;
+        // SAFETY: hwnd 有效；state 指针在 WM_NCDESTROY 前一直有效。
+        unsafe {
+            let state = GetWindowLongPtrW(self.hwnd, GWLP_USERDATA) as *mut WindowProcState;
+            if !state.is_null() {
+                (*state).background.store(background, Ordering::Release);
+            }
+            let _ = InvalidateRect(self.hwnd, None, true);
         }
     }
 
@@ -249,7 +310,12 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             let mut ps = PAINTSTRUCT::default();
             let hdc = BeginPaint(hwnd, &mut ps);
             if !hdc.is_invalid() {
-                let brush = CreateSolidBrush(BG_COLOR);
+                let background = if state.is_null() {
+                    rgb(0xF3_F3F3).0
+                } else {
+                    (*state).background.load(Ordering::Acquire)
+                };
+                let brush = CreateSolidBrush(COLORREF(background));
                 if !brush.is_invalid() {
                     let mut rc = RECT::default();
                     let _ = GetClientRect(hwnd, &mut rc);
@@ -290,13 +356,24 @@ mod tests {
     use super::*;
 
     #[test]
+    fn light_bar_matches_win11_taskbar_palette() {
+        let light = BarTokens::for_theme(&Theme::new(ThemeMode::Light, 0x0078D4));
+        assert_eq!(light.background, rgb(0xF3_F3F3));
+        assert_eq!(light.foreground, rgb(0x1F_1F1F));
+        let dark = BarTokens::for_theme(&Theme::DARK);
+        assert_eq!(dark.background, rgb(0x20_2020));
+        assert_eq!(dark.foreground, rgb(0xF0_F0F0));
+    }
+
+    #[test]
     #[allow(unsafe_code)]
     fn right_click_enqueues_settings_requested() -> Result<()> {
         let _guard = crate::UI_TEST_LOCK
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let theme = Theme::new(ThemeMode::Light, 0x0078D4);
         let (window, events) =
-            Win32Window::create_with_events("窗口事件测试", Rect::new(0, 0, 48, 100))?;
+            Win32Window::create_with_events("窗口事件测试", Rect::new(0, 0, 48, 100), &theme)?;
         // SAFETY: hwnd 有效；WM_RBUTTONUP 同步进入窗口过程，仅向事件队列推入请求。
         unsafe {
             windows::Win32::UI::WindowsAndMessaging::SendMessageW(

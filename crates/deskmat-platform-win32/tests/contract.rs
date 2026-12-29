@@ -8,6 +8,7 @@
 
 use deskmat_core::error::Result;
 use deskmat_core::testing::{appbar_contract, surface_contract, theme_source_contract};
+use deskmat_core::theme::Theme;
 use deskmat_core::types::Rect;
 use deskmat_platform_win32::{RegistryThemeSource, Win32AppBar, Win32Window};
 
@@ -15,7 +16,7 @@ use deskmat_platform_win32::{RegistryThemeSource, Win32AppBar, Win32Window};
 #[test]
 fn win32_window_satisfies_surface_contract() -> Result<()> {
     let bounds = Rect::new(0, 0, 48, 600);
-    let window = Win32Window::create("DeskMat contract", bounds)?;
+    let window = Win32Window::create("DeskMat contract", bounds, &Theme::DARK)?;
     surface_contract(&window);
     Ok(())
 }
@@ -25,7 +26,7 @@ fn win32_window_satisfies_surface_contract() -> Result<()> {
 /// AppBar 必须绑定一个已创建的窗口；契约结束时注销，避免残留占位。
 #[test]
 fn win32_appbar_satisfies_contract() -> Result<()> {
-    let window = Win32Window::create("DeskMat contract", Rect::new(0, 0, 48, 600))?;
+    let window = Win32Window::create("DeskMat contract", Rect::new(0, 0, 48, 600), &Theme::DARK)?;
     let mut appbar = Win32AppBar::new(window.hwnd());
     appbar_contract(&mut appbar);
     Ok(())

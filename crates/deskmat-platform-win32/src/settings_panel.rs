@@ -1198,7 +1198,8 @@ mod tests {
         let _guard = crate::UI_TEST_LOCK
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let owner = Win32Window::create("设置面板测试 Owner", Rect::new(0, 0, 48, 100))?;
+        let owner =
+            Win32Window::create("设置面板测试 Owner", Rect::new(0, 0, 48, 100), &Theme::DARK)?;
         let fields = vec![
             SettingsField {
                 key: "theme".to_string(),
@@ -1302,7 +1303,11 @@ mod tests {
         let _guard = crate::UI_TEST_LOCK
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let owner = Win32Window::create("设置面板键盘测试 Owner", Rect::new(0, 0, 48, 100))?;
+        let owner = Win32Window::create(
+            "设置面板键盘测试 Owner",
+            Rect::new(0, 0, 48, 100),
+            &Theme::DARK,
+        )?;
         let fields = vec![SettingsField {
             key: "theme".to_string(),
             label: "主题".to_string(),
@@ -1371,7 +1376,11 @@ mod tests {
         let _guard = crate::UI_TEST_LOCK
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let owner = Win32Window::create("设置面板无障碍测试 Owner", Rect::new(0, 0, 48, 100))?;
+        let owner = Win32Window::create(
+            "设置面板无障碍测试 Owner",
+            Rect::new(0, 0, 48, 100),
+            &Theme::DARK,
+        )?;
         let fields = vec![
             SettingsField {
                 key: "theme".to_string(),
