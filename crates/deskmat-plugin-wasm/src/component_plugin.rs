@@ -181,6 +181,14 @@ impl ComponentRuntime {
         self.engine.increment_epoch();
     }
 
+    /// 判别字节是否为可由本组件运行时装配的组件模型产物。
+    ///
+    /// 仅做组件格式识别（`Component::new` 解析），不实例化；识别失败由工厂回退到 core-module
+    /// 运行时。供并列工厂在装配前选择对应运行时。
+    pub fn recognizes(&self, bytes: &[u8]) -> bool {
+        Component::new(&self.engine, bytes).is_ok()
+    }
+
     /// 加载一段组件字节，编译并实例化为一个可驱动的 [`ComponentPlugin`]。
     pub fn load(&self, manifest: Manifest, bytes: &[u8]) -> wasmtime::Result<ComponentPlugin> {
         let component = Component::new(&self.engine, bytes)?;
@@ -484,6 +492,37 @@ mod tests {
         let mut activation_ctx = FakePluginContext::new();
         plugin.activate(&mut activation_ctx)?;
         plugin.deactivate()?;
+        Ok(())
+    }
+
+    /// 组件格式识别须与 core-module 字节区分：core-module WAT 不被识别为组件，真实 guest 组件
+    /// 被识别为组件；后者产物缺失时跳过（fixture 构建纳入 xtask 前的兜底）。
+    #[test]
+    fn recognizes_distinguishes_component_from_core_module() -> wasmtime::Result<()> {
+        let runtime = ComponentRuntime::new()?;
+        let core_wat = r#"
+            (module
+                (func $activate (export "activate"))
+                (func $deactivate (export "deactivate"))
+            )"#;
+        let core_bytes = wat::parse_str(core_wat)?;
+        assert!(
+            !runtime.recognizes(&core_bytes),
+            "core-module 字节不应识别为组件模型产物"
+        );
+
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tests/fixtures/guest-hello/target/wasm32-wasip2/debug/guest_hello.wasm"
+        );
+        let Ok(bytes) = std::fs::read(path) else {
+            eprintln!("skip: guest fixture component not built");
+            return Ok(());
+        };
+        assert!(
+            runtime.recognizes(&bytes),
+            "guest-hello 组件字节应识别为组件"
+        );
         Ok(())
     }
 }

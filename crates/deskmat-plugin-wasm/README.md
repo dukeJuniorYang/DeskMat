@@ -51,7 +51,8 @@ deskmat-shell → deskmat-plugin-wasm → deskmat-core
   `ComponentHostState` 内嵌 `WasiCtx` / `ResourceTable` 并实现 `WasiView`，Linker 经
   `add_to_linker_sync` 挂载整套 WASI 实现），真实 guest-hello 既经测试态 `FakePluginContext`
   做转发断言，也经生产 `ComponentRuntime::load` 完成生命周期往返实例化；默认内存上限 16 MiB。
-  剩余：组件侧故障注入断言、工厂并列路由接入待后续片。
+  `ComponentRuntime::recognizes` 按字节识别组件产物，供 shell 并列工厂在组件 / core-module 运行时间分流。
+  剩余：组件侧故障注入断言待后续片。
 
 ## 真实 Rust guest 样例
 
