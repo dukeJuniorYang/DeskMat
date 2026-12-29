@@ -48,7 +48,8 @@ deskmat-shell → deskmat-plugin-wasm → deskmat-core
   `activate` 内回调 `notify` / `set-badge` / 私有存储读写，宿主断言通知、徽标与存储往返到达。详见该样例自身 README。
 - `tests/fixtures/guest-faulty/` 是独立 workspace 的故障探针 guest，`activate` 内 `panic!`，
   经 Rust panic runtime 走 `abort`；宿主测试断言故障在边界收敛为 `wasmtime::Trap`，同一引擎 /
-  链接器下健康 guest-hello 实例的独立 Store 不受影响。栈溢出 / 爆内存 / 多插件并发隔离待后续。
+  链接器下健康 guest-hello 实例的独立 Store 不受影响；并发测试在 scoped 线程内拉起 3 个健康
+  实例与 1 个故障实例，各开独立 Store，健康实例通知 / 徽标 / 私有存储互不串扰。栈溢出 / 爆内存待后续。
 - 样例工程不进主仓 workspace members；剩余：fixture 构建纳入 xtask/CI。
 
 ## 相关文档

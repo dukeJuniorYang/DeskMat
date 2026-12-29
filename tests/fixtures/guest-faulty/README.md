@@ -25,8 +25,8 @@ cargo component build --target wasm32-wasip2
   workspace members，不参与主仓 `cargo build` / 门禁编译。
 - 当前实现：`activate` 内主动 `panic!`，经 Rust panic runtime 走 `abort`，在 wasmtime
   侧表现为带 wasm backtrace 的 `Trap`；其余钩子空操作。宿主测试
-  `faulty_real_guest_panic_is_isolated_from_healthy` 断言故障收敛为 trap，且健康
-  guest-hello 实例的通知 / 存储往返不受影响。
-- 后续扩展：无界递归（栈溢出）、循环分配（爆内存，需组件侧装配内存限额）、多插件
-  并发崩溃下共享资源不被污染，归入 R1 隔离深度后续子项。
+  `faulty_real_guest_panic_is_isolated_from_healthy` 断言故障收敛为 trap，健康
+  guest-hello 实例的通知 / 存储往返不受影响；`concurrent_faulty_guest_does_not_pollute_healthy_instances`
+  在 scoped 线程并发拉起本故障实例与 3 个健康实例（各开独立 Store），健康实例通知 / 徽标 / 私有存储互不串扰。
+- 后续扩展：无界递归（栈溢出）、循环分配（爆内存，需组件侧装配内存限额）。
 - 剩余 fixture 构建纳入 xtask/CI。

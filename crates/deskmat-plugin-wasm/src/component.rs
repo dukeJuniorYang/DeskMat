@@ -1168,4 +1168,135 @@ mod tests {
         );
         Ok(())
     }
+
+    /// 健康实例线程内回传的录制快照，供主线程断言各实例上下文 / 存储互不串扰。
+    #[derive(Debug, Clone, PartialEq)]
+    struct HealthySnapshot {
+        notified: Vec<(String, String)>,
+        badge: Option<Option<u32>>,
+        storage: HashMap<String, String>,
+    }
+
+    /// 多插件并发崩溃隔离：同一引擎 / 链接器下，故障 guest 与多个健康 guest 在独立线程
+    /// 各开独立 Store 并发调用；故障收敛为 Trap，健康实例的 WASI 上下文 / 资源表 / 私有
+    /// 存储与通知互不污染。
+    #[test]
+    fn concurrent_faulty_guest_does_not_pollute_healthy_instances() -> wasmtime::Result<()> {
+        let faulty_path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tests/fixtures/guest-faulty/target/wasm32-wasip2/debug/guest_faulty.wasm"
+        );
+        let healthy_path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tests/fixtures/guest-hello/target/wasm32-wasip2/debug/guest_hello.wasm"
+        );
+        if std::fs::metadata(faulty_path).is_err() || std::fs::metadata(healthy_path).is_err() {
+            eprintln!("skip: faulty/healthy guest components not built");
+            return Ok(());
+        }
+        let faulty_bytes = std::fs::read(faulty_path)?;
+        let healthy_bytes = std::fs::read(healthy_path)?;
+
+        let engine = Engine::new(&wasmtime::Config::default())?;
+        let mut linker: Linker<AssemblyState> = Linker::new(&engine);
+        crate::bindings::Deskmat::add_to_linker::<AssemblyState, AssemblyState>(
+            &mut linker,
+            |s: &mut AssemblyState| s,
+        )?;
+        add_to_linker_sync(&mut linker)?;
+
+        let faulty_component = Component::new(&engine, &faulty_bytes)?;
+        let healthy_component = Component::new(&engine, &healthy_bytes)?;
+
+        const HEALTHY_COUNT: usize = 3;
+
+        let (healthy_snapshots, faulty_err): (
+            Vec<Option<HealthySnapshot>>,
+            Option<wasmtime::Error>,
+        ) = std::thread::scope(|scope| {
+            let mut healthy_handles = Vec::with_capacity(HEALTHY_COUNT);
+            for _ in 0..HEALTHY_COUNT {
+                let healthy_component = &healthy_component;
+                let engine = &engine;
+                let linker = &linker;
+                healthy_handles.push(scope.spawn(move || -> Option<HealthySnapshot> {
+                    let mut store = Store::new(engine, AssemblyState::new());
+                    let bindings = match crate::bindings::Deskmat::instantiate(
+                        &mut store,
+                        healthy_component,
+                        linker,
+                    ) {
+                        Ok(bindings) => bindings,
+                        Err(_) => return None,
+                    };
+                    let guest = bindings.deskmat_l1_plugin();
+                    if guest.call_activate(&mut store).is_err() {
+                        return None;
+                    }
+                    let state = store.data();
+                    Some(HealthySnapshot {
+                        notified: state.notified.clone(),
+                        badge: state.badge,
+                        storage: state.storage.clone(),
+                    })
+                }));
+            }
+
+            let faulty_component = &faulty_component;
+            let engine = &engine;
+            let linker = &linker;
+            let faulty_handle = scope.spawn(move || -> Option<wasmtime::Error> {
+                let mut store = Store::new(engine, AssemblyState::new());
+                let bindings = match crate::bindings::Deskmat::instantiate(
+                    &mut store,
+                    faulty_component,
+                    linker,
+                ) {
+                    Ok(bindings) => bindings,
+                    Err(e) => return Some(e),
+                };
+                let guest = bindings.deskmat_l1_plugin();
+                guest.call_activate(&mut store).err()
+            });
+
+            let healthy: Vec<Option<HealthySnapshot>> = healthy_handles
+                .into_iter()
+                .map(|handle| handle.join().unwrap_or_default())
+                .collect();
+            let faulty = faulty_handle.join().unwrap_or_default();
+            (healthy, faulty)
+        });
+
+        // 故障实例：并发下仍收敛为 Trap，错误不传染到主线程或健康实例。
+        let faulty_is_trap = match &faulty_err {
+            Some(err) => err.downcast_ref::<Trap>().is_some(),
+            None => false,
+        };
+        assert!(
+            faulty_is_trap,
+            "并发故障 guest 应收敛为 wasm trap: {faulty_err:?}"
+        );
+
+        // 健康实例：每个实例独立上下文与私有存储，通知 / 徽标 / 存储往返均到达。
+        assert_eq!(healthy_snapshots.len(), HEALTHY_COUNT);
+        assert!(
+            healthy_snapshots.iter().all(|snapshot| snapshot.is_some()),
+            "并发下健康 guest 实例不应失败: {healthy_snapshots:?}"
+        );
+        for snapshot in &healthy_snapshots {
+            let snapshot = match snapshot {
+                Some(snapshot) => snapshot,
+                None => return Ok(()),
+            };
+            assert!(
+                snapshot
+                    .notified
+                    .contains(&("guest-hello".to_string(), "activated".to_string())),
+                "健康实例应收到 activate 通知: {snapshot:?}"
+            );
+            assert_eq!(snapshot.badge, Some(Some(3)));
+            assert_eq!(snapshot.storage.get("roundtrip"), Some(&"ok".to_string()));
+        }
+        Ok(())
+    }
 }
