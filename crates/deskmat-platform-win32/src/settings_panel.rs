@@ -47,9 +47,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
     CB_GETDROPPEDSTATE, CB_SETCURSEL, ES_AUTOHSCROLL, GWLP_USERDATA, GWLP_WNDPROC, HMENU,
     IDC_ARROW, MSG, OBJID_CLIENT, SM_CXSCREEN, SW_HIDE, SW_SHOW, WINDOW_EX_STYLE, WINDOW_STYLE,
     WM_CLOSE, WM_COMMAND, WM_CTLCOLORBTN, WM_CTLCOLOREDIT, WM_CTLCOLORLISTBOX, WM_CTLCOLORSTATIC,
-    WM_DPICHANGED, WM_ERASEBKGND, WM_KEYDOWN, WM_NCDESTROY, WM_NULL, WM_PAINT, WM_SETFONT, WM_SIZE,
-    WNDCLASSEXW, WNDPROC, WS_BORDER, WS_CAPTION, WS_CHILD, WS_POPUP, WS_SYSMENU, WS_TABSTOP,
-    WS_VISIBLE, WS_VSCROLL,
+    WM_DPICHANGED, WM_ERASEBKGND, WM_KEYDOWN, WM_MOUSEMOVE, WM_NCDESTROY, WM_NULL, WM_PAINT,
+    WM_SETFONT, WM_SIZE, WNDCLASSEXW, WNDPROC, WS_BORDER, WS_CAPTION, WS_CHILD, WS_POPUP,
+    WS_SYSMENU, WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
 };
 
 /// 设置面板窗口类名。
@@ -281,6 +281,7 @@ struct PanelState {
     surface_brush: HBRUSH,
     hover_brush: HBRUSH,
     save_button_hover: bool,
+    save_button_tracking: bool,
     save_button_orig_proc: WNDPROC,
     tooltip_hwnd: HWND,
     _tooltip_texts: Vec<Box<[u16]>>,
@@ -584,6 +585,7 @@ impl SettingsPanel {
                 surface_brush,
                 hover_brush,
                 save_button_hover: false,
+                save_button_tracking: false,
                 save_button_orig_proc,
                 tooltip_hwnd,
                 _tooltip_texts: tooltip_texts,
@@ -874,6 +876,22 @@ unsafe fn apply_corner_region(hwnd: HWND, radius: i32) {
     let _ = SetWindowRgn(hwnd, region, TRUE);
 }
 
+/// 注册保存按钮的悬停 / 离开跟踪（`TME_HOVER | TME_LEAVE`）。
+///
+/// 按 Win32 约定：`TrackMouseEvent` 产出一条 `WM_MOUSEHOVER` / `WM_MOUSELEAVE` 后跟踪自动重置；
+/// 重注册必须等到下一条 `WM_MOUSEMOVE`，在离开处理器内立即重注册（或经私有消息延迟到空闲
+/// 迭代）都会让窗口被跟踪消息充斥、形成忙等。
+#[allow(unsafe_code)]
+unsafe fn track_save_button(button: HWND) {
+    let mut track = TRACKMOUSEEVENT {
+        cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+        dwFlags: TME_HOVER | TME_LEAVE,
+        hwndTrack: button,
+        dwHoverTime: HOVER_DEFAULT,
+    };
+    let _ = TrackMouseEvent(&mut track);
+}
+
 /// 子类化保存按钮，拦截悬停 / 离开消息；返回按钮原窗口过程，供销毁前恢复。
 ///
 /// 标准按钮把 `WM_MOUSEHOVER` / `WM_MOUSELEAVE` 发给自身过程，父窗口收不到，因此用经典
@@ -888,13 +906,7 @@ unsafe fn subclass_save_button(button: HWND) -> WNDPROC {
     // SAFETY: 原值是按钮注册类的窗口过程地址，按 `WNDPROC` 语义还原；按钮在面板生命周期内
     // 有效，销毁前会经 `WM_NCDESTROY` 恢复原过程，转发期间原过程始终有效。
     let orig_proc: WNDPROC = std::mem::transmute(orig);
-    let mut track = TRACKMOUSEEVENT {
-        cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
-        dwFlags: TME_HOVER | TME_LEAVE,
-        hwndTrack: button,
-        dwHoverTime: HOVER_DEFAULT,
-    };
-    let _ = TrackMouseEvent(&mut track);
+    track_save_button(button);
     orig_proc
 }
 
@@ -913,11 +925,18 @@ unsafe extern "system" fn save_button_subclass_proc(
     match msg {
         WM_MOUSEHOVER if !state.is_null() => {
             (*state).save_button_hover = true;
+            (*state).save_button_tracking = false;
             let _ = InvalidateRect(hwnd, None, true);
         }
         WM_MOUSELEAVE if !state.is_null() => {
             (*state).save_button_hover = false;
+            (*state).save_button_tracking = false;
             let _ = InvalidateRect(hwnd, None, true);
+        }
+        // 鼠标在按钮内移动：官方认可的重注册时机；仅在跟踪已重置时再注册，避免高频移动反复重置悬停计时。
+        WM_MOUSEMOVE if !state.is_null() && !(*state).save_button_tracking => {
+            track_save_button(hwnd);
+            (*state).save_button_tracking = true;
         }
         _ => {}
     }
