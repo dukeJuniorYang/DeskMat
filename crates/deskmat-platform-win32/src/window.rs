@@ -215,22 +215,6 @@ impl Win32Window {
         }
     }
 
-    /// 按新主题刷新栏体皮肤，并排队重绘。**只在 UI 线程调用。**
-    pub fn apply_theme(&self, theme: &Theme) {
-        let tokens = BarTokens::for_theme(theme);
-        let background = tokens.background.0;
-        let separator = tokens.separator.0;
-        // SAFETY: hwnd 有效；state 指针在 WM_NCDESTROY 前一直有效。
-        unsafe {
-            let state = GetWindowLongPtrW(self.hwnd, GWLP_USERDATA) as *mut WindowProcState;
-            if !state.is_null() {
-                (*state).background.store(background, Ordering::Release);
-                (*state).separator.store(separator, Ordering::Release);
-            }
-            let _ = InvalidateRect(self.hwnd, None, true);
-        }
-    }
-
     /// 底层窗口句柄，仅供平台层内部使用。
     pub fn hwnd(&self) -> HWND {
         self.hwnd
@@ -317,6 +301,23 @@ impl Surface for Win32Window {
     fn is_topmost(&self) -> bool {
         // 与 EX_STYLE 保持一致：当前样式只有 TOOLWINDOW | NOACTIVATE，没有 TOPMOST。
         false
+    }
+
+    fn apply_theme(&self, theme: &Theme) -> Result<()> {
+        self.ensure_ui_thread()?;
+        let tokens = BarTokens::for_theme(theme);
+        let background = tokens.background.0;
+        let separator = tokens.separator.0;
+        // SAFETY: hwnd 有效；state 指针在 WM_NCDESTROY 前一直有效。
+        unsafe {
+            let state = GetWindowLongPtrW(self.hwnd, GWLP_USERDATA) as *mut WindowProcState;
+            if !state.is_null() {
+                (*state).background.store(background, Ordering::Release);
+                (*state).separator.store(separator, Ordering::Release);
+            }
+            let _ = InvalidateRect(self.hwnd, None, true);
+        }
+        Ok(())
     }
 }
 
@@ -424,6 +425,30 @@ mod tests {
         assert_eq!(dark.background, rgb(0x20_2020));
         assert_eq!(dark.foreground, rgb(0xF0_F0F0));
         assert_eq!(dark.separator, rgb(0x3A_3A3A));
+    }
+
+    #[test]
+    #[allow(unsafe_code)]
+    fn apply_theme_recomputes_tokens_and_redraws() -> Result<()> {
+        let _guard = crate::UI_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let light = Theme::new(ThemeMode::Light, 0x0078D4);
+        let (window, _events) =
+            Win32Window::create_with_events("令牌刷新", Rect::new(0, 0, 48, 100), &light)?;
+
+        // 切到深色后，窗口过程状态中的兜底背景与分隔色应更新为深色令牌。
+        window.apply_theme(&Theme::DARK)?;
+        unsafe {
+            let state = GetWindowLongPtrW(window.hwnd(), GWLP_USERDATA) as *mut WindowProcState;
+            assert!(!state.is_null());
+            assert_eq!(
+                (*state).background.load(Ordering::Acquire),
+                rgb(0x20_2020).0
+            );
+            assert_eq!((*state).separator.load(Ordering::Acquire), rgb(0x3A_3A3A).0);
+        }
+        Ok(())
     }
 
     #[test]

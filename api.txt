@@ -914,6 +914,7 @@ pub fn deskmat_core::startup::StepResult::with_cleanup(alloc::boxed::Box<(dyn co
 pub fn deskmat_core::startup::StepResult::with_cleanup(alloc::boxed::Box<(dyn core::ops::function::FnOnce() + core::marker::Send)>) -> Self
 pub fn deskmat_core::startup::run_plan(alloc::vec::Vec<deskmat_core::startup::StartupStep>) -> deskmat_core::startup::StartupOutcome
 pub fn deskmat_core::startup_mode(u32) -> deskmat_core::lifecycle::AppState
+pub fn deskmat_core::surface::Surface::apply_theme(&self, &deskmat_core::theme::Theme) -> deskmat_core::error::Result<()>
 pub fn deskmat_core::surface::Surface::bounds(&self) -> deskmat_core::types::Rect
 pub fn deskmat_core::surface::Surface::hide(&self) -> deskmat_core::error::Result<()>
 pub fn deskmat_core::surface::Surface::is_topmost(&self) -> bool

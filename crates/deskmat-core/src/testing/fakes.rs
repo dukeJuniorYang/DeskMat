@@ -33,6 +33,8 @@ struct SurfaceState {
     visible: bool,
     bounds: Rect,
     topmost: bool,
+    /// 最近一次 `apply_theme 传入的主题；未收到调用时为 `None`。
+    last_theme: Option<Theme>,
 }
 
 /// 内存实现的 [`Surface`]。
@@ -57,6 +59,11 @@ impl FakeSurface {
     pub fn with_topmost(self, topmost: bool) -> Self {
         self.lock().topmost = topmost;
         self
+    }
+
+    /// 最近一次应用的主题；未收到 `apply_theme` 时为 `None`。
+    pub fn last_theme(&self) -> Option<Theme> {
+        self.lock().last_theme
     }
 
     /// 加锁；锁中毒时恢复内部数据，避免一个测试的 panic 污染后续断言。
@@ -93,6 +100,11 @@ impl Surface for FakeSurface {
 
     fn is_topmost(&self) -> bool {
         self.lock().topmost
+    }
+
+    fn apply_theme(&self, theme: &Theme) -> Result<()> {
+        self.lock().last_theme = Some(*theme);
+        Ok(())
     }
 }
 

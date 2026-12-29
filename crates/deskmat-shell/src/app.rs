@@ -38,7 +38,7 @@ use deskmat_core::lifecycle::{AppState, StateMachine};
 use deskmat_core::plugin::HookFailure;
 use deskmat_core::single_instance::{AppIntent, ConfigAssignment, SingleInstanceGuard};
 use deskmat_core::surface::Surface;
-use deskmat_core::theme::ThemeSource;
+use deskmat_core::theme::{Theme, ThemeSource};
 use deskmat_core::types::{Edge, Rect};
 use deskmat_platform_win32::{
     scale, system_dpi, work_area, PanelStatusKind, RegistryThemeSource, SettingsField,
@@ -49,7 +49,7 @@ use std::sync::Arc;
 use std::time::Instant;
 use windows::Win32::UI::WindowsAndMessaging::{
     DispatchMessageW, GetMessageW, TranslateMessage, MSG, PBT_APMRESUMEAUTOMATIC,
-    PBT_APMRESUMESUSPEND, PBT_APMSUSPEND, WM_POWERBROADCAST,
+    PBT_APMRESUMESUSPEND, PBT_APMSUSPEND, WM_POWERBROADCAST, WM_SETTINGCHANGE,
 };
 
 /// appbar 厚度（物理像素，接近 Win11 任务栏的 48px）。
@@ -108,6 +108,8 @@ pub struct App {
     appbar_id: AppBarId,
     /// 主题来源（端口类型，可替换为替身实现）。
     theme_source: Box<dyn ThemeSource>,
+    /// 当前已应用到界面的主题快照；与 `theme_source.current()` 比对以识别运行中变更。
+    current_theme: Theme,
     /// 配置存储（生产为文件实现；schema 校验包装层与消费方待接入）。
     config: Box<dyn ConfigStore>,
     /// 基线配置 schema；设置面板按它生成控件并在写入前做整批校验。
@@ -238,6 +240,7 @@ impl App {
             surface_id,
             appbar_id,
             theme_source: Box::new(theme_source),
+            current_theme: theme,
             config,
             schema,
             window_events,
@@ -351,6 +354,33 @@ impl App {
                 WindowEvent::SettingsRequested => self.open_settings_panel(),
             }
         }
+    }
+
+    /// 比对当前系统主题与已应用快照；有变化则重算主栏令牌并重排队重绘，再派发主题变更。
+    ///
+    /// 由 `WM_SETTINGCHANGE` 触发；只在 UI 线程调用。主题未变化时不触碰界面、不派发事件。
+    /// 设置面板的控件令牌重绘随后续面板主题端口一并落地。
+    fn refresh_theme_if_changed(&mut self) {
+        self.apply_theme_snapshot(self.theme_source.current());
+    }
+
+    /// 应用给定主题到界面快照：与当前快照比对，有变化则重算主栏令牌并重排队重绘，再派发主题事件。
+    ///
+    /// 拆分出来便于在测试中直接喂入目标主题；真实消息循环经 [`Self::refresh_theme_if_changed`]
+    /// 从主题源取最新值后进入本方法。
+    fn apply_theme_snapshot(&mut self, theme: Theme) {
+        if theme == self.current_theme {
+            return;
+        }
+        self.current_theme = theme;
+        if let Some(surface) = self.host.surface_mut(self.surface_id) {
+            if let Err(err) = surface.apply_theme(&theme) {
+                tracing::warn!(error = %err, "主栏主题令牌刷新失败");
+            }
+        } else {
+            tracing::warn!("主栏表面不存在，跳过主题刷新");
+        }
+        self.publish(AppEvent::ThemeChanged);
     }
 
     /// 用当前配置值刷新设置控件并显示面板。
@@ -576,6 +606,10 @@ impl App {
                 if msg.message == WM_POWERBROADCAST {
                     self.handle_power_broadcast(msg.wParam.0 as u32);
                 }
+                // 系统主题/个性化设置变更：重采样主题，有变化则回刷主栏令牌并重绘。
+                if msg.message == WM_SETTINGCHANGE {
+                    self.refresh_theme_if_changed();
+                }
                 // 设置面板键盘交互：Tab / Shift+Tab 切换焦点、Enter 保存、Esc 关闭。
                 if self.settings_panel.handle_key_message(&msg) {
                     continue;
@@ -715,6 +749,7 @@ mod tests {
     use deskmat_core::testing::{
         FakeConfigStore, FakeSingleInstanceGuard, FakeUiDispatcher, FakeUiHost,
     };
+    use deskmat_core::types::ThemeMode;
     use std::any::Any;
     use std::collections::BTreeMap;
     use std::fs;
@@ -1235,6 +1270,64 @@ mod tests {
             elapsed < Duration::from_secs(1),
             "高频配置变更 SLA 超时: {elapsed:?}"
         );
+    }
+
+    /// 运行中主题变更：主题快照变化时回刷主栏并重发主题事件；相同主题重复进入不回退。
+    #[test]
+    fn apply_theme_snapshot_updates_only_when_theme_differs() {
+        let root = test_dir("theme-refresh");
+        let messages = Messages::for_locale(Locale::ZhCn);
+        let Ok(schema) = crate::config_schema::baseline_schema(&messages) else {
+            let _ = fs::remove_dir_all(&root);
+            return;
+        };
+        let path = root.join("config.json");
+        let file_store =
+            crate::config_store::FileConfigStore::open_entries(path.clone(), BTreeMap::new());
+        let config = Box::new(ValidatingConfigStore::new(schema.clone(), file_store));
+
+        let mut report = LoadReport::new();
+        report.push(LoadOutcome::Loaded(Manifest::new(
+            "clock", "时钟", "1.0.0", "icon.png",
+        )));
+        let mut registry = PluginRegistry::from_report(report, &root);
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        assert!(registry
+            .attach_adapter(
+                "clock",
+                Box::new(RecordingPlugin::new("clock", Arc::clone(&calls)))
+            )
+            .is_ok());
+
+        let Ok(mut app) = App::build(
+            Instant::now(),
+            schema,
+            config,
+            registry,
+            Box::new(FakeSingleInstanceGuard::new(InstanceLock::Acquired)),
+            messages,
+        ) else {
+            let _ = fs::remove_dir_all(&root);
+            return;
+        };
+
+        let before = app.current_theme;
+        let swapped = Theme::new(
+            match before.mode {
+                ThemeMode::Light => ThemeMode::Dark,
+                ThemeMode::Dark => ThemeMode::Light,
+            },
+            before.accent,
+        );
+        app.apply_theme_snapshot(swapped);
+        assert_eq!(app.current_theme, swapped, "主题变化后快照应更新为新主题");
+
+        // 再次喂入相同主题：不应回退快照，也不重复回刷。
+        app.apply_theme_snapshot(swapped);
+        assert_eq!(app.current_theme, swapped);
+
+        drop(app);
+        let _ = fs::remove_dir_all(&root);
     }
 
     /// 单实例转发的 `--set-config` 意图必须在 UI 线程写入文件配置，并经后台泵与

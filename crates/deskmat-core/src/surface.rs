@@ -7,6 +7,7 @@
 //! UI 线程上操作；跨线程访问请使用 [`crate::dispatch::SurfaceHandle`]。
 
 use crate::error::Result;
+use crate::theme::Theme;
 use crate::types::Rect;
 
 /// 可绘制表面。**只在 UI 线程使用。**
@@ -28,4 +29,9 @@ pub trait Surface {
 
     /// 是否为顶层窗口（影响焦点与任务栏行为）。
     fn is_topmost(&self) -> bool;
+
+    /// 按新主题重算皮肤令牌并重排队重绘；用于运行中主题变更不经刷新。
+    ///
+    /// 只在 UI 线程调用；实现应只更新自绘令牌并请求重绘，不重建窗口。
+    fn apply_theme(&self, theme: &Theme) -> Result<()>;
 }

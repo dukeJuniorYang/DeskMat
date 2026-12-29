@@ -334,6 +334,10 @@ mod tests {
         fn is_topmost(&self) -> bool {
             true
         }
+
+        fn apply_theme(&self, _theme: &crate::theme::Theme) -> Result<()> {
+            Ok(())
+        }
     }
 
     /// 记录注册状态的假 AppBar。
