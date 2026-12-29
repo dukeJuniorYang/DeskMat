@@ -46,9 +46,10 @@ deskmat-shell → deskmat-plugin-wasm → deskmat-core
 - 组件模型：`ComponentRuntime` / `ComponentPlugin`（`src/component_plugin.rs`）实现 core
   `Plugin` trait，bindgen `host` 回调经按插件持有的 `PluginContext` 转发器落到权限 / 通知 /
   徽标 / 进度 / 预览 / 私有存储，生命周期 / 事件 / 配置 / 主题钩子转发到组件 guest 导出。
-  WASI preview2 上下文 / 资源表已在测试链路装配（`wasmtime-wasi` 为 dev 依赖，不进生产二进制），
-  真实 guest-hello 经 core `FakePluginContext` 的转发断言通过；生产运行时 WASI 装配与依赖层级、
-  燃料 / 内存限额 / epoch 中断与超时归类、工厂并列路由接入待后续片。
+  配额复用 `RuntimeLimits`：燃料预算 + `StoreLimits` 内存限额 + epoch 中断，`OutOfFuel`/`Interrupt`
+  → `Timeout`。WASI preview2 上下文 / 资源表已在测试链路装配（`wasmtime-wasi` 为 dev 依赖，不进生产
+  二进制），真实 guest-hello 经 core `FakePluginContext` 的转发断言通过；生产运行时 WASI 装配与依赖层级、
+  组件侧故障注入断言、工厂并列路由接入待后续片。
 
 ## 真实 Rust guest 样例
 

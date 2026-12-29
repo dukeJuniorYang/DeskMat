@@ -59,7 +59,7 @@ impl Default for RuntimeLimits {
 
 impl RuntimeLimits {
     /// 把内存上限转换为 wasmtime 资源限额（燃料不经过限额器，由 Store 燃料接口约束）。
-    fn store_limits(&self) -> StoreLimits {
+    pub(crate) fn store_limits(&self) -> StoreLimits {
         let mut builder = StoreLimitsBuilder::new();
         if let Some(max_memory) = self.max_memory_bytes {
             builder = builder.memory_size(max_memory);
@@ -92,7 +92,7 @@ struct HostState {
 /// - 燃料耗尽 / 被中断：归为 [`CoreError::Timeout`]（执行卡死，不视为插件逻辑错误）；
 /// - 其余 wasm 陷阱（unreachable、越界、栈溢出等）：归为 [`CoreError::Plugin`]；
 /// - 非陷阱类宿主错误：同样归为 [`CoreError::Plugin`]。
-fn classify_call(err: wasmtime::Error) -> CoreError {
+pub(crate) fn classify_call(err: wasmtime::Error) -> CoreError {
     match err.downcast_ref::<Trap>() {
         Some(Trap::OutOfFuel) | Some(Trap::Interrupt) => {
             CoreError::Timeout(format!("wasm 执行超出燃料预算: {err}"))

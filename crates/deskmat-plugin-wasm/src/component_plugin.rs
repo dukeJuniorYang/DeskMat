@@ -17,25 +17,23 @@ use deskmat_core::config::ConfigChange;
 use deskmat_core::error::Error as CoreError;
 use deskmat_core::plugin::{Manifest, Plugin, PluginContext};
 use wasmtime::component::{Component, HasData, Linker};
-use wasmtime::{Engine, Store};
+use wasmtime::{Config, Engine, Store, StoreLimits};
 
 use crate::bindings::exports::deskmat::l1::plugin::{
     ConfigChange as GuestConfigChange, PluginEvent,
 };
+use crate::{classify_call, RuntimeLimits};
 
-/// 组件实例宿主状态：持有按插件装配的上下文转发器。
+/// 组件实例宿主状态：持有按插件装配的上下文转发器与本实例资源限额。
 ///
 /// 归属模型对齐 ADR-0006：上下文由上层装配拥有，本状态只承载 owned 转发器；宿主函数只经
 /// 转发器访问权限 / 通知 / 私有存储，不直接持有上层借用。WASI 上下文 / 资源表待正式依赖接入。
+#[derive(Default)]
 struct ComponentHostState {
     /// 按插件装配的上下文转发器；未装配时能力查询按拒绝、通知 / 存储不落地（deny-by-default）。
     context: Option<Box<dyn PluginContext>>,
-}
-
-impl ComponentHostState {
-    fn new() -> Self {
-        Self { context: None }
-    }
+    /// 本实例线性内存 / 表资源限额；随实例隔离，约束 guest 爆内存。
+    limits: StoreLimits,
 }
 
 impl HasData for ComponentHostState {
@@ -111,45 +109,84 @@ fn component_event_parts(event: &AppEvent) -> (&str, &str) {
     }
 }
 
-/// 把组件 guest 调用错误归类为 core 统一错误。
+/// 组件模型复用运行时：持有引擎、组件 Linker 与执行配额，把 L1 组件字节装配为 [`ComponentPlugin`]。
 ///
-/// 骨架阶段：组件 guest 陷阱与宿主错误统一归 [`CoreError::Plugin`]；燃料耗尽 / epoch 中断
-/// 的超时归类随组件侧配额接线补齐（#29 后续片）。
-fn classify_component_call(err: wasmtime::Error) -> CoreError {
-    CoreError::Plugin(format!("组件 guest 调用失败: {err}"))
-}
-
-/// 组件模型复用运行时：持有引擎与组件 Linker，把 L1 组件字节装配为 [`ComponentPlugin`]。
-///
-/// 与 [`super::WasmRuntime`] 并列；当前引擎未挂 WASI、燃料 / 限额 / epoch 中断，配额端口随后续片接入。
+/// 与 [`super::WasmRuntime`] 并列；燃料 / 内存限额 / epoch 中断复用同一 [`RuntimeLimits`] 端口，
+/// 错误归类复用 [`crate::classify_call`]（OutOfFuel/Interrupt→Timeout，其余 Trap→Plugin）。
 pub struct ComponentRuntime {
     engine: Engine,
     linker: Linker<ComponentHostState>,
+    limits: RuntimeLimits,
 }
 
 impl ComponentRuntime {
-    /// 创建运行时，注册 bindgen 生成的 host 导入。
+    /// 创建运行时，使用默认配额并注册 bindgen 生成的 host 导入。
     pub fn new() -> wasmtime::Result<Self> {
-        let engine = Engine::new(&wasmtime::Config::default())?;
+        Self::with_limits(RuntimeLimits::default())
+    }
+
+    /// 按指定执行配额创建运行时（测试 / 后续按插件分级限额时使用）。
+    pub fn with_limits(limits: RuntimeLimits) -> wasmtime::Result<Self> {
+        let mut config = Config::default();
+        // 燃料计量 + epoch 中断：燃料约束单次确定性步数，epoch 提供外部主动终止通路。
+        config.consume_fuel(true);
+        config.epoch_interruption(true);
+        let engine = Engine::new(&config)?;
         let mut linker: Linker<ComponentHostState> = Linker::new(&engine);
         crate::bindings::Deskmat::add_to_linker::<ComponentHostState, ComponentHostState>(
             &mut linker,
             |state: &mut ComponentHostState| state,
         )?;
-        Ok(Self { engine, linker })
+        Ok(Self {
+            engine,
+            linker,
+            limits,
+        })
+    }
+
+    /// 打断当前引擎上所有正在执行的 guest 实例（epoch 中断）。
+    ///
+    /// 被中断的实例在下一个 epoch 检查点收到 [`Trap::Interrupt`]，由 [`crate::classify_call`]
+    /// 归类为 [`CoreError::Timeout`]。供退出编排 / 看门狗终止卡死插件使用。
+    pub fn interrupt_all(&self) {
+        self.engine.increment_epoch();
     }
 
     /// 加载一段组件字节，编译并实例化为一个可驱动的 [`ComponentPlugin`]。
     pub fn load(&self, manifest: Manifest, bytes: &[u8]) -> wasmtime::Result<ComponentPlugin> {
         let component = Component::new(&self.engine, bytes)?;
-        let mut store = Store::new(&self.engine, ComponentHostState::new());
+        let limits = self.limits.store_limits();
+        let mut store = Store::new(
+            &self.engine,
+            ComponentHostState {
+                limits,
+                ..ComponentHostState::default()
+            },
+        );
+        // 资源限额器约束线性内存 / 表增长；限额器挂在 Store 状态上，随实例隔离。
+        store.limiter(|data: &mut ComponentHostState| &mut data.limits);
+        // epoch 截止到期即陷阱；中断由 [`ComponentRuntime::interrupt_all`] 推进 epoch 触发。
+        store.set_epoch_deadline(1);
+        store.epoch_deadline_trap();
+        // 实例化（含 active data 段初始化）也消耗燃料；先注入一份预算，避免默认燃料为零。
+        store
+            .set_fuel(self.limits.fuel_per_call)
+            .map_err(|e| CoreError::InvalidState(format!("燃料预算设置失败: {e}")))?;
         let bindings = crate::bindings::Deskmat::instantiate(&mut store, &component, &self.linker)?;
         Ok(ComponentPlugin {
             manifest,
             store,
             bindings,
+            fuel_per_call: self.limits.fuel_per_call,
         })
     }
+}
+
+/// 重置单次钩子调用的燃料预算；设置失败归为无效状态。
+fn reset_fuel(store: &mut Store<ComponentHostState>, fuel: u64) -> deskmat_core::Result<()> {
+    store
+        .set_fuel(fuel)
+        .map_err(|e| CoreError::InvalidState(format!("燃料预算设置失败: {e}")))
 }
 
 /// 单个组件模型 L1 插件：拥有自己的 [`Store`] 与实例，对外是 core 侧 [`Plugin`] 适配器。
@@ -157,6 +194,8 @@ pub struct ComponentPlugin {
     manifest: Manifest,
     store: Store<ComponentHostState>,
     bindings: crate::bindings::Deskmat,
+    /// 单次钩子调用的燃料预算（来自装配时的 [`RuntimeLimits`]）。
+    fuel_per_call: u64,
 }
 
 impl ComponentPlugin {
@@ -176,17 +215,19 @@ impl Plugin for ComponentPlugin {
     fn activate(&mut self, _ctx: &mut dyn PluginContext) -> deskmat_core::Result<()> {
         // 宿主函数经 `attach_context` 装入 Store 的 owned 转发器访问上下文；`_ctx` 为激活批次
         // 借用参数，trait 签名收敛见 ADR-0006 §5，骨架阶段暂不使用。
+        reset_fuel(&mut self.store, self.fuel_per_call)?;
         self.bindings
             .deskmat_l1_plugin()
             .call_activate(&mut self.store)
-            .map_err(classify_component_call)
+            .map_err(classify_call)
     }
 
     fn deactivate(&mut self) -> deskmat_core::Result<()> {
+        reset_fuel(&mut self.store, self.fuel_per_call)?;
         self.bindings
             .deskmat_l1_plugin()
             .call_deactivate(&mut self.store)
-            .map_err(classify_component_call)
+            .map_err(classify_call)
     }
 
     fn attach_context(&mut self, context: Box<dyn PluginContext>) {
@@ -199,24 +240,27 @@ impl Plugin for ComponentPlugin {
             name: name.to_string(),
             body: body.to_string(),
         };
+        reset_fuel(&mut self.store, self.fuel_per_call)?;
         self.bindings
             .deskmat_l1_plugin()
             .call_on_event(&mut self.store, &guest_event)
-            .map_err(classify_component_call)
+            .map_err(classify_call)
     }
 
     fn on_suspend(&mut self) -> deskmat_core::Result<()> {
+        reset_fuel(&mut self.store, self.fuel_per_call)?;
         self.bindings
             .deskmat_l1_plugin()
             .call_on_suspend(&mut self.store)
-            .map_err(classify_component_call)
+            .map_err(classify_call)
     }
 
     fn on_resume(&mut self) -> deskmat_core::Result<()> {
+        reset_fuel(&mut self.store, self.fuel_per_call)?;
         self.bindings
             .deskmat_l1_plugin()
             .call_on_resume(&mut self.store)
-            .map_err(classify_component_call)
+            .map_err(classify_call)
     }
 
     fn on_config_changed(&mut self, change: &ConfigChange) -> deskmat_core::Result<()> {
@@ -225,17 +269,19 @@ impl Plugin for ComponentPlugin {
             old: change.old_value.clone(),
             new: change.new_value.clone(),
         };
+        reset_fuel(&mut self.store, self.fuel_per_call)?;
         self.bindings
             .deskmat_l1_plugin()
             .call_on_config_changed(&mut self.store, &guest_change)
-            .map_err(classify_component_call)
+            .map_err(classify_call)
     }
 
     fn on_theme_changed(&mut self) -> deskmat_core::Result<()> {
+        reset_fuel(&mut self.store, self.fuel_per_call)?;
         self.bindings
             .deskmat_l1_plugin()
             .call_on_theme_changed(&mut self.store)
-            .map_err(classify_component_call)
+            .map_err(classify_call)
     }
 
     fn as_any(&mut self) -> &mut dyn Any {
@@ -258,7 +304,7 @@ mod tests {
     /// 未装配上下文时，宿主能力按 deny-by-default 兜底：能力查询拒绝，通知 / 存储方法空操作。
     #[test]
     fn unassembled_context_denies_capability_and_noops_host_calls() {
-        let mut state = ComponentHostState::new();
+        let mut state = ComponentHostState::default();
         assert!(!Host::request_capability(&mut state, "read".into()));
         Host::notify(&mut state, "title".into(), "body".into());
         Host::set_badge(&mut state, None);
