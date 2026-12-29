@@ -665,6 +665,44 @@ impl SettingsPanel {
             }
         }
     }
+
+    /// 按新主题重算面板背景 / 文字 / 控件令牌并重建背景画刷，排队重绘。
+    ///
+    /// **只在 UI 线程调用。** 保留当前 DPI 与字体，仅刷新配色令牌；新画刷就绪后再释放旧画刷，
+    /// 避免重绘间隙取到失效句柄。面板在主题变更后与主栏保持同源。
+    pub fn apply_theme(&self, theme: &Theme) -> Result<()> {
+        // SAFETY: 面板窗口与挂接状态在 Drop 前有效；本方法只在 UI 线程调用。
+        unsafe {
+            let state = GetWindowLongPtrW(self.hwnd, GWLP_USERDATA) as *mut PanelState;
+            if state.is_null() {
+                return Ok(());
+            }
+            let state = &mut *state;
+            let tokens = PanelTokens::for_theme(*theme, state.tokens.dpi);
+            let new_background = create_panel_brush(tokens.background)?;
+            let new_surface = match create_panel_brush(tokens.surface) {
+                Ok(brush) => brush,
+                Err(err) => {
+                    let _ = DeleteObject(new_background);
+                    return Err(err);
+                }
+            };
+            let old_background = std::mem::replace(&mut state.background_brush, new_background);
+            let old_surface = std::mem::replace(&mut state.surface_brush, new_surface);
+            let _ = DeleteObject(old_background);
+            let _ = DeleteObject(old_surface);
+            state.tokens = tokens;
+
+            let _ = InvalidateRect(self.hwnd, None, true);
+            for field in &state.fields {
+                let _ = InvalidateRect(field.label, None, true);
+                let _ = InvalidateRect(field.control, None, true);
+            }
+            let _ = InvalidateRect(state.save_button, None, true);
+            let _ = InvalidateRect(state.status_label, None, true);
+        }
+        Ok(())
+    }
 }
 
 #[allow(unsafe_code)]
@@ -1281,6 +1319,36 @@ mod tests {
             light.status_color(PanelStatusKind::Error),
             light.status_color(PanelStatusKind::Neutral)
         );
+    }
+
+    #[test]
+    #[allow(unsafe_code)]
+    fn apply_theme_recomputes_panel_tokens_and_brush() -> Result<()> {
+        let _guard = crate::UI_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let owner =
+            Win32Window::create("面板主题刷新 Owner", Rect::new(0, 0, 48, 100), &Theme::DARK)?;
+        let fields = vec![SettingsField {
+            key: "theme".to_string(),
+            label: "主题".to_string(),
+            kind: SettingsFieldKind::Enum(vec!["dark".to_string(), "light".to_string()]),
+            option_labels: vec!["深色".to_string(), "浅色".to_string()],
+        }];
+        let initial = vec![("theme".to_string(), "dark".to_string())];
+        let strings = test_strings();
+        let panel = SettingsPanel::create(owner.hwnd(), &strings, &fields, &initial, Theme::DARK)?;
+
+        // 深色面板切到浅色后，面板背景与文字令牌应更新为浅色令牌，画刷一并重建。
+        panel.apply_theme(&Theme::new(ThemeMode::Light, 0x0078D4))?;
+        unsafe {
+            let state = GetWindowLongPtrW(panel.hwnd(), GWLP_USERDATA) as *mut PanelState;
+            assert!(!state.is_null());
+            assert_eq!((*state).tokens.background, COLORREF(0x00F3_F3F3));
+            assert_eq!((*state).tokens.text, COLORREF(0x0020_2020));
+        }
+        panel.hide();
+        Ok(())
     }
 
     #[test]

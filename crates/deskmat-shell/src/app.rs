@@ -380,6 +380,9 @@ impl App {
         } else {
             tracing::warn!("主栏表面不存在，跳过主题刷新");
         }
+        if let Err(err) = self.settings_panel.apply_theme(&theme) {
+            tracing::warn!(error = %err, "设置面板主题令牌刷新失败");
+        }
         self.publish(AppEvent::ThemeChanged);
     }
 
