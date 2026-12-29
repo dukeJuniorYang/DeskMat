@@ -48,6 +48,7 @@
 - **plugin-wasm（组件模型编解码容错 · 长度载荷片）**：补字符串越界长度载荷探针——手写组件 WAT 传 `ptr=0`、`len=100000`（超出单页线性内存范围），canonical 解码以 `string pointer/length out of bounds of memory` 内存访问陷阱收敛，不以越界指针读取进入宿主；该非燃料/中断陷阱经 `classify_call` 归 `CoreError::Plugin`。列表元素数越界复用同一 canonical 内存边界校验，未单独补探针。
 - **shell（组装层观测埋点 · 加载全链路）**：注册表在挂载（工厂构造 / 实例化）起点记录 `loaded_at`，激活完成后据此核算加载→激活全链路耗时，以 `hook=load-to-activate` 的 `debug` 日志输出 `elapsed_ms`（失败附 `error`），与单次钩子 `activate` 执行耗时分列；条目无挂载起点时跳过。耗时仅作观测字段，不进纯决策结构；现有 72 项 shell 单测保持通过。
 - **工程化（本地 demo）**：新增 `scripts/run-demo.ps1` 一键脚本，自动把 `guest-hello` 组件产物部署到用户插件目录并启动 release/debug 二进制；README 补充本地 demo 步骤、日志与私有存储路径。release 冒烟：演示插件清单通过、activate/事件/主题钩子派发、私有存储读写往返落盘均正常。
+- **platform-win32 / shell（AppBar DPI 与工作区对齐）**：修复高缩放下 AppBar 注册保留区与实际窗口错位、右侧出现不可用死区的问题。进程在创建任何窗口前声明 Per-Monitor V2 DPI 感知（消除位图虚拟化导致的坐标口径不一致）；占位矩形改按工作区（`SPI_GETWORKAREA`）纵向裁剪、不再压任务栏；窗口定位采用 `ABM_SETPOS` 系统返回的调整后矩形，而非自算整屏坐标；栏厚以 96 DPI 基准 48px 按当前 DPI 缩放。冒烟（150% 缩放）：进程感知等级为 Per-Monitor V2，工作区右边界与窗口左边界贴合、保留区宽 = 窗口宽，高度按工作区裁剪，插件装配与私有存储往返正常。剩余：主栏 `WM_DPICHANGED` 跨屏/缩放变化时的重定位、多显示器负坐标处理。
 
 ### 变更
 

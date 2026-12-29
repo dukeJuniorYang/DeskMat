@@ -41,8 +41,9 @@ use deskmat_core::surface::Surface;
 use deskmat_core::theme::ThemeSource;
 use deskmat_core::types::{Edge, Rect};
 use deskmat_platform_win32::{
-    PanelStatusKind, RegistryThemeSource, SettingsField, SettingsFieldKind, SettingsPanel,
-    SettingsPanelStrings, Win32AppBar, Win32UiDispatcher, Win32Window, WindowEvent, WindowEvents,
+    scale, system_dpi, work_area, PanelStatusKind, RegistryThemeSource, SettingsField,
+    SettingsFieldKind, SettingsPanel, SettingsPanelStrings, Win32AppBar, Win32UiDispatcher,
+    Win32Window, WindowEvent, WindowEvents,
 };
 use std::sync::Arc;
 use std::time::Instant;
@@ -152,8 +153,11 @@ impl App {
         instance_guard: Box<dyn SingleInstanceGuard>,
         messages: Messages,
     ) -> Result<Self> {
+        let dpi = system_dpi();
+        let thickness = scale(BAR_THICKNESS, dpi);
+
         // 1. 先建表面（appbar 注册需要窗口句柄）；同时取回右键等交互事件队列
-        let initial = Rect::new(0, 0, BAR_THICKNESS, 100);
+        let initial = Rect::new(0, 0, thickness, 100);
         let (window, window_events) =
             Win32Window::create_with_events(messages.text("app.window_title").as_str(), initial)?;
         let hwnd = window.hwnd();
@@ -186,22 +190,21 @@ impl App {
         // 3. 对象进登记表：句柄可跨线程，对象不跨线程
         let mut host = Host::new();
         let surface_id = host.add_surface(Box::new(window));
-        let appbar_id = host.add_appbar(Box::new(Win32AppBar::new(hwnd)));
 
-        // 4. 注册占位并定位窗口。UI 线程直接操作对象，不经句柄（否则会自投递）
-        let appbar = host
-            .appbar_mut(appbar_id)
-            .ok_or_else(|| Error::InvalidState("appbar 登记失败".into()))?;
-        appbar.register(Edge::Right, BAR_THICKNESS)?;
+        // 4. 注册占位并定位窗口。UI 线程直接操作对象，不经句柄（否则会自投递）。
+        //    先在具体类型上注册并读取系统调整后的占位矩形，再装箱进登记表。
+        let mut appbar = Win32AppBar::new(hwnd);
+        appbar.register(Edge::Right, thickness)?;
+        let registered_rect = appbar.registered_rect();
+        let appbar_id = host.add_appbar(Box::new(appbar));
 
         let surface = host
             .surface_mut(surface_id)
             .ok_or_else(|| Error::InvalidState("surface 登记失败".into()))?;
-        let mut bounds = surface.bounds();
-        bounds.w = BAR_THICKNESS;
-        bounds.x = screen_width() - BAR_THICKNESS;
-        bounds.y = 0;
-        bounds.h = screen_height();
+        let wa = work_area()?;
+        // 优先采用系统调整后的占位矩形；缺失时按工作区右侧自算，保证窗口与保留区对齐。
+        let bounds = registered_rect
+            .unwrap_or_else(|| Rect::new(wa.x + wa.w - thickness, wa.y, thickness, wa.h));
         surface.set_bounds(bounds)?;
 
         // 借用已结束，重新取一次 appbar
@@ -603,26 +606,6 @@ impl Drop for App {
         }
         // 窗口销毁后停止接收任务，防止句柄调用阻塞在无人消费的队列上。
         self.dispatcher.detach();
-    }
-}
-
-#[allow(unsafe_code)]
-fn screen_width() -> i32 {
-    // SAFETY: 纯查询函数。
-    unsafe {
-        windows::Win32::UI::WindowsAndMessaging::GetSystemMetrics(
-            windows::Win32::UI::WindowsAndMessaging::SM_CXSCREEN,
-        )
-    }
-}
-
-#[allow(unsafe_code)]
-fn screen_height() -> i32 {
-    // SAFETY: 纯查询函数。
-    unsafe {
-        windows::Win32::UI::WindowsAndMessaging::GetSystemMetrics(
-            windows::Win32::UI::WindowsAndMessaging::SM_CYSCREEN,
-        )
     }
 }
 

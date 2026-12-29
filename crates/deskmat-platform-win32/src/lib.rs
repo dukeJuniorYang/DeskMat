@@ -31,6 +31,7 @@ pub mod appbar;
 pub mod crash_dump;
 pub mod dialog;
 pub mod dispatcher;
+pub mod dpi;
 pub mod error;
 pub mod settings_panel;
 pub mod single_instance;
@@ -46,6 +47,7 @@ pub use appbar::Win32AppBar;
 pub use crash_dump::write_minidump;
 pub use dialog::{message_box, DialogIcon};
 pub use dispatcher::Win32UiDispatcher;
+pub use dpi::{declare_per_monitor_v2, scale, system_dpi, work_area};
 pub use settings_panel::{
     PanelStatusKind, SettingsField, SettingsFieldKind, SettingsPanel, SettingsPanelStrings,
 };

@@ -31,6 +31,9 @@ use deskmat_platform_win32::{Win32IntentForwarder, Win32SingleInstanceGuard};
 use std::time::Instant;
 
 fn main() {
+    // 必须在创建任何顶层窗口前声明 Per-Monitor V2 DPI 感知，避免高缩放下
+    // 位图虚拟化导致 AppBar 保留区与窗口矩形口径错位。
+    deskmat_platform_win32::declare_per_monitor_v2();
     let messages = i18n::Messages::detect();
     if let Err(err) = run(&messages) {
         let error_text = err.to_string();
