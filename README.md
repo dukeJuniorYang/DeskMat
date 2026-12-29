@@ -1,22 +1,27 @@
 # DeskMat
 
-面向桌面效率场景的 Rust 应用骨架。当前处于 **P2 可观测性**阶段，分层骨架、生命周期、
-日志落盘与诊断快照模型已落地；插件运行时、配置系统、UI 层仍在后续阶段。
+面向桌面效率场景的 Rust 应用骨架。当前 P0~P4 主体（地基决策、生命周期、可观测性、配置系统、
+L1 WASM 插件运行时）已落地，最小设置面板与主题令牌部分收口；剩余 R1 运行时接线、R2 体验完善、
+R3 流水线工程化、R4 端到端残留，详见 `docs/checklists/roadmap-2026-12-29.md`。
 
 ## 仓库布局
 
-三 crate 单向依赖，依赖方向只能向下：
+四 crate 单向依赖，依赖方向只能向下：
 
 ```
-shell (deskmat-shell)            组装层：唯一知道所有具体实现的地方
-  └─ platform-win32              平台适配器：实现 core 的 trait，unsafe Win32 收口
-       └─ core (deskmat-core)    领域层：trait 与纯数据/纯决策，零平台依赖，可单元测试
+shell (deskmat-shell)            组装层：唯一知道所有具体实现
+  ├─ platform-win32              平台适配器：实现 core 的 trait，unsafe Win32 收口
+  ├─ plugin-wasm                 WASM / 组件模型引擎
+  └─ core (deskmat-core)         领域层：trait 与纯数据/纯决策，零平台依赖，可单元测试
+
+platform-win32 与 plugin-wasm 均向下依赖 core；shell 同时依赖 platform-win32 与 plugin-wasm。
 ```
 
 | 路径 | 职责 |
 |---|---|
 | `crates/deskmat-core` | 领域端口、值对象、纯决策模型；不依赖 Windows / UI / 序列化库 |
 | `crates/deskmat-platform-win32` | Win32 适配器；所有 `unsafe` 集中在本 crate |
+| `crates/deskmat-plugin-wasm` | WASM / 组件模型运行时引擎；隔离配额、钩子转发、组件桥接 |
 | `crates/deskmat-shell` | 组装根；绑定订阅、消息循环与跨层接线 |
 | `xtask/` | 统一构建 / 门禁入口（`cargo xtask`），不进入发布二进制 |
 | `docs/` | 架构、线程模型、ADR、框架清单 |
