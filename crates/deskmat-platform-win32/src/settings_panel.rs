@@ -14,11 +14,11 @@ use deskmat_core::types::ThemeMode;
 use std::ffi::c_void;
 use std::sync::{Arc, Mutex};
 use windows::core::{w, PCWSTR, PWSTR};
-use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, RECT, TRUE, WPARAM};
 use windows::Win32::Graphics::Gdi::{
-    BeginPaint, CreateFontW, CreateSolidBrush, DeleteObject, EndPaint, FillRect, InvalidateRect,
-    SetBkColor, SetTextColor, CLEARTYPE_QUALITY, DEFAULT_CHARSET, FF_DONTCARE, FW_NORMAL, HBRUSH,
-    HDC, HFONT, PAINTSTRUCT,
+    BeginPaint, CreateFontW, CreateRoundRectRgn, CreateSolidBrush, DeleteObject, EndPaint,
+    FillRect, InvalidateRect, SetBkColor, SetTextColor, SetWindowRgn, CLEARTYPE_QUALITY,
+    DEFAULT_CHARSET, FF_DONTCARE, FW_NORMAL, HBRUSH, HDC, HFONT, HRGN, PAINTSTRUCT,
 };
 use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER,
@@ -39,14 +39,14 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, GetSystemMetrics,
-    GetWindowLongPtrW, GetWindowTextLengthW, GetWindowTextW, IsChild, LoadCursorW, MoveWindow,
-    PostMessageW, RegisterClassExW, SendMessageW, SetForegroundWindow, SetWindowLongPtrW,
-    SetWindowTextW, ShowWindow, BM_GETCHECK, BM_SETCHECK, BS_AUTOCHECKBOX, BS_PUSHBUTTON,
-    CBS_DROPDOWNLIST, CB_ADDSTRING, CB_GETCURSEL, CB_GETDROPPEDSTATE, CB_SETCURSEL, ES_AUTOHSCROLL,
-    GWLP_USERDATA, HMENU, IDC_ARROW, MSG, OBJID_CLIENT, SM_CXSCREEN, SW_HIDE, SW_SHOW,
-    WINDOW_EX_STYLE, WINDOW_STYLE, WM_CLOSE, WM_COMMAND, WM_CTLCOLORBTN, WM_CTLCOLOREDIT,
+    GetWindowLongPtrW, GetWindowRect, GetWindowTextLengthW, GetWindowTextW, IsChild, IsZoomed,
+    LoadCursorW, MoveWindow, PostMessageW, RegisterClassExW, SendMessageW, SetForegroundWindow,
+    SetWindowLongPtrW, SetWindowTextW, ShowWindow, BM_GETCHECK, BM_SETCHECK, BS_AUTOCHECKBOX,
+    BS_PUSHBUTTON, CBS_DROPDOWNLIST, CB_ADDSTRING, CB_GETCURSEL, CB_GETDROPPEDSTATE, CB_SETCURSEL,
+    ES_AUTOHSCROLL, GWLP_USERDATA, HMENU, IDC_ARROW, MSG, OBJID_CLIENT, SM_CXSCREEN, SW_HIDE,
+    SW_SHOW, WINDOW_EX_STYLE, WINDOW_STYLE, WM_CLOSE, WM_COMMAND, WM_CTLCOLORBTN, WM_CTLCOLOREDIT,
     WM_CTLCOLORLISTBOX, WM_CTLCOLORSTATIC, WM_DPICHANGED, WM_ERASEBKGND, WM_KEYDOWN, WM_NCDESTROY,
-    WM_NULL, WM_PAINT, WM_SETFONT, WNDCLASSEXW, WS_BORDER, WS_CAPTION, WS_CHILD, WS_POPUP,
+    WM_NULL, WM_PAINT, WM_SETFONT, WM_SIZE, WNDCLASSEXW, WS_BORDER, WS_CAPTION, WS_CHILD, WS_POPUP,
     WS_SYSMENU, WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
 };
 
@@ -89,6 +89,9 @@ const FONT_HEIGHT: i32 = 15;
 
 // Tooltip 文本最大宽度（96 DPI 基准，随 DPI 缩放）。
 const TOOLTIP_MAX_WIDTH: i32 = 320;
+
+// 浮窗圆角半径（96 DPI 基准，随 DPI 缩放）；最大化/全屏时复位为直角。
+const CORNER_RADIUS: i32 = 8;
 
 /// 设置字段的控件类型。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -548,6 +551,8 @@ impl SettingsPanel {
                 _tooltip_texts: tooltip_texts,
             }));
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, state as isize);
+            // 初始浮动尺寸挂圆角区域；最大化/全屏时由 WM_SIZE 复位为直角。
+            apply_corner_region(hwnd, tokens.scale(CORNER_RADIUS));
             Ok(Self { hwnd, pending })
         }
     }
@@ -796,6 +801,31 @@ unsafe fn create_panel_brush(color: COLORREF) -> Result<HBRUSH> {
     Ok(brush)
 }
 
+/// 按当前窗口状态重算窗口裁剪区域：普通浮动尺寸用圆角矩形；最大化 / 全屏时复位直角。
+///
+/// `radius` 为已按 DPI 缩放的圆角半径。`SetWindowRgn` 取得区域对象所有权，
+/// 之后由系统释放，调用方不得再 `DeleteObject`；传空区域即恢复默认矩形（直角）。
+#[allow(unsafe_code)]
+unsafe fn apply_corner_region(hwnd: HWND, radius: i32) {
+    // 最大化（IsZoomed）即按全屏口径处理；独占全屏本面板不触发，规则保持一致。
+    if IsZoomed(hwnd).as_bool() {
+        let _ = SetWindowRgn(hwnd, HRGN::default(), TRUE);
+        return;
+    }
+    let mut rc = RECT::default();
+    let _ = GetWindowRect(hwnd, &mut rc);
+    let width = rc.right - rc.left;
+    let height = rc.bottom - rc.top;
+    if width <= 0 || height <= 0 {
+        return;
+    }
+    let region = CreateRoundRectRgn(0, 0, width, height, radius, radius);
+    if region.is_invalid() {
+        return;
+    }
+    let _ = SetWindowRgn(hwnd, region, TRUE);
+}
+
 #[allow(unsafe_code)]
 unsafe fn create_control(
     hinstance: HINSTANCE,
@@ -1015,6 +1045,7 @@ unsafe fn relayout_for_dpi(
         );
     }
     layout_controls(state);
+    apply_corner_region(hwnd, state.tokens.scale(CORNER_RADIUS));
     let _ = InvalidateRect(hwnd, None, true);
 }
 
@@ -1094,6 +1125,14 @@ unsafe extern "system" fn panel_wndproc(
                 return control_color_brush(state, true);
             }
             DefWindowProcW(hwnd, msg, wparam, lparam)
+        }
+        WM_SIZE => {
+            // 最大化 / 还原 / 尺寸变化后重算圆角区域：全屏直角，浮动圆角。
+            if !state.is_null() {
+                let tokens = (*state).tokens;
+                apply_corner_region(hwnd, tokens.scale(CORNER_RADIUS));
+            }
+            LRESULT(0)
         }
         WM_DPICHANGED => {
             if !state.is_null() {
@@ -1350,6 +1389,18 @@ mod tests {
     }
 
     #[test]
+    fn corner_radius_scales_with_dpi() {
+        let base = PanelTokens::for_theme(Theme::new(ThemeMode::Light, 0x11_22_33), 96);
+        let hi_dpi = PanelTokens::for_theme(Theme::new(ThemeMode::Light, 0x11_22_33), 144);
+        assert_eq!(base.scale(CORNER_RADIUS), 8);
+        assert_eq!(
+            hi_dpi.scale(CORNER_RADIUS),
+            12,
+            "144 DPI 下圆角半径按比例放大"
+        );
+    }
+
+    #[test]
     fn high_contrast_panel_uses_solid_black_and_high_saturation() {
         let contrast =
             PanelTokens::for_theme(Theme::with_contrast(ThemeMode::Light, 0x0078D4, true), 96);
@@ -1388,6 +1439,44 @@ mod tests {
             assert!(!state.is_null());
             assert_eq!((*state).tokens.background, COLORREF(0x00F3_F3F3));
             assert_eq!((*state).tokens.text, COLORREF(0x0020_2020));
+        }
+        panel.hide();
+        Ok(())
+    }
+
+    #[test]
+    #[allow(unsafe_code)]
+    fn panel_attaches_corner_region_when_not_maximized() -> Result<()> {
+        let _guard = crate::UI_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let owner = Win32Window::create("圆角区域 Owner", Rect::new(0, 0, 48, 100), &Theme::DARK)?;
+        let fields = vec![SettingsField {
+            key: "theme".to_string(),
+            label: "主题".to_string(),
+            kind: SettingsFieldKind::Enum(vec!["dark".to_string(), "light".to_string()]),
+            option_labels: vec!["深色".to_string(), "浅色".to_string()],
+        }];
+        let initial = vec![("theme".to_string(), "dark".to_string())];
+        let strings = test_strings();
+        let panel = SettingsPanel::create(owner.hwnd(), &strings, &fields, &initial, Theme::DARK)?;
+
+        unsafe {
+            assert!(
+                !IsZoomed(panel.hwnd()).as_bool(),
+                "测试环境面板应为非最大化"
+            );
+            let mut window_rc = RECT::default();
+            let _ = GetWindowRect(panel.hwnd(), &mut window_rc);
+            let mut region_rc = RECT::default();
+            windows::Win32::Graphics::Gdi::GetWindowRgnBox(panel.hwnd(), &mut region_rc);
+            // 圆角区域相对窗口坐标；GDI 区域不含右/下边线，外接盒宽高与窗口容差 1px。
+            let region_w = region_rc.right - region_rc.left;
+            let region_h = region_rc.bottom - region_rc.top;
+            let window_w = window_rc.right - window_rc.left;
+            let window_h = window_rc.bottom - window_rc.top;
+            assert!((region_w - window_w).abs() <= 1, "区域宽应与窗口一致");
+            assert!((region_h - window_h).abs() <= 1, "区域高应与窗口一致");
         }
         panel.hide();
         Ok(())
