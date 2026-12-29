@@ -51,10 +51,10 @@ impl BarTokens {
     /// 按深浅模式取一套令牌；强调色暂不参与栏体背景。
     fn for_theme(theme: &Theme) -> Self {
         match theme.mode {
-            // Win11 浅色任务栏：浅灰白底、近黑前景、浅灰悬停。
+            // Win11 浅色任务栏：浅灰白底、近黑前景、浅灰悬停。前景口径与设置面板文字令牌一致。
             ThemeMode::Light => Self {
                 background: rgb(0xF3_F3F3),
-                foreground: rgb(0x1F_1F1F),
+                foreground: rgb(0x20_2020),
                 hover: rgb(0xE5_E5E5),
                 separator: rgb(0xDA_DADA),
             },
@@ -359,7 +359,7 @@ mod tests {
     fn light_bar_matches_win11_taskbar_palette() {
         let light = BarTokens::for_theme(&Theme::new(ThemeMode::Light, 0x0078D4));
         assert_eq!(light.background, rgb(0xF3_F3F3));
-        assert_eq!(light.foreground, rgb(0x1F_1F1F));
+        assert_eq!(light.foreground, rgb(0x20_2020));
         let dark = BarTokens::for_theme(&Theme::DARK);
         assert_eq!(dark.background, rgb(0x20_2020));
         assert_eq!(dark.foreground, rgb(0xF0_F0F0));
