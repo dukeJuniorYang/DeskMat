@@ -26,4 +26,4 @@ cargo component build --target wasm32-wasip2
 - 当前实现：`activate` 循环 `extend_from_slice` 64 KiB 块分配；其余钩子空操作。宿主测试压小
   内存限额，断言 grow 失败收敛为插件故障，健康实例不受影响。
 - 满足 `deskmat:l1` world 的手写组件 WAT 路径成本高、语法脆弱，故障探针统一走 Rust fixture。
-- 剩余 fixture 构建纳入 xtask/CI。
+- 产物由 cargo xtask fixtures 统一构建并校验落位；CI 实跑随 Windows 自托管 agent 启用。

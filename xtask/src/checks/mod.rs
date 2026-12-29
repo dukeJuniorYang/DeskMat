@@ -4,4 +4,5 @@ pub(crate) mod api;
 pub(crate) mod boundary;
 pub(crate) mod deps;
 pub(crate) mod features;
+pub(crate) mod fixtures;
 pub(crate) mod manifest;

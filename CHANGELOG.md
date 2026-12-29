@@ -42,6 +42,7 @@
 - **plugin-wasm（组件适配器深度故障探针）**：经生产 `ComponentRuntime` 补两类真实 Rust guest 故障归类断言——原生内存越界读取（`read_volatile` 越址）归 `Plugin`；无界递归耗尽调用栈（放开单次燃料预算让栈先耗尽）归 `Plugin`。新增独立 fixture `guest-oob`（越界访问）、`guest-recursive`（栈溢出），均独立 workspace、`target/` 不入库。结论：满足 `deskmat:l1` world 的手写组件 WAT 路径成本高、语法脆弱，故障探针统一走 Rust fixture。剩余：循环分配触发 `memory.grow` 超限拒绝的爆内存 grow 断言。
 - **plugin-wasm（组件适配器爆内存 grow 断言）**：经生产 `ComponentRuntime` 补循环分配耗尽线性内存的归类断言——`activate` 按 64 KiB 块持续 `extend_from_slice`，限额高于 guest 最小内存（约 18 页）但低于持续分配目标，放开单次燃料预算让内存限额先于燃料耗尽生效；`memory.grow` 被限额器拒绝后收敛为 `CoreError::Plugin`，宿主进程不崩溃。新增独立 fixture `guest-bigmem`（爆内存探针，独立 workspace、`target/` 不入库）。至此 panic/abort、死循环超时、越界访问、栈溢出、爆内存 grow 五类真实 guest 故障在组件适配器边界内均有归类断言；剩余：多插件并发崩溃在组件路径复测、fixture 构建纳入 xtask/CI。
 - **plugin-wasm（组件适配器并发崩溃隔离复测）**：生产 `ComponentRuntime` 路径补多插件并发崩溃隔离断言——scoped 线程内共享同一引擎 / 链接器 / 限额，并发拉起 3 个健康 guest-hello 实例与 1 个故障 guest-faulty 实例，各经 `load` 装配独立 `Store` / 实例；故障 `activate` 收敛为 `CoreError::Plugin`，健康实例装配与激活均成功、独立 Store 未被污染，线程 join 错误不传染主线程。至此组件路径并发崩溃隔离与五类单实例故障断言齐备；剩余：fixture 构建纳入 xtask/CI、跨边界类型编解码容错。
+- **xtask（工程化工门禁）**：L1 guest fixture 构建纳入统一门禁——新增 `cargo xtask fixtures` 子命令，遍历 `tests/fixtures/*` 独立 workspace，在各自目录跑 `cargo component build --target wasm32-wasip2` 并校验 `target/wasm32-wasip2/debug/<pkg>.wasm` 产物落位；`gate` 前置先构建 fixture，确保后续 wasm 测试加载真实产物而非走产物缺失跳过兜底。未检测到 `cargo-component` 工具链时告警放行（Linux core 范围 CI 不构建 fixture）；`gate-core` 不接入。CI 流水线实跑随 #39 Windows 自托管 agent 启用。
 
 ### 变更
 

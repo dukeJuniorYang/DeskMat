@@ -25,6 +25,7 @@ fn main() -> ExitCode {
         "deps" => to_exit(checks::deps::check(&workspace_root())),
         "boundary" => to_exit(checks::boundary::check(&workspace_root())),
         "features" => to_exit(checks::features::check()),
+        "fixtures" => to_exit(checks::fixtures::build(&workspace_root())),
         "coverage" => reserved("coverage", "覆盖率采集与 ≥80% 阈值门禁（G2.1）"),
         "perf" => reserved("perf", "冷启动 P90 与空闲内存基线（G6.1 / G6.2）"),
         "size" => reserved("size", "构建产物体积基线（H6.1）"),
@@ -46,6 +47,11 @@ fn main() -> ExitCode {
 
 /// 本地全量门禁（Windows）：格式 / clippy / 测试 / 文档 / 许可证 / 依赖 / API / 特性。
 fn gate() -> ExitCode {
+    // 先构建 L1 guest fixture 组件产物，确保后续 wasm 测试加载真实产物而非走跳过兜底。
+    if !checks::fixtures::build(&workspace_root()) {
+        return ExitCode::FAILURE;
+    }
+
     let cargo_steps: &[&[&str]] = &[
         &["fmt", "--check"],
         &[
@@ -139,6 +145,7 @@ fn print_help() {
          cargo xtask deps        依赖白名单与数量门禁\n\
          cargo xtask boundary    分层内部依赖方向门禁\n\
          cargo xtask features    特性组合编译门禁\n\
+         cargo xtask fixtures    构建并校验 L1 guest 组件产物\n\
          cargo xtask coverage    （预留）覆盖率采集与阈值门禁（G2.1）\n\
          cargo xtask perf        （预留）冷启动 / 空闲内存基线（G6.1 / G6.2）\n\
          cargo xtask size        （预留）产物体积基线（H6.1）\n\

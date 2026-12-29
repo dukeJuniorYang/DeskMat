@@ -27,4 +27,4 @@ cargo component build --target wasm32-wasip2
   断言该 trap 归类为插件故障，健康实例不受影响。
 - 说明：满足 `deskmat:l1` world 的手写组件 WAT 路径成本高、语法脆弱，越界 / 爆内存探针统一
   走 Rust fixture。
-- 剩余 fixture 构建纳入 xtask/CI。
+- 产物由 cargo xtask fixtures 统一构建并校验落位；CI 实跑随 Windows 自托管 agent 启用。

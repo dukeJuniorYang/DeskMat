@@ -30,6 +30,15 @@ jobs:
       - name: Install nightly toolchain (public-api 需要 rustdoc JSON)
         uses: dtolnay/rust-toolchain@nightly
 
+      - name: Add wasm32-wasip2 target (L1 guest fixtures)
+        run: rustup target add wasm32-wasip2
+
+      - name: Install cargo-component (L1 guest fixtures)
+        run: cargo install cargo-component --locked --version 0.21.1
+
+      - name: Build L1 guest fixture components
+        run: cargo xtask fixtures
+
       - name: Cargo cache
         uses: Swatinem/rust-cache@v2
 

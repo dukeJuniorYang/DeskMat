@@ -24,10 +24,12 @@
 |---|---|---|
 | `cargo-deny` | 0.22.3 | 许可证 / 安全漏洞门禁 |
 | `cargo-public-api` | 0.53.0 | 公开 API 基线比对（配合 nightly） |
+| `cargo-component` | 0.21.1 | L1 guest fixture 组件构建（配合 `wasm32-wasip2` target） |
 | `just` | 1.60.0 | 可选，任务入口；当前仓库无 justfile，链路未使用 |
 | `cargo-nextest` | 0.9.154 | 可选，测试运行器；当前链路使用 `cargo test` |
 
 > 未安装：`cargo-insta`（快照测试）、`sccache`（编译缓存）、**Gitee Go 自托管 agent**。
+> L1 fixture 构建所需 `wasm32-wasip2` target 已经 `rustup target add wasm32-wasip2` 安装。
 > 需要时执行 `cargo install cargo-insta` / `cargo install sccache`。
 > Gitee Go agent 无离线自注册途径：主机组标识与一次性注册命令只能在 Gitee Go 控制台网页生成
 > （见 `.gitee/workflows/ci.yml` 注释块与 README「CI 分工」），当前流水线 `windows-full-build`

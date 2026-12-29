@@ -7,9 +7,17 @@ use std::process::Command;
 /// 子命令在干净的 cargo 环境中运行：剥离 `cargo run` 注入的清单 / 包元数据与
 /// 递归计数变量，避免嵌套 cargo 误把 xtask 的 manifest 当作工作区根。
 pub(crate) fn run(program: &str, args: &[&str]) -> bool {
+    run_in(None, program, args)
+}
+
+/// 同 [`run`]，但在指定工作目录下执行（用于独立 workspace 的 fixture 构建）。
+pub(crate) fn run_in(dir: Option<&std::path::Path>, program: &str, args: &[&str]) -> bool {
     eprintln!("> {program} {}", args.join(" "));
     let mut cmd = Command::new(program);
     cmd.args(args);
+    if let Some(dir) = dir {
+        cmd.current_dir(dir);
+    }
     scrub_cargo_env(&mut cmd);
 
     match cmd.status() {

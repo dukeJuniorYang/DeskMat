@@ -26,4 +26,4 @@ cargo component build --target wasm32-wasip2
 - 当前实现：`activate` 内 `loop {}` 无限循环；其余钩子空操作。宿主测试断言该 guest 经组件
   适配器运行时装配后，激活被归类为超时（`CoreError::Timeout`），故障收敛在宿主边界。
 - 后续扩展：无界递归（栈溢出）、循环分配（爆内存）。
-- 剩余 fixture 构建纳入 xtask/CI。
+- 产物由 cargo xtask fixtures 统一构建并校验落位；CI 实跑随 Windows 自托管 agent 启用。

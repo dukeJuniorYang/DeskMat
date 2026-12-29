@@ -24,4 +24,4 @@ cargo component build --target wasm32-wasip2
   workspace members，不参与主仓 `cargo build` / 门禁编译。
 - 当前实现为 `plugin` 接口全部钩子的空操作样例；`activate` 内主动回调 `notify` /
   `set-badge` / `storage-set` / `storage-get`，宿主测试已断言通知、徽标与存储往返到达；
-  剩余 fixture 构建纳入 xtask/CI。
+  产物由 cargo xtask fixtures 统一构建并校验落位；CI 实跑随 Windows 自托管 agent 启用。

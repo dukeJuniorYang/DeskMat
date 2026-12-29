@@ -29,4 +29,4 @@ cargo component build --target wasm32-wasip2
   guest-hello 实例的通知 / 存储往返不受影响；`concurrent_faulty_guest_does_not_pollute_healthy_instances`
   在 scoped 线程并发拉起本故障实例与 3 个健康实例（各开独立 Store），健康实例通知 / 徽标 / 私有存储互不串扰。
 - 后续扩展：无界递归（栈溢出）、循环分配（爆内存，需组件侧装配内存限额）。
-- 剩余 fixture 构建纳入 xtask/CI。
+- 产物由 cargo xtask fixtures 统一构建并校验落位；CI 实跑随 Windows 自托管 agent 启用。
