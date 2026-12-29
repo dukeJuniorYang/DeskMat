@@ -43,6 +43,34 @@ impl RegistryEntry {
     }
 }
 
+/// 记录单次适配器钩子的执行耗时到结构化日志（E3.1 观测）。
+///
+/// 成功 / 失败均记 `debug` 并带 `elapsed_ms`；失败的上层告警仍由 app 编排层遍历
+/// [`HookFailure`] 输出，这里不重复告警文案。耗时仅作观测字段，不进纯决策结构。
+fn record_hook_timing(
+    plugin_id: &str,
+    hook: PluginHook,
+    start: std::time::Instant,
+    result: &deskmat_core::Result<()>,
+) {
+    let elapsed_ms = start.elapsed().as_millis() as u64;
+    match result {
+        Ok(()) => tracing::debug!(
+            plugin = plugin_id,
+            hook = hook.as_str(),
+            elapsed_ms,
+            "插件钩子执行完成"
+        ),
+        Err(err) => tracing::debug!(
+            plugin = plugin_id,
+            hook = hook.as_str(),
+            elapsed_ms,
+            error = %err,
+            "插件钩子执行失败"
+        ),
+    }
+}
+
 /// 插件注册表：持有已登记条目与加载失败记录。
 pub struct PluginRegistry {
     entries: Vec<RegistryEntry>,
@@ -204,7 +232,10 @@ impl PluginRegistry {
             let Some(adapter) = entry.adapter.as_mut() else {
                 continue;
             };
-            if let Err(err) = adapter.activate(ctx) {
+            let start = std::time::Instant::now();
+            let result = adapter.activate(ctx);
+            record_hook_timing(entry.id(), PluginHook::Activate, start, &result);
+            if let Err(err) = result {
                 failures.push(HookFailure::new(
                     entry.id().to_string(),
                     PluginHook::Activate,
@@ -223,7 +254,10 @@ impl PluginRegistry {
     pub fn activate_one(&mut self, id: &str, ctx: &mut dyn PluginContext) -> Option<HookFailure> {
         let entry = self.entries.iter_mut().find(|entry| entry.id() == id)?;
         let adapter = entry.adapter.as_mut()?;
-        match adapter.activate(ctx) {
+        let start = std::time::Instant::now();
+        let result = adapter.activate(ctx);
+        record_hook_timing(entry.id(), PluginHook::Activate, start, &result);
+        match result {
             Ok(()) => None,
             Err(err) => Some(HookFailure::new(
                 entry.id().to_string(),
@@ -242,7 +276,10 @@ impl PluginRegistry {
             let Some(adapter) = entry.adapter.as_mut() else {
                 continue;
             };
-            if let Err(err) = adapter.deactivate() {
+            let start = std::time::Instant::now();
+            let result = adapter.deactivate();
+            record_hook_timing(entry.id(), PluginHook::Deactivate, start, &result);
+            if let Err(err) = result {
                 failures.push(HookFailure::new(
                     entry.id().to_string(),
                     PluginHook::Deactivate,
@@ -297,7 +334,10 @@ impl PluginRegistry {
             let Some(adapter) = entry.adapter.as_mut() else {
                 continue;
             };
-            if let Err(err) = call(adapter.as_mut()) {
+            let start = std::time::Instant::now();
+            let result = call(adapter.as_mut());
+            record_hook_timing(&plugin_id, hook, start, &result);
+            if let Err(err) = result {
                 failures.push(HookFailure::new(plugin_id, hook, err.to_string()));
             }
         }
@@ -352,7 +392,10 @@ impl PluginRegistry {
         let Some(adapter) = entry.adapter.as_mut() else {
             return;
         };
-        if let Err(err) = adapter.on_app_event(event) {
+        let start = std::time::Instant::now();
+        let result = adapter.on_app_event(event);
+        record_hook_timing(entry.id(), PluginHook::OnEvent, start, &result);
+        if let Err(err) = result {
             failures.push(HookFailure::new(
                 entry.id().to_string(),
                 PluginHook::OnEvent,
