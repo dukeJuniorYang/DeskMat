@@ -22,7 +22,7 @@
 | 8 系统测试与发布 | `[ ]` | 未开工：打包、安装/升级/损坏/离线/兼容场景、强杀无残留 |
 | 9 运维与迭代 | `[~]` | 日志/崩溃记录骨架就位；崩溃收集链路、诊断导出接线与技术债清理待续 |
 
-本地门禁现状：`cargo xtask gate` 全绿（fmt / clippy / test / doc / deny / API 基线 1064 / 依赖上限 / 分层边界 / feature 组合）；单测 core 146 · platform 24 + 契约 3 · wasm 60 · shell 73。
+本地门禁现状：`cargo xtask gate` 全绿（fmt / clippy / test / doc / deny / API 基线 1072 / 依赖上限 / 分层边界 / feature 组合）；单测 core 149 · platform 24 + 契约 3 · wasm 60 · shell 75。
 
 ---
 
@@ -44,7 +44,7 @@
 - `[x]` 关键 ADR：0001 分层形态、0002 快照序列化、0003 异步运行时（std 线程 + channel，不引 tokio）、0004 引擎选型、0005 目录布局、0006 宿主上下文挂载。
 - `[x]` 通信模型：事件总线（类型化负载 + FIFO）、Request/Response 信封、插件钩子目录（A3.1~A3.3，`docs/events.md`）。
 - `[x]` 状态与错误：`AppState` 状态机、配置订阅、后台任务注册表；错误归类 `Plugin/Timeout/PermissionDenied` 等。
-- `[~]` 组件模型契约：`string`/`list<string>` canonical ABI 桥接 spike 已通；完整 WIT 接口初稿（`deskmat:host` / `deskmat:plugin`）与记录类型契约待定稿。
+- `[~]` 组件模型契约：基础复合类型（string/list/record/variant/option/enum/flags/result）canonical ABI 双向往返已通；WIT 初稿（`deskmat:l1` world，host/plugin 接口，含 `plugin-event`/`config-change` record）已落地。剩余：host 未覆盖方法、record 与错误类型全部落 WIT、`bindgen!` 全 record 往返校验。
 - `[ ]` L2/L3 IPC 协议：命名管道 + JSON-RPC 2.0 的方法清单、错误码表细化（挂 R1 运行时落地）。
 
 ## 阶段 2 · 数据模型与持久化设计
@@ -64,7 +64,7 @@
 
 - `[x]` core 端口齐全：`Plugin`/`PluginContext`/`ConfigStore`/`PluginAdapterFactory`/后台注册表/调度器/权限授权器等，16 个 `Fake*` 替身可脱离 Win32 运行（G1.1/G1.2）。
 - `[x]` 状态机与边界规则：启动/关闭/挂起恢复/配置变更/主题切换有决策与契约测试。
-- `[~]` 组件模型记录类型：经 `bindgen!` 内联 WIT 生成记录结构与 Host trait/add_to_linker，定稿 record 入参 lowering / 出参 lift 签名。
+- `[~]` 组件模型记录类型：record 入参 lowering / 出参 lift 双向往返已通；剩余 record 字段与错误类型全部落到 WIT、`bindgen!` 全 record 往返校验。
 - `[~]` 运行时接线设计：权限检查点执行、钩子超时中断、钩子失败结构化日志、周期任务与插件生命周期绑定，端口已定、接入路径待落地（C2.1~C2.4/C3.2/C3.3/F6.1/F6.2）。
 - `[ ]` A4.1 一次性平台 helper 端口化：`main.rs`/`log.rs`/`crash.rs` 直调的 message_box/local_date/write_minidump 是否抽象为端口，低优先 R5 取舍。
 
@@ -92,9 +92,9 @@
 
 ### 5.2 R2 · UI 层（界面与交互委托）
 - `[x]` 已通：最小原生设置面板（schema 生成枚举下拉/Bool 复选/文本框、整批校验、配置泵派发）；Tab/Shift+Tab/Enter/Esc 焦点与快捷键；主题令牌 + DPI/`WM_DPICHANGED` 重排；zh-CN/en-US 资源、MSAA 读屏名称/说明/快捷键提示、Tooltip、成功/错误状态色。
-- `[ ]` 国际化：运行时切换语言全界面跟随、无需重启（I1.2）；内部错误字符串与后续 UI 文案继续资源化（I1.1）。
+- `[~]` 国际化：回退链（配置 `locale` > `DESKMAT_LOCALE` > 系统区域 > zh-CN）与启动选语言已落地；剩余运行中切语言的面板文案重注端口（`SettingsPanelStrings` 仅 create 注入），全界面跟随无需重启（I1.2）；内部错误字符串与后续 UI 文案继续资源化（I1.1）。
 - `[ ]` 无障碍：appbar 图标读屏名称/状态与纯键盘导航激活（I2.1/I2.2）。
-- `[ ]` 主题与适配：主题令牌补全、深浅色无残留旧色、高对比度令牌集、多分辨率图标、运行中缩放不错乱（I3.1/I3.2/I4.1/I5.1/I5.2）。AppBar 启动期 Per-Monitor V2 DPI 感知、栏厚 DPI 缩放、工作区裁剪与 `ABM_SETPOS` 系统返回矩形对齐已落地；主栏背景/前景/悬停/分隔令牌 `BarTokens` 已按深浅模式派生，分隔令牌用于左侧交界侧轮廓线；深浅模式跟随系统 `SystemUsesLightTheme`（与任务栏同源，不再按壁纸明暗覆盖），栏体接入 DWM Desktop Acrylic 桌面亚克力透出壁纸，启用失败回退纯色兜底；运行中主题切换经 `Surface::apply_theme` 端口 + `WM_SETTINGCHANGE` 监听回刷主令牌并重绘，无需重启；设置面板 `apply_theme` 同步重算背景/文字/控件令牌并重建画刷重绘；高对比度经 `SPI_GETHIGHCONTRAST` 同源采样，主栏/面板切纯黑底白字高饱和强调令牌，HC 下关闭亚克力强制纯色兜底；保存按钮 hover 背景令牌与过渡时长令牌 `HOVER_FADE_MS` / `PANEL_POPUP_MS` 已沉淀（当前即时切换，待帧循环接入渐变）；悬停跟踪按官方 `WM_MOUSEMOVE` 时机重注册 `TrackMouseEvent`；三态 hover 精确色值（浅 `#E5E5E5` / 深 `#2D2D2D` / HC `#1A1A1A`）已固化进单测断言，作为受限环境替代像素目视的代码层证据。剩余：真机目视验证按钮离开后再次进入的悬停刷新、悬停/弹出渐变帧动画、无残留旧色核验、亚克力窄条 popup 并排目视、主栏运行中 `WM_DPICHANGED` 重定位与多显示器负坐标。
+- `[ ]` 主题与适配：主题令牌补全、深浅色无残留旧色、高对比度令牌集、多分辨率图标、运行中缩放不错乱（I3.1/I3.2/I4.1/I5.1/I5.2）。AppBar 启动期 Per-Monitor V2 DPI 感知、栏厚 DPI 缩放、工作区裁剪与 `ABM_SETPOS` 系统返回矩形对齐已落地；主栏背景/前景/悬停/分隔令牌 `BarTokens` 已按深浅模式派生，分隔令牌用于左侧交界侧轮廓线；深浅模式跟随系统 `SystemUsesLightTheme`（与任务栏同源，不再按壁纸明暗覆盖）；配置 `theme` 偏好 `auto/light/dark` 叠加系统采样，`auto` 跟随系统、手动 light/dark 仅覆盖 mode（accent/HC 沿用系统），运行中系统变更仅 auto 下回刷；栏体接入 DWM Desktop Acrylic 桌面亚克力透出壁纸，启用失败回退纯色兜底；运行中主题切换经 `Surface::apply_theme` 端口 + `WM_SETTINGCHANGE` 监听回刷主令牌并重绘，无需重启；设置面板 `apply_theme` 同步重算背景/文字/控件令牌并重建画刷重绘；高对比度经 `SPI_GETHIGHCONTRAST` 同源采样，主栏/面板切纯黑底白字高饱和强调令牌，HC 下关闭亚克力强制纯色兜底；保存按钮 hover 背景令牌与过渡时长令牌 `HOVER_FADE_MS` / `PANEL_POPUP_MS` 已沉淀（当前即时切换，待帧循环接入渐变）；悬停跟踪按官方 `WM_MOUSEMOVE` 时机重注册 `TrackMouseEvent`；三态 hover 精确色值（浅 `#E5E5E5` / 深 `#2D2D2D` / HC `#1A1A1A`）已固化进单测断言，作为受限环境替代像素目视的代码层证据。剩余：真机目视验证按钮离开后再次进入的悬停刷新、悬停/弹出渐变帧动画、无残留旧色核验、亚克力窄条 popup 并排目视、主栏运行中 `WM_DPICHANGED` 重定位与多显示器负坐标。
 - `[ ]` 交互委托：图标禁用态说明、悬停 flyout、预览/通知/徽标委托、快捷键触发、快照导出触发（C7.2/D5.2/D6.1/E4.2/E5.1）。
 
 ### 5.3 R5 · 低优先收尾
@@ -142,7 +142,7 @@
 ## 阻塞面与可推进切口（沿用台账）
 
 - **R1 插件运行时**：组件模型 record/完整 WIT/真实 guest、隔离深度、L0/L2/L3 挂载、运行时接线。
-- **R2 UI 层**：语言切换、appbar 无障碍、主题/高对比度/缩放、交互委托。
+- **R2 UI 层**：面板运行中语言重注（S3.1）、appbar 无障碍、主题/高对比度/缩放、交互委托。
 - **R3 CI/工程化流水线**：自托管 agent 注册、流水线实跑、覆盖率/性能/体积基线、PDB 符号化。
 - **R4 端到端残留**：强杀无残留、真实启动与失败路径集成测试。
 - **R5 低优先**：A4.1 helper 端口化。
