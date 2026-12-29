@@ -756,6 +756,60 @@ mod tests {
             (export "probe-level" (func $probe-level)))
     "#;
 
+    /// 非法 enum tag 夹具：序号 `3` 超出 `yes`/`no`/`auto`（0/1/2）合法范围。
+    ///
+    /// 用于验证 canonical 层对越界判别值的收敛：非法 tag 在 lowering/lift 阶段必须 trap，
+    /// 不允许以未定义枚举值进入宿主；生产 [`crate::classify_call`] 将非燃料/中断 Trap 归
+    /// [`CoreError::Plugin`]。结构与 [`PROBE_LEVEL_WAT`] 一致，仅常量改为非法序号。
+    const PROBE_LEVEL_INVALID_WAT: &str = r#"
+        (component
+            (type $bridge-iface (instance
+                (type $level (enum "yes" "no" "auto"))
+                (export "level" (type (eq 0)))
+                (type $level-func (func (param "level" 1)))
+                (export "record-level" (func (type 2)))))
+            (import "deskmat:host/bridge" (instance $bridge (type $bridge-iface)))
+            (alias export $bridge "level" (type $level-out))
+
+            (core module $mem-provider
+                (memory $mem 1)
+                (global $free (mut i32) (i32.const 128))
+                (func $realloc (param i32 i32 i32 i32) (result i32)
+                    global.get $free
+                    local.get 2
+                    i32.add
+                    global.set $free
+                    global.get $free)
+                (export "memory" (memory $mem))
+                (export "realloc" (func $realloc)))
+
+            (core module $main
+                (import "mem" "memory" (memory $mem 1))
+                (import "bridge" "record-level" (func $record (param i32)))
+                (func $probe-level (result i32)
+                    (i32.const 3)
+                    (call $record)
+                    (i32.const 3))
+                (export "probe-level" (func $probe-level)))
+
+            (core instance $mem-provider (instantiate $mem-provider))
+            (alias core export $mem-provider "memory" (core memory $mem))
+            (alias core export $mem-provider "realloc" (core func $realloc))
+
+            (alias export $bridge "record-level" (func $record-comp))
+            (core func $record-lower (canon lower (func $record-comp) (memory $mem) (realloc $realloc) string-encoding=utf8))
+
+            (core instance $bridge-core (export "record-level" (func $record-lower)))
+            (core instance $main (instantiate $main
+                (with "mem" (instance $mem-provider))
+                (with "bridge" (instance $bridge-core))))
+
+            (alias core export $main "probe-level" (core func $probe-level-core))
+            (func $probe-level (result $level-out)
+                (canon lift (core func $probe-level-core) (memory $mem) (realloc $realloc) string-encoding=utf8))
+            (export "probe-level" (func $probe-level)))
+    "#;
+
     #[test]
     fn component_enum_round_trips_through_host() -> wasmtime::Result<()> {
         let runtime = ProbeRuntime::new()?;
@@ -766,6 +820,26 @@ mod tests {
         let expected = Level::No;
         assert_eq!(received, vec![expected]);
         assert_eq!(result, expected);
+        Ok(())
+    }
+
+    #[test]
+    fn invalid_enum_tag_is_rejected_at_boundary() -> wasmtime::Result<()> {
+        let runtime = ProbeRuntime::new()?;
+        let guest = wat::parse_str(PROBE_LEVEL_INVALID_WAT)?;
+
+        let outcome = runtime.probe_level(&guest);
+        assert!(outcome.is_err(), "越界 enum tag 必须在边界收敛为错误");
+        // `to_string()` 只给外层摘要，越界判别值文案在 source 链里，用 Debug 格式覆盖整条链。
+        let debug = match outcome.err() {
+            Some(err) => format!("{err:?}"),
+            None => String::new(),
+        };
+        assert!(
+            debug.contains("discriminant"),
+            "非法 enum tag 应报越界判别值（unexpected discriminant），实际错误: {debug}"
+        );
+        // 非燃料/中断的 canonical 解码错误经 [`crate::classify_call`] 同样归 `Plugin`。
         Ok(())
     }
 
