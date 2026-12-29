@@ -710,4 +710,87 @@ mod tests {
         );
         Ok(())
     }
+
+    /// 多插件并发崩溃隔离（生产组件适配器路径）：共享同一 [`ComponentRuntime`]（引擎 / 链接器 / 限额），
+    /// scoped 线程内并发拉起多个健康 guest 实例与 1 个故障 guest 实例，各经 `load` 装配独立
+    /// [`Store`] / 实例；故障 `activate` 收敛为插件故障，健康实例装配与激活不 trap，线程错误不
+    /// 传染主线程。通知 / 私有存储互不串扰的细粒度断言由早期直连并发测试覆盖；本测试验证生产运行时
+    /// 下独立 Store 隔离在并发负载下成立。产物缺失时跳过。
+    #[test]
+    fn concurrent_faulty_guest_does_not_pollute_healthy_instances() -> wasmtime::Result<()> {
+        let healthy_path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tests/fixtures/guest-hello/target/wasm32-wasip2/debug/guest_hello.wasm"
+        );
+        let faulty_path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tests/fixtures/guest-faulty/target/wasm32-wasip2/debug/guest_faulty.wasm"
+        );
+        if std::fs::metadata(healthy_path).is_err() || std::fs::metadata(faulty_path).is_err() {
+            eprintln!("skip: healthy/faulty guest fixtures not built");
+            return Ok(());
+        }
+        let healthy_bytes = std::fs::read(healthy_path)?;
+        let faulty_bytes = std::fs::read(faulty_path)?;
+
+        const HEALTHY_COUNT: usize = 3;
+        let runtime = &ComponentRuntime::new()?;
+
+        let (healthy_results, faulty_result) = std::thread::scope(|scope| {
+            let mut healthy_handles = Vec::with_capacity(HEALTHY_COUNT);
+            for _ in 0..HEALTHY_COUNT {
+                let healthy_bytes = &healthy_bytes;
+                let handle = scope.spawn(move || -> wasmtime::Result<deskmat_core::Result<()>> {
+                    let mut plugin = runtime.load(
+                        Manifest::new("hello", "组件样例", "1.0.0", "icon.png"),
+                        healthy_bytes,
+                    )?;
+                    let mut ctx = FakePluginContext::new();
+                    Ok(plugin.activate(&mut ctx))
+                });
+                healthy_handles.push(handle);
+            }
+
+            let faulty_handle =
+                scope.spawn(move || -> wasmtime::Result<deskmat_core::Result<()>> {
+                    let mut plugin = runtime.load(
+                        Manifest::new("faulty", "故障组件", "1.0.0", "icon.png"),
+                        &faulty_bytes,
+                    )?;
+                    let mut ctx = FakePluginContext::new();
+                    Ok(plugin.activate(&mut ctx))
+                });
+
+            let healthy: Vec<wasmtime::Result<deskmat_core::Result<()>>> = healthy_handles
+                .into_iter()
+                .map(|handle| {
+                    handle
+                        .join()
+                        .unwrap_or_else(|_| Err(wasmtime::Error::msg("健康实例线程 join 失败")))
+                })
+                .collect();
+            let faulty = faulty_handle
+                .join()
+                .unwrap_or_else(|_| Err(wasmtime::Error::msg("故障实例线程 join 失败")));
+            (healthy, faulty)
+        });
+
+        // 故障实例：并发下仍收敛为插件故障，错误不传染主线程或健康实例。
+        let faulty_is_plugin = matches!(faulty_result, Ok(Err(CoreError::Plugin(_))));
+        assert!(
+            faulty_is_plugin,
+            "并发故障 guest 必须收敛为插件故障: {faulty_result:?}"
+        );
+
+        // 健康实例：装配与激活均成功，独立 Store 未被故障实例污染。
+        assert_eq!(healthy_results.len(), HEALTHY_COUNT);
+        for result in &healthy_results {
+            let ok = match result {
+                Ok(inner) => inner.is_ok(),
+                Err(_) => false,
+            };
+            assert!(ok, "并发下健康实例装配 / 激活不应失败: {result:?}");
+        }
+        Ok(())
+    }
 }

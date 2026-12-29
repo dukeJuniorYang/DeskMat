@@ -53,8 +53,9 @@ deskmat-shell → deskmat-plugin-wasm → deskmat-core
   做转发断言，也经生产 `ComponentRuntime::load` 完成生命周期往返实例化；默认内存上限 16 MiB。
   `ComponentRuntime::recognizes` 按字节识别组件产物，供 shell 并列工厂在组件 / core-module 运行时间分流。
   隔离故障断言经生产运行时落地：panic/abort、原生越界读取、无界递归栈溢出、循环分配
-  `memory.grow` 超限拒绝归 `Plugin`，死循环归 `Timeout`、最小内存超限加载拒绝。剩余：组件路径
-  多插件并发崩溃复测、fixture 构建纳入 xtask/CI。
+  `memory.grow` 超限拒绝归 `Plugin`，死循环归 `Timeout`、最小内存超限加载拒绝；生产运行时
+  多插件并发崩溃隔离复测落地（3 健康 + 1 故障各独立 Store，互不污染）。剩余：fixture 构建
+  纳入 xtask/CI。
 
 ## 真实 Rust guest 样例
 
@@ -69,7 +70,9 @@ deskmat-shell → deskmat-plugin-wasm → deskmat-core
   实例与 1 个故障实例，各开独立 Store，健康实例通知 / 徽标 / 私有存储互不串扰。
 - `tests/fixtures/guest-oob/`（原生越界读取）、`guest-recursive/`（无界递归栈溢出）、
   `guest-bigmem/`（循环分配 `memory.grow` 超限拒绝）、`guest-loop/`（死循环）同为独立 workspace
-  故障探针，经生产运行时分别断言归 `Plugin` / `Plugin` / `Plugin` / `Timeout`。
+  故障探针，经生产运行时分别断言归 `Plugin` / `Plugin` / `Plugin` / `Timeout`；生产 `ComponentRuntime`
+  并发测试在 scoped 线程内共享引擎 / 链接器，3 个健康实例与 1 个故障实例各 `load` 独立 Store，故障
+  归 `Plugin`、健康实例装配激活成功且互不污染。
 - 样例工程不进主仓 workspace members；剩余：fixture 构建纳入 xtask/CI。
 
 ## 相关文档
