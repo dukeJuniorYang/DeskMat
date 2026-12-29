@@ -160,28 +160,45 @@ impl PanelTokens {
     /// 由系统主题与窗口 DPI 派生面板配色和缩放比例。
     fn for_theme(theme: Theme, dpi: u32) -> Self {
         let dpi = if dpi == 0 { 96 } else { dpi };
-        let (background, surface, text, success, error) = match theme.mode {
-            ThemeMode::Light => (
-                COLORREF(0x00F3_F3F3),
+        // 高对比度：纯黑底、纯白文字、高饱和强调色，编辑/下拉框与面板同底色，
+        // 不使用柔和中间色，保证文字与控件边界可读。
+        let (background, surface, text, success, error) = if theme.high_contrast {
+            (
+                COLORREF(0x0000_0000),
+                COLORREF(0x0000_0000),
                 COLORREF(0x00FF_FFFF),
-                COLORREF(0x0020_2020),
-                rgb_to_colorref(0x0010_7C10),
-                rgb_to_colorref(0x00C4_2B1C),
-            ),
-            ThemeMode::Dark => (
-                COLORREF(0x0020_2020),
-                COLORREF(0x002D_2D2D),
-                COLORREF(0x00F0_F0F0),
-                rgb_to_colorref(0x006A_DC6A),
-                rgb_to_colorref(0x00FF_6347),
-            ),
+                rgb_to_colorref(0x007C_FF7C),
+                rgb_to_colorref(0x00FF_5C5C),
+            )
+        } else {
+            match theme.mode {
+                ThemeMode::Light => (
+                    COLORREF(0x00F3_F3F3),
+                    COLORREF(0x00FF_FFFF),
+                    COLORREF(0x0020_2020),
+                    rgb_to_colorref(0x0010_7C10),
+                    rgb_to_colorref(0x00C4_2B1C),
+                ),
+                ThemeMode::Dark => (
+                    COLORREF(0x0020_2020),
+                    COLORREF(0x002D_2D2D),
+                    COLORREF(0x00F0_F0F0),
+                    rgb_to_colorref(0x006A_DC6A),
+                    rgb_to_colorref(0x00FF_6347),
+                ),
+            }
+        };
+        let accent = if theme.high_contrast {
+            rgb_to_colorref(0x00FF_D900)
+        } else {
+            rgb_to_colorref(theme.accent)
         };
         Self {
             dpi,
             background,
             surface,
             text,
-            accent: rgb_to_colorref(theme.accent),
+            accent,
             success,
             error,
         }
@@ -1319,6 +1336,20 @@ mod tests {
             light.status_color(PanelStatusKind::Error),
             light.status_color(PanelStatusKind::Neutral)
         );
+    }
+
+    #[test]
+    fn high_contrast_panel_uses_solid_black_and_high_saturation() {
+        let contrast =
+            PanelTokens::for_theme(Theme::with_contrast(ThemeMode::Light, 0x0078D4, true), 96);
+        assert_eq!(contrast.background, COLORREF(0x0000_0000));
+        assert_eq!(contrast.surface, COLORREF(0x0000_0000));
+        assert_eq!(contrast.text, COLORREF(0x00FF_FFFF));
+        assert_eq!(contrast.accent, rgb_to_colorref(0x00FF_D900));
+        assert_eq!(contrast.success, rgb_to_colorref(0x007C_FF7C));
+        assert_eq!(contrast.error, rgb_to_colorref(0x00FF_5C5C));
+        // HC 下成功与错误仍须可区分。
+        assert_ne!(contrast.success, contrast.error);
     }
 
     #[test]

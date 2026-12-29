@@ -7,7 +7,7 @@ use crate::types::ThemeMode;
 
 /// 主题信息。
 ///
-/// 标记 `#[non_exhaustive]`：后续可能增加高对比度标记、亚克力开关等字段，
+/// 标记 `#[non_exhaustive]`：后续可能增加亚克力开关等字段，
 /// 外部用 [`Theme::new`] 构造。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
@@ -16,6 +16,11 @@ pub struct Theme {
     pub mode: ThemeMode,
     /// 系统强调色，0xRRGGBB。
     pub accent: u32,
+    /// 是否处于系统高对比度模式。
+    ///
+    /// 高对比度下界面不使用半透明亚克力与柔和中间色，改用纯色底与高饱和前景，
+    /// 保证文字和控件边界可读。
+    pub high_contrast: bool,
 }
 
 impl Theme {
@@ -23,11 +28,21 @@ impl Theme {
     pub const DARK: Self = Self {
         mode: ThemeMode::Dark,
         accent: 0x00_78_D4,
+        high_contrast: false,
     };
 
-    /// 构造主题。
+    /// 构造普通深浅主题（高对比度关闭）。
     pub fn new(mode: ThemeMode, accent: u32) -> Self {
-        Self { mode, accent }
+        Self::with_contrast(mode, accent, false)
+    }
+
+    /// 全参构造，显式指定是否高对比度模式。
+    pub fn with_contrast(mode: ThemeMode, accent: u32, high_contrast: bool) -> Self {
+        Self {
+            mode,
+            accent,
+            high_contrast,
+        }
     }
 }
 
@@ -64,6 +79,15 @@ mod tests {
             Theme::new(ThemeMode::Light, 0x11_22_33),
             "模式不同即不等"
         );
+    }
+
+    #[test]
+    fn theme_differs_on_high_contrast() {
+        let base = Theme::new(ThemeMode::Dark, 0x11_22_33);
+        let contrast = Theme::with_contrast(ThemeMode::Dark, 0x11_22_33, true);
+        assert_ne!(base, contrast, "高对比度标记不同即不等");
+        assert!(contrast.high_contrast, "with_contrast 应保留高对比度标记");
+        assert!(!base.high_contrast, "new 构造默认关闭高对比度");
     }
 
     #[test]

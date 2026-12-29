@@ -7,6 +7,10 @@ use deskmat_core::types::ThemeMode;
 use std::sync::Mutex;
 use windows::core::{w, PCWSTR};
 use windows::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD};
+use windows::Win32::UI::Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW};
+use windows::Win32::UI::WindowsAndMessaging::{
+    SystemParametersInfoW, SPI_GETHIGHCONTRAST, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
+};
 
 /// 子键：个性化设置。
 const PERSONALIZE_SUBKEY: PCWSTR =
@@ -43,6 +47,8 @@ impl RegistryThemeSource {
     ///
     /// 深浅模式跟随系统 `SystemUsesLightTheme`，与 Win11 任务栏同源；
     /// 任务栏本身不按壁纸明暗变色，因此这里也不以壁纸亮度覆盖系统模式。
+    /// 高对比度标记经 `SystemParametersInfoW(SPI_GETHIGHCONTRAST)` 读取，
+    /// 与系统辅助功能开关同源。
     fn read_theme() -> Theme {
         let light = read_dword(PERSONALIZE_SUBKEY, LIGHT_THEME_VALUE).unwrap_or(0);
         let mode = if light == 1 {
@@ -51,7 +57,8 @@ impl RegistryThemeSource {
             ThemeMode::Dark
         };
         let accent = read_dword(DWM_SUBKEY, ACCENT_COLOR_VALUE).unwrap_or(0x00_78_D4);
-        Theme::new(mode, accent)
+        let high_contrast = read_high_contrast();
+        Theme::with_contrast(mode, accent, high_contrast)
     }
 }
 
@@ -69,6 +76,26 @@ impl ThemeSource for RegistryThemeSource {
         let changed = *guard != now;
         *guard = now;
         changed
+    }
+}
+
+/// 读取系统高对比度开关；读取失败时按关闭处理（普通深浅令牌）。
+#[allow(unsafe_code)]
+fn read_high_contrast() -> bool {
+    // SAFETY: hc 为本地有效结构，cbSize 与结构大小一致；pvparam 指向其内存。
+    unsafe {
+        let mut hc = HIGHCONTRASTW {
+            cbSize: std::mem::size_of::<HIGHCONTRASTW>() as u32,
+            ..Default::default()
+        };
+        let ok = SystemParametersInfoW(
+            SPI_GETHIGHCONTRAST,
+            hc.cbSize,
+            Some(&mut hc as *mut _ as *mut core::ffi::c_void),
+            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+        )
+        .is_ok();
+        ok && (hc.dwFlags.0 & HCF_HIGHCONTRASTON.0) != 0
     }
 }
 

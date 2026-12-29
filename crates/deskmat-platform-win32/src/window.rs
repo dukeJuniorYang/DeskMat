@@ -53,8 +53,19 @@ struct BarTokens {
 }
 
 impl BarTokens {
-    /// 按深浅模式取一套令牌；强调色暂不参与栏体背景。
+    /// 按深浅模式与高对比度取一套令牌；强调色暂不参与栏体背景。
+    ///
+    /// 高对比度下不使用柔和中间色，改用纯黑底 / 纯白前景 / 纯白分隔线，
+    /// 悬停用深灰底保证白字对比；此时亚克力合成层也应关闭，强制纯色兜底。
     fn for_theme(theme: &Theme) -> Self {
+        if theme.high_contrast {
+            return Self {
+                background: rgb(0x00_0000),
+                foreground: rgb(0xFF_FFFF),
+                hover: rgb(0x2A_2A2A),
+                separator: rgb(0xFF_FFFF),
+            };
+        }
         match theme.mode {
             // Win11 浅色任务栏：浅灰白底、近黑前景、浅灰悬停。前景口径与设置面板文字令牌一致。
             ThemeMode::Light => Self {
@@ -132,8 +143,10 @@ struct WindowProcState {
     background: AtomicU32,
     /// 栏体与桌面交界侧的分隔线颜色（GDI COLORREF，存为 u32）。
     separator: AtomicU32,
-    /// Desktop Acrylic 合成背景是否启用成功；失败时回退纯色兜底填充。
+    /// Desktop Acrylic 合成背景是否启用成功（DWM 能力判定）。
     backdrop: AtomicBool,
+    /// 当前是否高对比度模式；为真时即使 DWM 可用也强制纯色兜底。
+    high_contrast: AtomicBool,
 }
 
 /// Win32 窗口实现。
@@ -196,12 +209,14 @@ impl Win32Window {
                 HINSTANCE::from(hinstance),
                 None,
             ))?;
-            let backdrop = enable_desktop_acrylic(hwnd);
+            // 先判定 DWM 亚克力能力；高对比度是叠加条件，绘制时再按模式决定是否铺合成层。
+            let backdrop_available = enable_desktop_acrylic(hwnd);
             let state = Box::into_raw(Box::new(WindowProcState {
                 events: events.clone(),
                 background: AtomicU32::new(background),
                 separator: AtomicU32::new(separator),
-                backdrop: AtomicBool::new(backdrop),
+                backdrop: AtomicBool::new(backdrop_available),
+                high_contrast: AtomicBool::new(theme.high_contrast),
             }));
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, state as isize);
             Ok((
@@ -314,6 +329,9 @@ impl Surface for Win32Window {
             if !state.is_null() {
                 (*state).background.store(background, Ordering::Release);
                 (*state).separator.store(separator, Ordering::Release);
+                (*state)
+                    .high_contrast
+                    .store(theme.high_contrast, Ordering::Release);
             }
             let _ = InvalidateRect(self.hwnd, None, true);
         }
@@ -345,11 +363,16 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             let mut ps = PAINTSTRUCT::default();
             let hdc = BeginPaint(hwnd, &mut ps);
             if !hdc.is_invalid() {
-                let backdrop = if state.is_null() {
-                    false
+                let (backdrop, high_contrast) = if state.is_null() {
+                    (false, false)
                 } else {
-                    (*state).backdrop.load(Ordering::Acquire)
+                    (
+                        (*state).backdrop.load(Ordering::Acquire),
+                        (*state).high_contrast.load(Ordering::Acquire),
+                    )
                 };
+                // 高对比度下强制纯色兜底，不铺半透明合成层。
+                let acrylic = backdrop && !high_contrast;
                 let separator = if state.is_null() {
                     rgb(0xDA_DADA).0
                 } else {
@@ -358,7 +381,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 let mut rc = RECT::default();
                 let _ = GetClientRect(hwnd, &mut rc);
                 // 亚克力合成成功时不铺不透明底色，留出合成层透出壁纸；失败时用兜底纯色填充。
-                if !backdrop {
+                if !acrylic {
                     let background = if state.is_null() {
                         rgb(0xF3_F3F3).0
                     } else {
@@ -428,6 +451,16 @@ mod tests {
     }
 
     #[test]
+    fn high_contrast_bar_uses_solid_black_and_white_tokens() {
+        let contrast = Theme::with_contrast(ThemeMode::Light, 0x0078D4, true);
+        let tokens = BarTokens::for_theme(&contrast);
+        assert_eq!(tokens.background, rgb(0x00_0000));
+        assert_eq!(tokens.foreground, rgb(0xFF_FFFF));
+        assert_eq!(tokens.separator, rgb(0xFF_FFFF));
+        assert_eq!(tokens.hover, rgb(0x2A_2A2A));
+    }
+
+    #[test]
     #[allow(unsafe_code)]
     fn apply_theme_recomputes_tokens_and_redraws() -> Result<()> {
         let _guard = crate::UI_TEST_LOCK
@@ -447,6 +480,19 @@ mod tests {
                 rgb(0x20_2020).0
             );
             assert_eq!((*state).separator.load(Ordering::Acquire), rgb(0x3A_3A3A).0);
+        }
+
+        // 切到高对比度后，应记录 HC 标记并换成纯黑底 / 纯白分隔线令牌。
+        window.apply_theme(&Theme::with_contrast(ThemeMode::Dark, 0x0078D4, true))?;
+        unsafe {
+            let state = GetWindowLongPtrW(window.hwnd(), GWLP_USERDATA) as *mut WindowProcState;
+            assert!(!state.is_null());
+            assert!((*state).high_contrast.load(Ordering::Acquire));
+            assert_eq!(
+                (*state).background.load(Ordering::Acquire),
+                rgb(0x00_0000).0
+            );
+            assert_eq!((*state).separator.load(Ordering::Acquire), rgb(0xFF_FFFF).0);
         }
         Ok(())
     }

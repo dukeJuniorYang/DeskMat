@@ -95,6 +95,10 @@ pub fn theme_source_contract(source: &dyn ThemeSource) {
     let second = source.current();
     assert_eq!(first.mode, second.mode, "连续读取的主题模式必须稳定");
     assert_eq!(first.accent, second.accent, "连续读取的强调色必须稳定");
+    assert_eq!(
+        first.high_contrast, second.high_contrast,
+        "连续读取的高对比度标记必须稳定"
+    );
 
     assert!(!source.has_changed(), "没有变化时 has_changed 必须为假");
     assert!(!source.has_changed(), "连续探测 has_changed 必须幂等返回假");

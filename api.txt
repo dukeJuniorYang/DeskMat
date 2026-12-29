@@ -514,6 +514,7 @@ pub deskmat_core::startup::StepStatus::Failed
 pub deskmat_core::startup::StepStatus::Pending
 pub deskmat_core::startup::StepStatus::Succeeded
 pub deskmat_core::theme::Theme::accent: u32
+pub deskmat_core::theme::Theme::high_contrast: bool
 pub deskmat_core::theme::Theme::mode: deskmat_core::types::ThemeMode
 pub deskmat_core::types::Edge::Bottom
 pub deskmat_core::types::Edge::Left
@@ -922,6 +923,7 @@ pub fn deskmat_core::surface::Surface::is_visible(&self) -> bool
 pub fn deskmat_core::surface::Surface::set_bounds(&self, deskmat_core::types::Rect) -> deskmat_core::error::Result<()>
 pub fn deskmat_core::surface::Surface::show(&self) -> deskmat_core::error::Result<()>
 pub fn deskmat_core::theme::Theme::new(deskmat_core::types::ThemeMode, u32) -> Self
+pub fn deskmat_core::theme::Theme::with_contrast(deskmat_core::types::ThemeMode, u32, bool) -> Self
 pub fn deskmat_core::theme::ThemeSource::current(&self) -> deskmat_core::theme::Theme
 pub fn deskmat_core::theme::ThemeSource::has_changed(&self) -> bool
 pub fn deskmat_core::types::Rect::area(&self) -> i64

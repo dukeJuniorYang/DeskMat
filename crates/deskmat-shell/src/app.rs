@@ -1315,12 +1315,13 @@ mod tests {
         };
 
         let before = app.current_theme;
-        let swapped = Theme::new(
+        let swapped = Theme::with_contrast(
             match before.mode {
                 ThemeMode::Light => ThemeMode::Dark,
                 ThemeMode::Dark => ThemeMode::Light,
             },
             before.accent,
+            before.high_contrast,
         );
         app.apply_theme_snapshot(swapped);
         assert_eq!(app.current_theme, swapped, "主题变化后快照应更新为新主题");
