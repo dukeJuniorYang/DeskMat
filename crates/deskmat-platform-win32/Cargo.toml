@@ -10,6 +10,8 @@ description = "DeskMat 的 Windows 平台适配器：实现 deskmat-core 定义�
 deskmat-core.workspace = true
 thiserror.workspace = true
 windows.workspace = true
+# 壁纸明暗采样：仅解码常见位图格式，关闭 default 与 rayon 以控制依赖面。
+image = { version = "0.25", default-features = false, features = ["bmp", "ico", "jpeg", "png"] }
 
 [dev-dependencies]
 deskmat-core = { workspace = true, features = ["testing"] }

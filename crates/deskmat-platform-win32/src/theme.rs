@@ -40,13 +40,18 @@ impl RegistryThemeSource {
     }
 
     /// 从注册表读取当前主题。
+    ///
+    /// 深浅模式优先按壁纸明暗采样；壁纸缺失或解码失败时，回退系统
+    /// `SystemUsesLightTheme` 注册表值，保证无壁纸环境仍可确定模式。
     fn read_theme() -> Theme {
-        let light = read_dword(PERSONALIZE_SUBKEY, LIGHT_THEME_VALUE).unwrap_or(0);
-        let mode = if light == 1 {
-            ThemeMode::Light
-        } else {
-            ThemeMode::Dark
-        };
+        let mode = crate::wallpaper::wallpaper_mode().unwrap_or_else(|| {
+            let light = read_dword(PERSONALIZE_SUBKEY, LIGHT_THEME_VALUE).unwrap_or(0);
+            if light == 1 {
+                ThemeMode::Light
+            } else {
+                ThemeMode::Dark
+            }
+        });
         let accent = read_dword(DWM_SUBKEY, ACCENT_COLOR_VALUE).unwrap_or(0x00_78_D4);
         Theme::new(mode, accent)
     }
