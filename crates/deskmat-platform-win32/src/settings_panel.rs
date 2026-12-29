@@ -30,24 +30,26 @@ use windows::Win32::UI::Accessibility::{
     PROPID_ACC_NAME,
 };
 use windows::Win32::UI::Controls::{
-    TOOLTIPS_CLASS, TTF_IDISHWND, TTF_SUBCLASS, TTM_ADDTOOLW, TTM_SETMAXTIPWIDTH, TTS_ALWAYSTIP,
-    TTS_NOPREFIX, TTTOOLINFOW,
+    HOVER_DEFAULT, TOOLTIPS_CLASS, TTF_IDISHWND, TTF_SUBCLASS, TTM_ADDTOOLW, TTM_SETMAXTIPWIDTH,
+    TTS_ALWAYSTIP, TTS_NOPREFIX, TTTOOLINFOW, WM_MOUSEHOVER, WM_MOUSELEAVE,
 };
 use windows::Win32::UI::HiDpi::{GetDpiForSystem, GetDpiForWindow};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetFocus, GetKeyState, SetFocus, VIRTUAL_KEY, VK_ESCAPE, VK_RETURN, VK_SHIFT, VK_TAB,
+    GetFocus, GetKeyState, SetFocus, TrackMouseEvent, TME_HOVER, TME_LEAVE, TRACKMOUSEEVENT,
+    VIRTUAL_KEY, VK_ESCAPE, VK_RETURN, VK_SHIFT, VK_TAB,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, GetSystemMetrics,
-    GetWindowLongPtrW, GetWindowRect, GetWindowTextLengthW, GetWindowTextW, IsChild, IsZoomed,
-    LoadCursorW, MoveWindow, PostMessageW, RegisterClassExW, SendMessageW, SetForegroundWindow,
-    SetWindowLongPtrW, SetWindowTextW, ShowWindow, BM_GETCHECK, BM_SETCHECK, BS_AUTOCHECKBOX,
-    BS_PUSHBUTTON, CBS_DROPDOWNLIST, CB_ADDSTRING, CB_GETCURSEL, CB_GETDROPPEDSTATE, CB_SETCURSEL,
-    ES_AUTOHSCROLL, GWLP_USERDATA, HMENU, IDC_ARROW, MSG, OBJID_CLIENT, SM_CXSCREEN, SW_HIDE,
-    SW_SHOW, WINDOW_EX_STYLE, WINDOW_STYLE, WM_CLOSE, WM_COMMAND, WM_CTLCOLORBTN, WM_CTLCOLOREDIT,
-    WM_CTLCOLORLISTBOX, WM_CTLCOLORSTATIC, WM_DPICHANGED, WM_ERASEBKGND, WM_KEYDOWN, WM_NCDESTROY,
-    WM_NULL, WM_PAINT, WM_SETFONT, WM_SIZE, WNDCLASSEXW, WS_BORDER, WS_CAPTION, WS_CHILD, WS_POPUP,
-    WS_SYSMENU, WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
+    CallWindowProcW, CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, GetParent,
+    GetSystemMetrics, GetWindowLongPtrW, GetWindowRect, GetWindowTextLengthW, GetWindowTextW,
+    IsChild, IsZoomed, LoadCursorW, MoveWindow, PostMessageW, RegisterClassExW, SendMessageW,
+    SetForegroundWindow, SetWindowLongPtrW, SetWindowTextW, ShowWindow, BM_GETCHECK, BM_SETCHECK,
+    BS_AUTOCHECKBOX, BS_PUSHBUTTON, CBS_DROPDOWNLIST, CB_ADDSTRING, CB_GETCURSEL,
+    CB_GETDROPPEDSTATE, CB_SETCURSEL, ES_AUTOHSCROLL, GWLP_USERDATA, GWLP_WNDPROC, HMENU,
+    IDC_ARROW, MSG, OBJID_CLIENT, SM_CXSCREEN, SW_HIDE, SW_SHOW, WINDOW_EX_STYLE, WINDOW_STYLE,
+    WM_CLOSE, WM_COMMAND, WM_CTLCOLORBTN, WM_CTLCOLOREDIT, WM_CTLCOLORLISTBOX, WM_CTLCOLORSTATIC,
+    WM_DPICHANGED, WM_ERASEBKGND, WM_KEYDOWN, WM_NCDESTROY, WM_NULL, WM_PAINT, WM_SETFONT, WM_SIZE,
+    WNDCLASSEXW, WNDPROC, WS_BORDER, WS_CAPTION, WS_CHILD, WS_POPUP, WS_SYSMENU, WS_TABSTOP,
+    WS_VISIBLE, WS_VSCROLL,
 };
 
 /// 设置面板窗口类名。
@@ -92,6 +94,17 @@ const TOOLTIP_MAX_WIDTH: i32 = 320;
 
 // 浮窗圆角半径（96 DPI 基准，随 DPI 缩放）；最大化/全屏时复位为直角。
 const CORNER_RADIUS: i32 = 8;
+
+// 过渡动效时长令牌（毫秒，对齐 Win11 平滑过渡观感）。
+//
+// 当前消息循环尚未接入帧定时器，悬停背景与面板弹出为即时切换；下列时长先作为
+// 设计令牌沉淀，待后续接入动画帧循环后按令牌播放淡入 / 弹出渐变，不在此阶段空转。
+/// 控件悬停态背景淡入时长。
+#[allow(dead_code)]
+const HOVER_FADE_MS: u32 = 120;
+/// 设置面板弹出 / 收起过渡时长。
+#[allow(dead_code)]
+const PANEL_POPUP_MS: u32 = 150;
 
 /// 设置字段的控件类型。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -168,6 +181,7 @@ struct PanelTokens {
     accent: COLORREF,
     success: COLORREF,
     error: COLORREF,
+    hover: COLORREF,
 }
 
 impl PanelTokens {
@@ -176,13 +190,14 @@ impl PanelTokens {
         let dpi = if dpi == 0 { 96 } else { dpi };
         // 高对比度：纯黑底、纯白文字、高饱和强调色，编辑/下拉框与面板同底色，
         // 不使用柔和中间色，保证文字与控件边界可读。
-        let (background, surface, text, success, error) = if theme.high_contrast {
+        let (background, surface, text, success, error, hover) = if theme.high_contrast {
             (
                 COLORREF(0x0000_0000),
                 COLORREF(0x0000_0000),
                 COLORREF(0x00FF_FFFF),
                 rgb_to_colorref(0x007C_FF7C),
                 rgb_to_colorref(0x00FF_5C5C),
+                COLORREF(0x001A_1A1A),
             )
         } else {
             match theme.mode {
@@ -192,6 +207,7 @@ impl PanelTokens {
                     COLORREF(0x0020_2020),
                     rgb_to_colorref(0x0010_7C10),
                     rgb_to_colorref(0x00C4_2B1C),
+                    COLORREF(0x00E5_E5E5),
                 ),
                 ThemeMode::Dark => (
                     COLORREF(0x0020_2020),
@@ -199,6 +215,7 @@ impl PanelTokens {
                     COLORREF(0x00F0_F0F0),
                     rgb_to_colorref(0x006A_DC6A),
                     rgb_to_colorref(0x00FF_6347),
+                    COLORREF(0x002D_2D2D),
                 ),
             }
         };
@@ -215,6 +232,7 @@ impl PanelTokens {
             accent,
             success,
             error,
+            hover,
         }
     }
 
@@ -261,6 +279,9 @@ struct PanelState {
     font_owned: bool,
     background_brush: HBRUSH,
     surface_brush: HBRUSH,
+    hover_brush: HBRUSH,
+    save_button_hover: bool,
+    save_button_orig_proc: WNDPROC,
     tooltip_hwnd: HWND,
     _tooltip_texts: Vec<Box<[u16]>>,
 }
@@ -478,6 +499,18 @@ impl SettingsPanel {
                     return Err(err);
                 }
             };
+            let hover_brush = match create_panel_brush(tokens.hover) {
+                Ok(brush) => brush,
+                Err(err) => {
+                    if font_owned {
+                        let _ = DeleteObject(font);
+                    }
+                    let _ = DeleteObject(background_brush);
+                    let _ = DeleteObject(surface_brush);
+                    let _ = DestroyWindow(hwnd);
+                    return Err(err);
+                }
+            };
 
             let tooltip_hwnd = match create_control(
                 hinstance.into(),
@@ -534,6 +567,8 @@ impl SettingsPanel {
                 Some("Enter"),
             );
 
+            let save_button_orig_proc = subclass_save_button(save_button);
+
             let state = Box::into_raw(Box::new(PanelState {
                 fields: panel_fields,
                 save_button,
@@ -547,6 +582,9 @@ impl SettingsPanel {
                 font_owned,
                 background_brush,
                 surface_brush,
+                hover_brush,
+                save_button_hover: false,
+                save_button_orig_proc,
                 tooltip_hwnd,
                 _tooltip_texts: tooltip_texts,
             }));
@@ -720,10 +758,20 @@ impl SettingsPanel {
                     return Err(err);
                 }
             };
+            let new_hover = match create_panel_brush(tokens.hover) {
+                Ok(brush) => brush,
+                Err(err) => {
+                    let _ = DeleteObject(new_background);
+                    let _ = DeleteObject(new_surface);
+                    return Err(err);
+                }
+            };
             let old_background = std::mem::replace(&mut state.background_brush, new_background);
             let old_surface = std::mem::replace(&mut state.surface_brush, new_surface);
+            let old_hover = std::mem::replace(&mut state.hover_brush, new_hover);
             let _ = DeleteObject(old_background);
             let _ = DeleteObject(old_surface);
+            let _ = DeleteObject(old_hover);
             state.tokens = tokens;
 
             let _ = InvalidateRect(self.hwnd, None, true);
@@ -824,6 +872,64 @@ unsafe fn apply_corner_region(hwnd: HWND, radius: i32) {
         return;
     }
     let _ = SetWindowRgn(hwnd, region, TRUE);
+}
+
+/// 子类化保存按钮，拦截悬停 / 离开消息；返回按钮原窗口过程，供销毁前恢复。
+///
+/// 标准按钮把 `WM_MOUSEHOVER` / `WM_MOUSELEAVE` 发给自身过程，父窗口收不到，因此用经典
+/// 子类化替换按钮窗口过程，在子类过程里维护悬停态并触发重绘；其余消息原样转发原过程。
+#[allow(unsafe_code)]
+unsafe fn subclass_save_button(button: HWND) -> WNDPROC {
+    let orig = SetWindowLongPtrW(
+        button,
+        GWLP_WNDPROC,
+        save_button_subclass_proc as *const () as isize,
+    );
+    // SAFETY: 原值是按钮注册类的窗口过程地址，按 `WNDPROC` 语义还原；按钮在面板生命周期内
+    // 有效，销毁前会经 `WM_NCDESTROY` 恢复原过程，转发期间原过程始终有效。
+    let orig_proc: WNDPROC = std::mem::transmute(orig);
+    let mut track = TRACKMOUSEEVENT {
+        cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+        dwFlags: TME_HOVER | TME_LEAVE,
+        hwndTrack: button,
+        dwHoverTime: HOVER_DEFAULT,
+    };
+    let _ = TrackMouseEvent(&mut track);
+    orig_proc
+}
+
+/// 保存按钮子类窗口过程：维护悬停态并重绘，其余消息转发原过程。
+#[allow(unsafe_code)]
+unsafe extern "system" fn save_button_subclass_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    let parent = GetParent(hwnd).ok();
+    let state = parent
+        .map(|p| GetWindowLongPtrW(p, GWLP_USERDATA) as *mut PanelState)
+        .unwrap_or(std::ptr::null_mut());
+    match msg {
+        WM_MOUSEHOVER if !state.is_null() => {
+            (*state).save_button_hover = true;
+            let _ = InvalidateRect(hwnd, None, true);
+        }
+        WM_MOUSELEAVE if !state.is_null() => {
+            (*state).save_button_hover = false;
+            let _ = InvalidateRect(hwnd, None, true);
+        }
+        _ => {}
+    }
+    let orig = if state.is_null() {
+        None
+    } else {
+        (*state).save_button_orig_proc
+    };
+    match orig {
+        Some(proc) => CallWindowProcW(Some(proc), hwnd, msg, wparam, lparam),
+        None => DefWindowProcW(hwnd, msg, wparam, lparam),
+    }
 }
 
 #[allow(unsafe_code)]
@@ -1050,16 +1156,11 @@ unsafe fn relayout_for_dpi(
 }
 
 #[allow(unsafe_code)]
-unsafe fn control_color_brush(state: *mut PanelState, surface: bool) -> LRESULT {
+unsafe fn control_color_brush(state: *mut PanelState, brush: HBRUSH) -> LRESULT {
     if state.is_null() {
         return LRESULT(0);
     }
-    let state = &*state;
-    if surface {
-        LRESULT(state.surface_brush.0 as isize)
-    } else {
-        LRESULT(state.background_brush.0 as isize)
-    }
+    LRESULT(brush.0 as isize)
 }
 
 #[allow(unsafe_code)]
@@ -1092,17 +1193,24 @@ unsafe extern "system" fn panel_wndproc(
                 };
                 let _ = SetTextColor(hdc, text_color);
                 let _ = SetBkColor(hdc, state_ref.tokens.background);
-                return control_color_brush(state, false);
+                return control_color_brush(state, (*state).background_brush);
             }
             DefWindowProcW(hwnd, msg, wparam, lparam)
         }
         WM_CTLCOLORBTN => {
             let hdc = HDC(wparam.0 as *mut c_void);
+            let ctrl = HWND(lparam.0 as *mut c_void);
             if !state.is_null() && !hdc.is_invalid() {
                 let state_ref = &*state;
                 let _ = SetTextColor(hdc, state_ref.tokens.text);
+                let hover = state_ref.save_button_hover && ctrl == state_ref.save_button;
+                let brush = if hover {
+                    state_ref.hover_brush
+                } else {
+                    state_ref.background_brush
+                };
                 let _ = SetBkColor(hdc, state_ref.tokens.background);
-                return control_color_brush(state, false);
+                return control_color_brush(state, brush);
             }
             DefWindowProcW(hwnd, msg, wparam, lparam)
         }
@@ -1112,7 +1220,7 @@ unsafe extern "system" fn panel_wndproc(
                 let state_ref = &*state;
                 let _ = SetTextColor(hdc, state_ref.tokens.text);
                 let _ = SetBkColor(hdc, state_ref.tokens.surface);
-                return control_color_brush(state, true);
+                return control_color_brush(state, (*state).surface_brush);
             }
             DefWindowProcW(hwnd, msg, wparam, lparam)
         }
@@ -1122,7 +1230,7 @@ unsafe extern "system" fn panel_wndproc(
                 let state_ref = &*state;
                 let _ = SetTextColor(hdc, state_ref.tokens.text);
                 let _ = SetBkColor(hdc, state_ref.tokens.surface);
-                return control_color_brush(state, true);
+                return control_color_brush(state, (*state).surface_brush);
             }
             DefWindowProcW(hwnd, msg, wparam, lparam)
         }
@@ -1169,6 +1277,12 @@ unsafe extern "system" fn panel_wndproc(
             if !state.is_null() {
                 SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
                 let state = Box::from_raw(state);
+                // 销毁前恢复按钮原窗口过程，避免子类过程在按钮释放后被回调。
+                if !state.save_button.0.is_null() {
+                    if let Some(proc) = state.save_button_orig_proc {
+                        SetWindowLongPtrW(state.save_button, GWLP_WNDPROC, proc as usize as isize);
+                    }
+                }
                 if !state.tooltip_hwnd.0.is_null() {
                     let _ = DestroyWindow(state.tooltip_hwnd);
                 }
@@ -1177,6 +1291,7 @@ unsafe extern "system" fn panel_wndproc(
                 }
                 let _ = DeleteObject(state.background_brush);
                 let _ = DeleteObject(state.surface_brush);
+                let _ = DeleteObject(state.hover_brush);
                 drop(state);
             }
             LRESULT(0)
@@ -1398,6 +1513,32 @@ mod tests {
             12,
             "144 DPI 下圆角半径按比例放大"
         );
+    }
+
+    #[test]
+    fn hover_tokens_distinguish_states_and_motion_durations_are_reasonable() {
+        let light = PanelTokens::for_theme(Theme::new(ThemeMode::Light, 0x11_22_33), 96);
+        let dark = PanelTokens::for_theme(Theme::new(ThemeMode::Dark, 0x11_22_33), 96);
+        let contrast =
+            PanelTokens::for_theme(Theme::with_contrast(ThemeMode::Light, 0x0078D4, true), 96);
+
+        assert_ne!(light.hover, dark.hover, "深浅主题悬停背景应不同");
+        assert_ne!(
+            light.hover, light.background,
+            "浅色主题悬停背景应区别于面板背景"
+        );
+        assert_ne!(
+            dark.hover, dark.background,
+            "深色主题悬停背景应区别于面板背景"
+        );
+        assert_ne!(
+            contrast.hover, contrast.background,
+            "高对比主题悬停背景仍须与纯黑底区分"
+        );
+
+        // 预留动效时长：对齐 Win11 平滑过渡，落在短促区间内，待帧循环接入后播放。
+        assert!((0..=500).contains(&HOVER_FADE_MS));
+        assert!((0..=500).contains(&PANEL_POPUP_MS));
     }
 
     #[test]
