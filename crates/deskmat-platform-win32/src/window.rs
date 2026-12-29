@@ -11,6 +11,9 @@ use std::sync::{Arc, Mutex};
 use std::thread::ThreadId;
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::Win32::Graphics::Dwm::{
+    DwmSetWindowAttribute, DWMSBT_TRANSIENTWINDOW, DWMWA_SYSTEMBACKDROP_TYPE,
+};
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, CreateSolidBrush, DeleteObject, EndPaint, FillRect, InvalidateRect, PAINTSTRUCT,
 };
@@ -31,13 +34,15 @@ const EX_STYLE: WINDOW_EX_STYLE = WINDOW_EX_STYLE(
         | windows::Win32::UI::WindowsAndMessaging::WS_EX_NOACTIVATE.0,
 );
 
-/// 主栏皮肤令牌，配色对齐 Win11 任务栏（浅色模式下为浅灰白亚克力的纯色兜底）。
+/// 主栏皮肤令牌，配色对齐 Win11 任务栏（浅色/深色两套）。
 ///
-/// `separator` 已用于栏体与桌面交界侧的轮廓线；`foreground` / `hover` 为后续图标列与悬停态预留。
+/// 栏体背景走 Desktop Acrylic 合成透出壁纸；`background` 仅作为合成背景
+/// 不可用时的纯色兜底，以及亚克力色调的参考基色。`separator` 用于栏体与
+/// 桌面交界侧轮廓线；`foreground` / `hover` 为后续图标列与悬停态预留。
 #[allow(dead_code)]
 #[derive(Debug, Clone, Copy)]
 struct BarTokens {
-    /// 栏体背景。
+    /// 栏体背景兜底色（亚克力不可用时填充）。
     background: COLORREF,
     /// 图标 / 前景文字。
     foreground: COLORREF,
@@ -73,6 +78,23 @@ fn rgb(rgb: u32) -> COLORREF {
     COLORREF(((rgb & 0xFF) << 16) | (rgb & 0xFF00) | ((rgb >> 16) & 0xFF))
 }
 
+/// 为窗口启用 Desktop Acrylic（桌面亚克力）合成背景，材质对齐 Win11 任务栏。
+///
+/// 返回 DWM 调用是否成功；失败时窗口过程回退纯色兜底填充，不报错中断启动。
+#[allow(unsafe_code)]
+unsafe fn enable_desktop_acrylic(hwnd: HWND) -> bool {
+    // SAFETY: hwnd 由调用方保证有效；`backdrop` 为局部枚举值，下面传入的
+    // 指针指向其内存，大小与类型一致。
+    let backdrop = DWMSBT_TRANSIENTWINDOW;
+    DwmSetWindowAttribute(
+        hwnd,
+        DWMWA_SYSTEMBACKDROP_TYPE,
+        &backdrop as *const _ as *const core::ffi::c_void,
+        std::mem::size_of_val(&backdrop) as u32,
+    )
+    .is_ok()
+}
+
 /// 窗口交互事件：由窗口过程写入，UI 线程消息循环在每轮开头取走处理。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WindowEvent {
@@ -106,10 +128,12 @@ impl WindowEvents {
 /// 每个边栏窗口在 `GWLP_USERDATA` 中挂接的窗口过程状态。
 struct WindowProcState {
     events: WindowEvents,
-    /// 栏体背景色（GDI COLORREF，存为 u32）。
+    /// 栏体背景色（GDI COLORREF，存为 u32，亚克力不可用时兜底填充）。
     background: AtomicU32,
     /// 栏体与桌面交界侧的分隔线颜色（GDI COLORREF，存为 u32）。
     separator: AtomicU32,
+    /// Desktop Acrylic 合成背景是否启用成功；失败时回退纯色兜底填充。
+    backdrop: AtomicBool,
 }
 
 /// Win32 窗口实现。
@@ -172,10 +196,12 @@ impl Win32Window {
                 HINSTANCE::from(hinstance),
                 None,
             ))?;
+            let backdrop = enable_desktop_acrylic(hwnd);
             let state = Box::into_raw(Box::new(WindowProcState {
                 events: events.clone(),
                 background: AtomicU32::new(background),
                 separator: AtomicU32::new(separator),
+                backdrop: AtomicBool::new(backdrop),
             }));
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, state as isize);
             Ok((
@@ -318,10 +344,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             let mut ps = PAINTSTRUCT::default();
             let hdc = BeginPaint(hwnd, &mut ps);
             if !hdc.is_invalid() {
-                let background = if state.is_null() {
-                    rgb(0xF3_F3F3).0
+                let backdrop = if state.is_null() {
+                    false
                 } else {
-                    (*state).background.load(Ordering::Acquire)
+                    (*state).backdrop.load(Ordering::Acquire)
                 };
                 let separator = if state.is_null() {
                     rgb(0xDA_DADA).0
@@ -330,10 +356,18 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 };
                 let mut rc = RECT::default();
                 let _ = GetClientRect(hwnd, &mut rc);
-                let brush = CreateSolidBrush(COLORREF(background));
-                if !brush.is_invalid() {
-                    let _ = FillRect(hdc, &rc, brush);
-                    let _ = DeleteObject(brush);
+                // 亚克力合成成功时不铺不透明底色，留出合成层透出壁纸；失败时用兜底纯色填充。
+                if !backdrop {
+                    let background = if state.is_null() {
+                        rgb(0xF3_F3F3).0
+                    } else {
+                        (*state).background.load(Ordering::Acquire)
+                    };
+                    let brush = CreateSolidBrush(COLORREF(background));
+                    if !brush.is_invalid() {
+                        let _ = FillRect(hdc, &rc, brush);
+                        let _ = DeleteObject(brush);
+                    }
                 }
                 // 左缘是与桌面交界侧：浅色 / 浅色壁纸背景对比偏弱时，靠这条分隔线勾勒栏体轮廓。
                 let sep_brush = CreateSolidBrush(COLORREF(separator));

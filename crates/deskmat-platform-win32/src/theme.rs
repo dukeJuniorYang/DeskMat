@@ -41,17 +41,15 @@ impl RegistryThemeSource {
 
     /// 从注册表读取当前主题。
     ///
-    /// 深浅模式优先按壁纸明暗采样；壁纸缺失或解码失败时，回退系统
-    /// `SystemUsesLightTheme` 注册表值，保证无壁纸环境仍可确定模式。
+    /// 深浅模式跟随系统 `SystemUsesLightTheme`，与 Win11 任务栏同源；
+    /// 任务栏本身不按壁纸明暗变色，因此这里也不以壁纸亮度覆盖系统模式。
     fn read_theme() -> Theme {
-        let mode = crate::wallpaper::wallpaper_mode().unwrap_or_else(|| {
-            let light = read_dword(PERSONALIZE_SUBKEY, LIGHT_THEME_VALUE).unwrap_or(0);
-            if light == 1 {
-                ThemeMode::Light
-            } else {
-                ThemeMode::Dark
-            }
-        });
+        let light = read_dword(PERSONALIZE_SUBKEY, LIGHT_THEME_VALUE).unwrap_or(0);
+        let mode = if light == 1 {
+            ThemeMode::Light
+        } else {
+            ThemeMode::Dark
+        };
         let accent = read_dword(DWM_SUBKEY, ACCENT_COLOR_VALUE).unwrap_or(0x00_78_D4);
         Theme::new(mode, accent)
     }

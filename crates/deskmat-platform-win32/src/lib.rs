@@ -9,7 +9,6 @@
 //! | [`appbar`] | [`deskmat_core::appbar::AppBarHost`] |
 //! | [`window`] | [`deskmat_core::surface::Surface`] |
 //! | [`theme`] | [`deskmat_core::theme::ThemeSource`] |
-//! | [`wallpaper`] | 壁纸明暗采样（主题模式输入，失败回退系统主题） |
 //! | [`dispatcher`] | [`deskmat_core::dispatch::UiDispatcher`] |
 //! | [`single_instance`] | [`deskmat_core::single_instance::SingleInstanceGuard`] / [`deskmat_core::single_instance::IntentForwarder`] |
 //! | [`dialog`] | 原生消息框（面向用户提示） |
@@ -38,7 +37,6 @@ pub mod settings_panel;
 pub mod single_instance;
 pub mod theme;
 pub mod time;
-pub mod wallpaper;
 pub mod window;
 
 /// 串行化创建顶层窗口的平台单测，避免并行测试相互抢占前台窗口与焦点。
