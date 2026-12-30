@@ -122,10 +122,10 @@
 | B5.3 安全模式恢复 | `mark_normal_run` 清零计数；启动判定就位 | 禁用问题插件动作属 C/D 层，阻塞 A1 / 运行时 |
 | C1.1 清单 schema 版本 | `manifest_version` + `MANIFEST_SCHEMA_VERSION`，拒绝未知版本 | shell 原始 JSON DTO 解析补全 |
 | C1.2 必填字段校验 | `validate` 汇总缺失字段逐项列出 | shell 缺字段解析补全 |
-| C2.1 权限集中检查点 | `PermissionAuthorizer::authorize` 唯一端口 | 运行时调用路径接入 |
-| C2.2 未授权拒绝 | `PermissionDecision::Denied`，映射 `PermissionDenied` | 运行时接入后验证不崩溃 |
-| C2.3 拒绝不重复弹窗 | `PermissionState::Denied` 粘性 | 弹窗触发随 UI 接入 |
-| C2.4 权限可撤销 | `revoke` 立即清除状态 | 撤销后即时生效联动随 UI / 运行时 |
+| C2.1 权限集中检查点 | `PermissionAuthorizer::authorize` 唯一端口；shell `HostPluginContext` 四个对外能力转发点（notify/badge/progress/preview.actions）均经 `allowed` 判定，无私自绕过路径 | 授权入口编排方法随 R2 UI 弹窗接入 |
+| C2.2 未授权拒绝 | 未声明 / 未授予判定 `PermissionDecision::Denied`；跨边界按 ADR-0007 best-effort 空操作，不回 guest 错误，插件不崩溃 | 真实 guest 未授权调用路径复测随运行时接线 |
+| C2.3 拒绝不重复弹窗 | `PermissionState::Denied` 粘性，`deny` 后直接拒绝、不再询问 | 弹窗触发随 UI 接入 |
+| C2.4 权限可撤销 | `revoke` 立即清除状态、回到 Unknown；上下文转发器 `revoke` 委托就位 | 撤销后即时生效联动随 UI / 运行时 |
 | C3.1 钩子齐全 | `Plugin` trait 含 activate/deactivate/on_suspend/on_resume/on_config_changed/on_theme_changed；注册表已提供次要钩子批量派发与 `ThemeChanged` 事件联动；App 状态机启动进入 Running、监听 `WM_POWERBROADCAST` 在挂起/恢复转换时触发 `on_suspend`/`on_resume`；WASM 侧已转发 `on_suspend` / `on_resume` / `on_config_changed` / `on_theme_changed` 到 guest 可选导出（缺导出空操作、陷阱归 `Error::Plugin`、配置变更带 presence 位编码），WAT 与生产适配器端到端单测覆盖 | — |
 | C3.2 钩子有超时 | `HOOK_TIMEOUT` 5s 常量 | 中断计时随运行时 |
 | C3.3 钩子失败可观测 | `HookFailure` 承载 id/钩子名/错误与 `HookFailureCategory` 类别（Timeout/Plugin/InvalidState/PermissionDenied/InvalidArgument/Other，由 core `Error` 归类）；激活/停用/事件/次要钩子批量派发均归集失败并在 App 泵落告警，日志携 `plugin_id`/`hook`/`category`/`error`/`elapsed_ms` | 钩子超时中断计时随运行时挂载（C3.2） |

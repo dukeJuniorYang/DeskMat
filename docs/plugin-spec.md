@@ -28,6 +28,23 @@
 > shell 读取清单后映射为 core `Manifest`；字段缺失 / 非法记入 `LoadFailure.issues`。
 > 目录布局与安装格式见 [ADR-0005](adr/0005-plugin-directory-layout.md)。
 
+### 能力（权限）名表
+
+`capabilities` 为授权候选；所有敏感能力调用经同一权限检查点判定，业务侧不得绕过。
+
+| 能力名 | 对应上下文方法 | 说明 | v0.1 口径 |
+|---|---|---|---|
+| `notify` | `notify` | 系统通知 | 未授予则不投递（no-op） |
+| `badge` | `set_badge` | 图标徽标数字 | 未授予则不更新 |
+| `progress` | `set_progress` | 图标进度 | 未授予则不更新 |
+| `preview.actions` | `set_preview_actions` | 悬停预览按钮组 | 未授予则不注册 |
+| `storage.read` | 私有存储读 | 预留 | 私有存储默认放行，不挂能力门 |
+| `storage.write` | 私有存储写 / 删 | 预留 | 同上，边界由命名空间隔离与配额约束 |
+| `clipboard.read` | 剪贴板读 | 预留 | 暂无对应宿主方法 |
+
+- **判定语义**：`request_capability(name)` 返回 `bool`（已授予 `true`，未声明 / 未授予 / 已撤销 `false`）；void 能力未授权按 best-effort 空操作处理，不向 guest 返回错误（ADR-0007）。
+- **拒绝粘性**：被拒绝的能力后续不再重复询问；撤销后立即回到未授予状态。授权弹窗触发随 UI 层接入。
+
 ## 2. 兼容规则（SemVer 判定）
 
 判定函数：`SemVer::satisfied_by(host)`，规则与 core 实现一致：
