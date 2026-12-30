@@ -68,6 +68,7 @@
 
 ### 变更
 
+- **xtask（指标基线骨架）**：新增 `checks/limits.rs` 固化覆盖率 / 性能 / 体积阈值常量（core 行覆盖 ≥80%、冷启动 P90 ≤500ms、空闲常驻 ≤80MiB、release 体积 +10% 告警，口径对应 G2.1/G6.1/G6.2/H6.1）；`coverage` / `perf` / `size` 子命令由通用占位升级为独立预留检查，本地可跑退出成功，`size` 只读统计现有 release 产物大小。llvm-cov 采集、真实进程采样与体积基线快照待 R3/发布阶段接入判定，当前不阻断门禁。
 - **工程化追溯对齐**：README 公开 API 基线数更正为 1084 符号，Gitee Linux 门禁清单补齐依赖白名单 / 分层边界口径；`.gitee/workflows/ci.yml` 注释的 Windows 全量兜底命令补 `cargo xtask boundary`，与 `gate` 实际步骤对齐；台账 / roadmap / sdlc 单测计数与 API 基线同步实测值（core 151 · platform 25 + 契约 3 · wasm 60 · shell 81，API 1084）。无代码行为变更。
 - **plugin-wasm / shell（未授权复测与存储目录隔离补强）**：组件路径测试态装配状态补拒绝模式，复刻装配层 `HostPluginContext` 对外能力门语义；真实 Rust guest-hello 在拒绝模式激活复测：通知 / 徽标等对外能力不落地、不 trap，私有存储豁免能力门仍可往返。shell `FilePluginStorage` 补文件系统级目录落位断言：写入数据只落本插件专属目录，跨命名空间目录不出现该文件。plugin-wasm 60、shell 81 项单测与全量 gate 通过，core API 基线 1084 不变。
 - **plugin-wasm（生产 WIT 契约核对与 record 校验补强）**：三方核对 core `PluginContext`/`PluginStorage` 方法 ↔ WIT `host` 函数 ↔ 组件适配器 `Host` 实现，8 个 host 导入一一对应、无未覆盖方法；`plugin-event` / `config-change` record 字段映射（`old_value`→`old`、`new_value`→`new`）核对一致。错误类型按 ADR-0007 方案 A 显式不定义 `result<_, E>` 与 WIT 错误枚举（非缺漏）。`bindings.rs` 编译期契约测试补强：两类 record 的 `Clone` 派生可用、`ConfigChange` 两个 `option<string>` 覆盖旧值存在/新值清除与旧值缺失/新值写入对称形态，按字段逐值比对（bindgen 生成 record 不派生 `PartialEq`）。WIT 注释固化 core↔WIT 覆盖对照与错误契约口径。

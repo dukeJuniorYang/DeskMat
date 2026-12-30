@@ -114,6 +114,9 @@ cargo xtask api         # 公开 API 基线比对；--update 刷新 api.txt
 cargo xtask deps        # 依赖白名单与数量门禁
 cargo xtask boundary   # 分层内部依赖方向门禁
 cargo xtask features    # 特性组合编译门禁
+cargo xtask coverage    # （预留）core 覆盖率 ≥80% 门禁，采集待 R3
+cargo xtask perf        # （预留）冷启动 P90 ≤500ms / 空闲 ≤80MiB 基线
+cargo xtask size        # （预留）release 产物体积 +10% 告警线
 ```
 
 等价的底层 cargo 命令：

@@ -77,7 +77,7 @@
 - `[x]` 工程入口：`xtask` 统一 `gate`/`gate-core`/`api`/`deps`/`boundary`/`features`，子进程环境剥离；`dist`/`installer`/`sign` 为预留占位（H3.1）。
 - `[x]` 日志与配置：tracing 门面 + JSONL 落盘轮转；配置 schema 校验；测试目录与 feature 组合（no-default/all-features）门禁。
 - `[ ]` Windows 全量构建 CI：自托管 agent 注册（#28 需 `hostGroupID`），流水线实跑 API 比对、失败阻断、全量构建（H2.2/H4.1/H4.2，挂 R3）。
-- `[~]` 基线命令骨架：覆盖率 / 性能 / 体积基线先在本地可跑，接 CI 前不阻塞开发（G2.1/G6.1/G6.2/H6.1）。
+- `[~]` 基线命令骨架：`coverage` / `perf` / `size` 预留命令本地可跑退出成功，阈值固化为 xtask 常量（core 覆盖 ≥80%、冷启动 P90 ≤500ms、空闲 ≤80MiB、体积 +10%）；采集工具 / 进程采样 / 体积基线快照接 CI 前不阻塞开发（G2.1/G6.1/G6.2/H6.1）。
 
 ## 阶段 5 · 迭代功能实现（垂直切片）
 
