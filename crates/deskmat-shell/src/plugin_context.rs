@@ -14,6 +14,8 @@ use deskmat_core::permission::{
 use deskmat_core::plugin::{PluginContext, PluginStorage};
 use std::sync::{Arc, Mutex};
 
+use crate::permission_store::PermissionStore;
+
 /// 能力名：系统通知（对应 [`PluginContext::notify`]）。
 const CAP_NOTIFY: &str = "notify";
 /// 能力名：图标徽标（对应 [`PluginContext::set_badge`]）。
@@ -39,19 +41,22 @@ pub struct HostPluginContext {
     authorizer: Option<SharedAuthorizer>,
     /// 未知状态下的授权询问器；未装配时首次询问直接按拒绝兜底（C2.2）。
     prompter: Option<Arc<dyn PermissionPrompter>>,
+    /// 授权状态持久化句柄；未装配时授权状态仅内存态（B6.5）。
+    permissions: Option<Arc<PermissionStore>>,
 }
 
 // 授权状态查询 / 授予 / 拒绝 / 撤销端口供后续设置面板（B6.4）逐项查看与撤销接线；
 // 本轮面板动态列表 UI 后置，这些端口先经状态机与注册表编排单测覆盖，暂未被生产路径调用。
 #[allow(dead_code)]
 impl HostPluginContext {
-    /// 用私有存储、可选授权检查点与可选询问器构造转发器。
+    /// 用私有存储、可选授权检查点、可选询问器与可选持久化句柄构造转发器。
     pub fn new(
         plugin_id: String,
         plugin_name: String,
         storage: Box<dyn PluginStorage>,
         authorizer: Option<SharedAuthorizer>,
         prompter: Option<Arc<dyn PermissionPrompter>>,
+        permissions: Option<Arc<PermissionStore>>,
     ) -> Self {
         Self {
             plugin_id,
@@ -59,6 +64,7 @@ impl HostPluginContext {
             storage,
             authorizer,
             prompter,
+            permissions,
         }
     }
 
@@ -86,14 +92,24 @@ impl HostPluginContext {
                     PromptDecision::Allowed => {
                         // 已在上面判定为已声明；授予失败不改变拒绝兜底。
                         let _ = guard.grant(capability);
+                        self.record_permission(capability, PermissionState::Granted);
                         true
                     }
                     PromptDecision::Denied => {
                         guard.deny(capability);
+                        self.record_permission(capability, PermissionState::Denied);
                         false
                     }
                 }
             }
+        }
+    }
+
+    /// 把最新授权状态记入持久化句柄并回写文件；未装配句柄时为纯内存态。
+    fn record_permission(&self, capability: &str, state: PermissionState) {
+        if let Some(store) = self.permissions.as_ref() {
+            store.record(&self.plugin_id, capability, state);
+            store.persist();
         }
     }
 
@@ -268,6 +284,7 @@ mod tests {
             Box::new(MemoryStorage(BTreeMap::new())),
             Some(authorizer),
             prompter,
+            None,
         )
     }
 
@@ -277,6 +294,7 @@ mod tests {
             "test-plugin".to_owned(),
             "测试插件".to_owned(),
             Box::new(MemoryStorage(BTreeMap::new())),
+            None,
             None,
             None,
         );

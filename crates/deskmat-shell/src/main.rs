@@ -15,6 +15,7 @@ mod i18n;
 mod log;
 mod optional;
 mod permission_prompt;
+mod permission_store;
 mod plugin_context;
 mod plugin_dirs;
 mod plugin_factory;
@@ -131,12 +132,16 @@ fn run(messages: &i18n::Messages) -> deskmat_core::error::Result<()> {
     let data_root = plugin_dirs::resolve_data_root();
     let plugin_report =
         plugin_loader::scan_plugins(&plugin_root, &plugin_loader::current_host_version());
-    // C2.2：首次调用未授权能力时，由原生弹窗询问；授权决策走内存状态机，本轮不落盘。
+    // C2.2：首次调用未授权能力时，由原生弹窗询问；授权状态经持久化句柄落盘，重启读回（B6.5）。
     let prompter: Arc<dyn PermissionPrompter> = Arc::new(NativePermissionPrompter);
-    let mut registry = plugin_registry::PluginRegistry::from_report_with_prompter(
+    let permissions = Arc::new(permission_store::PermissionStore::open(
+        permission_store::resolve_permissions_path(),
+    ));
+    let mut registry = plugin_registry::PluginRegistry::from_report_with_permissions(
         plugin_report,
         &data_root,
         Some(prompter),
+        Some(permissions),
     );
 
     // 分层分流：L1 WASM 经工厂装配；L0 声明式纯数据、L2/L3 进程 IPC 层预留，本次不构造

@@ -100,6 +100,17 @@ impl MemoryAuthorizer {
             state: BTreeMap::new(),
         }
     }
+
+    /// 导出当前非缺省（非 [`PermissionState::Unknown`]）的能力状态快照，供持久化层回写。
+    ///
+    /// 纯只读决策导出；`Unknown` 缺省不落盘，重启后按未授予处理。
+    pub fn snapshot(&self) -> BTreeMap<String, PermissionState> {
+        self.state
+            .iter()
+            .filter(|(_, state)| **state != PermissionState::Unknown)
+            .map(|(capability, state)| (capability.clone(), *state))
+            .collect()
+    }
 }
 
 impl PermissionAuthorizer for MemoryAuthorizer {
@@ -190,5 +201,22 @@ mod tests {
         let mut authorizer = MemoryAuthorizer::new(vec!["clipboard.read".to_string()]);
         assert!(authorizer.grant("storage.write").is_err());
         assert!(!authorizer.authorize("storage.write").is_allowed());
+    }
+
+    #[test]
+    fn snapshot_excludes_unknown_and_revoked() {
+        let mut authorizer = MemoryAuthorizer::new(vec!["notify".to_string(), "badge".to_string()]);
+        assert!(authorizer.snapshot().is_empty(), "缺省状态不应进入快照");
+
+        assert!(authorizer.grant("notify").is_ok());
+        authorizer.deny("badge");
+        let snapshot = authorizer.snapshot();
+        assert_eq!(snapshot.get("notify"), Some(&PermissionState::Granted));
+        assert_eq!(snapshot.get("badge"), Some(&PermissionState::Denied));
+
+        authorizer.revoke("notify");
+        let snapshot = authorizer.snapshot();
+        assert!(!snapshot.contains_key("notify"), "撤销后回到缺省，不进快照");
+        assert_eq!(snapshot.get("badge"), Some(&PermissionState::Denied));
     }
 }

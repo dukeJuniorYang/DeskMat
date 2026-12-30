@@ -18,6 +18,7 @@ use deskmat_core::plugin::{
 };
 use deskmat_core::scheduler::{ScheduledJob, Scheduler, TaskId};
 
+use crate::permission_store::PermissionStore;
 use crate::plugin_context::{HostPluginContext, SharedAuthorizer};
 use crate::plugin_storage::FilePluginStorage;
 
@@ -126,6 +127,8 @@ fn record_load_to_activate(
 pub struct PluginRegistry {
     entries: Vec<RegistryEntry>,
     failures: Vec<LoadFailure>,
+    /// 授权状态持久化句柄；`None` 时为纯内存模式（测试 / 未装配落盘）。
+    permissions: Option<Arc<PermissionStore>>,
 }
 
 // 授权编排端口（授予 / 撤销 / 状态查询 / 已授列表）供后续设置面板（B6.4）接线；
@@ -134,10 +137,10 @@ pub struct PluginRegistry {
 impl PluginRegistry {
     /// 由扫描报告构建注册表：成功条目各建命名空间存储与 owned 上下文转发器，失败条目原样保留。
     ///
-    /// 不装配授权询问器，能力首次访问按拒绝兜底（deny-by-default）；生产装配经
-    /// [`Self::from_report_with_prompter`] 注入原生弹窗询问器。
+    /// 不装配授权询问器与持久化句柄，能力首次访问按拒绝兜底（deny-by-default）；生产装配经
+    /// [`Self::from_report_with_prompter`] / [`Self::from_report_with_permissions`] 注入。
     pub fn from_report(report: LoadReport, data_root: &Path) -> Self {
-        Self::from_report_with_prompter(report, data_root, None)
+        Self::from_report_with_permissions(report, data_root, None, None)
     }
 
     /// 同 [`Self::from_report`]，额外注入授权询问器（C2.2 首次询问弹窗）。
@@ -146,6 +149,20 @@ impl PluginRegistry {
         data_root: &Path,
         prompter: Option<Arc<dyn PermissionPrompter>>,
     ) -> Self {
+        Self::from_report_with_permissions(report, data_root, prompter, None)
+    }
+
+    /// 同 [`Self::from_report_with_prompter`]，额外注入授权状态持久化句柄（B6.5 重启读回）。
+    pub fn from_report_with_permissions(
+        report: LoadReport,
+        data_root: &Path,
+        prompter: Option<Arc<dyn PermissionPrompter>>,
+        permissions: Option<Arc<PermissionStore>>,
+    ) -> Self {
+        let initial = permissions
+            .as_ref()
+            .map(|store| store.snapshot())
+            .unwrap_or_default();
         let entries = report
             .loaded
             .into_iter()
@@ -154,10 +171,22 @@ impl PluginRegistry {
                 let storage = FilePluginStorage::new(data_root, &namespace);
                 // 权限决策模型按清单声明能力装配；未授予前一律拒绝（C2.2 deny-by-default）。
                 // 检查点与上下文共享同一 `Arc<Mutex<..>>`，上下文交出适配器后编排层仍可撤销。
-                let authorizer: SharedAuthorizer = Arc::new(Mutex::new(Box::new(
-                    MemoryAuthorizer::new(manifest.capabilities.clone()),
-                )
-                    as Box<dyn PermissionAuthorizer>));
+                let mut authorizer_inner = MemoryAuthorizer::new(manifest.capabilities.clone());
+                // 回读落盘的非缺省授权状态；清单已移除的旧能力灌入授予时被声明校验拒绝，拒绝不校验。
+                if let Some(caps) = initial.get(&manifest.id) {
+                    for (capability, state) in caps {
+                        match state {
+                            PermissionState::Granted => {
+                                let _ = authorizer_inner.grant(capability);
+                            }
+                            PermissionState::Denied => authorizer_inner.deny(capability),
+                            PermissionState::Unknown => {}
+                        }
+                    }
+                }
+                let authorizer: SharedAuthorizer = Arc::new(Mutex::new(
+                    Box::new(authorizer_inner) as Box<dyn PermissionAuthorizer>
+                ));
                 // 上下文转发器持有同一命名空间的私有存储实例；与上面的诊断存储共享磁盘目录，
                 // 各自不持有内存缓存，读写直接落盘。
                 let context = Box::new(HostPluginContext::new(
@@ -166,6 +195,7 @@ impl PluginRegistry {
                     Box::new(FilePluginStorage::new(data_root, &namespace)),
                     Some(authorizer.clone()),
                     prompter.clone(),
+                    permissions.clone(),
                 ));
                 RegistryEntry {
                     manifest,
@@ -181,6 +211,7 @@ impl PluginRegistry {
         Self {
             entries,
             failures: report.failed,
+            permissions,
         }
     }
 
@@ -221,7 +252,12 @@ impl PluginRegistry {
         let mut guard = authorizer
             .lock()
             .map_err(|_| deskmat_core::error::Error::InvalidState("权限检查点锁定中毒".into()))?;
-        guard.grant(capability)
+        guard.grant(capability)?;
+        if let Some(store) = self.permissions.as_ref() {
+            store.record(id, capability, PermissionState::Granted);
+            store.persist();
+        }
+        Ok(())
     }
 
     /// 撤销指定插件的能力（C2.4 立即回到 `Unknown`，下次访问重新判定）。
@@ -230,6 +266,10 @@ impl PluginRegistry {
             if let Ok(mut guard) = authorizer.lock() {
                 guard.revoke(capability);
             }
+        }
+        if let Some(store) = self.permissions.as_ref() {
+            store.record(id, capability, PermissionState::Unknown);
+            store.persist();
         }
     }
 
@@ -1581,6 +1621,68 @@ mod tests {
         // 未登记 id 兜底为错误 / 空列表。
         assert!(registry.grant_capability("missing", "notify").is_err());
         assert!(registry.granted_capabilities("missing").is_empty());
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    fn report_with_clock() -> LoadReport {
+        let mut report = LoadReport::new();
+        let with_caps = Manifest::new("clock", "时钟", "1.0.0", "icon.png")
+            .with_capabilities(vec!["notify".to_string(), "badge".to_string()]);
+        report.push(LoadOutcome::Loaded(with_caps));
+        report
+    }
+
+    #[test]
+    fn persisted_grants_survive_registry_rebuild() {
+        let root = test_dir("perm-persist");
+        let perm_path = root.join("permissions.json");
+
+        // 首次装配并授予 notify，授权状态落盘。
+        let store = Arc::new(PermissionStore::open(perm_path.clone()));
+        let mut registry = PluginRegistry::from_report_with_permissions(
+            report_with_clock(),
+            &root,
+            None,
+            Some(store),
+        );
+        assert!(registry.grant_capability("clock", "notify").is_ok());
+        assert_eq!(
+            registry.capability_state("clock", "notify"),
+            PermissionState::Granted
+        );
+
+        // 模拟重启：全新句柄从落盘文件读回，新注册表装配后授权保持 Granted。
+        let reopened = Arc::new(PermissionStore::open(perm_path.clone()));
+        let mut registry2 = PluginRegistry::from_report_with_permissions(
+            report_with_clock(),
+            &root,
+            None,
+            Some(reopened),
+        );
+        assert_eq!(
+            registry2.capability_state("clock", "notify"),
+            PermissionState::Granted
+        );
+        assert_eq!(
+            registry2.granted_capabilities("clock"),
+            vec!["notify".to_string()]
+        );
+
+        // 撤销后再次重建：回到 Unknown，快照条目被清除。
+        registry2.revoke_capability("clock", "notify");
+        let reverted = Arc::new(PermissionStore::open(perm_path.clone()));
+        let registry3 = PluginRegistry::from_report_with_permissions(
+            report_with_clock(),
+            &root,
+            None,
+            Some(reverted),
+        );
+        assert_eq!(
+            registry3.capability_state("clock", "notify"),
+            PermissionState::Unknown
+        );
+        assert!(registry3.granted_capabilities("clock").is_empty());
 
         let _ = fs::remove_dir_all(&root);
     }

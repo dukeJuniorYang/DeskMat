@@ -834,6 +834,8 @@ pub fn deskmat_core::permission::MemoryAuthorizer::revoke(&mut self, &str)
 pub fn deskmat_core::permission::MemoryAuthorizer::revoke(&mut self, &str)
 pub fn deskmat_core::permission::MemoryAuthorizer::revoke(&mut self, &str)
 pub fn deskmat_core::permission::MemoryAuthorizer::revoke(&mut self, &str)
+pub fn deskmat_core::permission::MemoryAuthorizer::snapshot(&self) -> alloc::collections::btree::map::BTreeMap<alloc::string::String, deskmat_core::permission::PermissionState>
+pub fn deskmat_core::permission::MemoryAuthorizer::snapshot(&self) -> alloc::collections::btree::map::BTreeMap<alloc::string::String, deskmat_core::permission::PermissionState>
 pub fn deskmat_core::permission::MemoryAuthorizer::state(&self, &str) -> deskmat_core::permission::PermissionState
 pub fn deskmat_core::permission::MemoryAuthorizer::state(&self, &str) -> deskmat_core::permission::PermissionState
 pub fn deskmat_core::permission::MemoryAuthorizer::state(&self, &str) -> deskmat_core::permission::PermissionState
