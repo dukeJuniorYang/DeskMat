@@ -8,8 +8,11 @@
 //! 语义；core `Plugin::activate` 借用参数的收敛见 ADR-0006 §5。
 
 use deskmat_core::error::Result;
-use deskmat_core::permission::PermissionAuthorizer;
+use deskmat_core::permission::{
+    PermissionAuthorizer, PermissionPrompter, PermissionState, PromptDecision,
+};
 use deskmat_core::plugin::{PluginContext, PluginStorage};
+use std::sync::{Arc, Mutex};
 
 /// 能力名：系统通知（对应 [`PluginContext::notify`]）。
 const CAP_NOTIFY: &str = "notify";
@@ -20,58 +23,117 @@ const CAP_PROGRESS: &str = "progress";
 /// 能力名：悬停预览按钮组（对应 [`PluginContext::set_preview_actions`]）。
 const CAP_PREVIEW_ACTIONS: &str = "preview.actions";
 
+/// 共享授权检查点：上下文交出适配器后，注册表条目仍持同一实例供编排层撤销 / 查询。
+pub(crate) type SharedAuthorizer = Arc<Mutex<Box<dyn PermissionAuthorizer>>>;
+
 /// 装配层宿主上下文转发器：按插件持有私有存储与（可选）授权检查点。
 pub struct HostPluginContext {
+    /// 插件标识，用于授权询问定位。
+    plugin_id: String,
+    /// 插件展示名，用于授权弹窗文案。
+    plugin_name: String,
     /// 该插件的命名空间私有存储（owned）。
     storage: Box<dyn PluginStorage>,
-    /// 权限检查点；未装配时能力查询按拒绝兜底（deny-by-default）。
-    authorizer: Option<Box<dyn PermissionAuthorizer>>,
+    /// 权限检查点；与注册表条目共享同一实例，上下文交出适配器后编排层仍可经条目撤销。
+    /// 未装配时能力查询按拒绝兜底（deny-by-default）。
+    authorizer: Option<SharedAuthorizer>,
+    /// 未知状态下的授权询问器；未装配时首次询问直接按拒绝兜底（C2.2）。
+    prompter: Option<Arc<dyn PermissionPrompter>>,
 }
 
+// 授权状态查询 / 授予 / 拒绝 / 撤销端口供后续设置面板（B6.4）逐项查看与撤销接线；
+// 本轮面板动态列表 UI 后置，这些端口先经状态机与注册表编排单测覆盖，暂未被生产路径调用。
+#[allow(dead_code)]
 impl HostPluginContext {
-    /// 用私有存储与可选授权检查点构造转发器。
+    /// 用私有存储、可选授权检查点与可选询问器构造转发器。
     pub fn new(
+        plugin_id: String,
+        plugin_name: String,
         storage: Box<dyn PluginStorage>,
-        authorizer: Option<Box<dyn PermissionAuthorizer>>,
+        authorizer: Option<SharedAuthorizer>,
+        prompter: Option<Arc<dyn PermissionPrompter>>,
     ) -> Self {
         Self {
+            plugin_id,
+            plugin_name,
             storage,
             authorizer,
+            prompter,
         }
     }
 
-    /// 集中授权判定：能力是否已授予；未装配检查点一律按拒绝处理（C2.2 deny-by-default）。
-    fn allowed(&self, capability: &str) -> bool {
+    /// 集中授权判定：已授予放行；未声明 / 未装配拒绝；未知状态先询问一次，
+    /// 按用户决策回写后再判定（拒绝粘性，后续不再重复询问）。
+    fn ensure(&mut self, capability: &str) -> bool {
+        let Some(authorizer) = self.authorizer.as_ref() else {
+            return false;
+        };
+        let Ok(mut guard) = authorizer.lock() else {
+            return false;
+        };
+        if !guard.is_declared(capability) {
+            return false;
+        }
+        match guard.state(capability) {
+            PermissionState::Granted => true,
+            PermissionState::Denied => false,
+            PermissionState::Unknown => {
+                let Some(prompter) = self.prompter.as_ref() else {
+                    return false;
+                };
+                let decision = prompter.prompt(&self.plugin_id, &self.plugin_name, capability);
+                match decision {
+                    PromptDecision::Allowed => {
+                        // 已在上面判定为已声明；授予失败不改变拒绝兜底。
+                        let _ = guard.grant(capability);
+                        true
+                    }
+                    PromptDecision::Denied => {
+                        guard.deny(capability);
+                        false
+                    }
+                }
+            }
+        }
+    }
+
+    /// 查询能力当前授权状态（供后续设置面板汇总；不触发询问）。
+    pub(crate) fn state(&self, capability: &str) -> PermissionState {
         self.authorizer
             .as_ref()
-            .map(|authorizer| authorizer.authorize(capability).is_allowed())
-            .unwrap_or(false)
+            .and_then(|authorizer| authorizer.lock().ok())
+            .map(|guard| guard.state(capability))
+            .unwrap_or(PermissionState::Unknown)
     }
 
     /// 授予能力（C2.1 授权入口）；检查点未装配返回 `InvalidState`。
-    ///
-    /// 授权弹窗 UI 接入后由编排层调用；当前供测试与后续端口复用。
-    #[allow(dead_code)] // 授权弹窗随 R2 UI 接入后启用
     pub(crate) fn grant(&mut self, capability: &str) -> Result<()> {
-        self.authorizer
-            .as_mut()
-            .ok_or_else(|| deskmat_core::error::Error::InvalidState("权限检查点未装配".into()))?
-            .grant(capability)
+        let Some(authorizer) = self.authorizer.as_ref() else {
+            return Err(deskmat_core::error::Error::InvalidState(
+                "权限检查点未装配".into(),
+            ));
+        };
+        let mut guard = authorizer
+            .lock()
+            .map_err(|_| deskmat_core::error::Error::InvalidState("权限检查点锁定中毒".into()))?;
+        guard.grant(capability)
     }
 
     /// 拒绝能力（C2.3 粘性，后续不再重复询问）。
-    #[allow(dead_code)] // 授权弹窗随 R2 UI 接入后启用
     pub(crate) fn deny(&mut self, capability: &str) {
-        if let Some(authorizer) = self.authorizer.as_mut() {
-            authorizer.deny(capability);
+        if let Some(authorizer) = self.authorizer.as_ref() {
+            if let Ok(mut guard) = authorizer.lock() {
+                guard.deny(capability);
+            }
         }
     }
 
     /// 撤销已授予 / 拒绝的能力（C2.4 立即回到未授予状态）。
-    #[allow(dead_code)] // 授权弹窗随 R2 UI 接入后启用
     pub(crate) fn revoke(&mut self, capability: &str) {
-        if let Some(authorizer) = self.authorizer.as_mut() {
-            authorizer.revoke(capability);
+        if let Some(authorizer) = self.authorizer.as_ref() {
+            if let Ok(mut guard) = authorizer.lock() {
+                guard.revoke(capability);
+            }
         }
     }
 }
@@ -79,34 +141,34 @@ impl HostPluginContext {
 impl PluginContext for HostPluginContext {
     fn set_badge(&mut self, _count: Option<u32>) {
         // R2 UI 委托待接：徽标数字需落到插件入口图标；未授予 `badge` 能力直接拒绝（C2.1）。
-        if self.allowed(CAP_BADGE) {
+        if self.ensure(CAP_BADGE) {
             // 待 R2 UI 委托接入。
         }
     }
 
     fn set_progress(&mut self, _progress: Option<f32>) {
         // R2 UI 委托待接：进度条需落到入口图标；未授予 `progress` 能力直接拒绝（C2.1）。
-        if self.allowed(CAP_PROGRESS) {
+        if self.ensure(CAP_PROGRESS) {
             // 待 R2 UI 委托接入。
         }
     }
 
     fn set_preview_actions(&mut self, _actions: Vec<String>) {
         // R2 UI 委托待接：预览按钮需经 UI 调度注册；未授予 `preview.actions` 能力直接拒绝（C2.1）。
-        if self.allowed(CAP_PREVIEW_ACTIONS) {
+        if self.ensure(CAP_PREVIEW_ACTIONS) {
             // 待 R2 UI 委托接入。
         }
     }
 
     fn notify(&mut self, _title: &str, _body: &str) {
         // R2 通知委托待接：系统通知需经平台通知通道；未授予 `notify` 能力直接拒绝（C2.1）。
-        if self.allowed(CAP_NOTIFY) {
+        if self.ensure(CAP_NOTIFY) {
             // 待 R2 UI 委托接入。
         }
     }
 
     fn request_capability(&mut self, name: &str) -> bool {
-        self.allowed(name)
+        self.ensure(name)
     }
 
     fn storage(&mut self) -> &mut dyn PluginStorage {
@@ -166,8 +228,10 @@ impl PluginContext for NullPluginContext {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use deskmat_core::permission::MemoryAuthorizer;
+    use deskmat_core::permission::{MemoryAuthorizer, PromptDecision};
+    use deskmat_core::testing::FakePrompter;
     use std::collections::BTreeMap;
+    use std::sync::Arc;
 
     /// 内存存储替身，供测试验证私有存储读写不挂能力门。
     struct MemoryStorage(BTreeMap<String, String>);
@@ -187,17 +251,35 @@ mod tests {
     }
 
     fn ctx_with(declared: &[&str]) -> HostPluginContext {
-        let authorizer =
-            MemoryAuthorizer::new(declared.iter().map(|item| (*item).to_owned()).collect());
+        ctx_with_prompter(declared, None)
+    }
+
+    fn ctx_with_prompter(
+        declared: &[&str],
+        prompter: Option<Arc<dyn PermissionPrompter>>,
+    ) -> HostPluginContext {
+        let authorizer: SharedAuthorizer = Arc::new(Mutex::new(Box::new(MemoryAuthorizer::new(
+            declared.iter().map(|item| (*item).to_owned()).collect(),
+        ))
+            as Box<dyn PermissionAuthorizer>));
         HostPluginContext::new(
+            "test-plugin".to_owned(),
+            "测试插件".to_owned(),
             Box::new(MemoryStorage(BTreeMap::new())),
-            Some(Box::new(authorizer)),
+            Some(authorizer),
+            prompter,
         )
     }
 
     #[test]
     fn unassembled_authorizer_denies_by_default_and_grant_fails() {
-        let mut ctx = HostPluginContext::new(Box::new(MemoryStorage(BTreeMap::new())), None);
+        let mut ctx = HostPluginContext::new(
+            "test-plugin".to_owned(),
+            "测试插件".to_owned(),
+            Box::new(MemoryStorage(BTreeMap::new())),
+            None,
+            None,
+        );
         assert!(!ctx.request_capability("notify"));
         assert!(ctx.grant("notify").is_err());
     }
@@ -246,5 +328,41 @@ mod tests {
         assert_eq!(ctx.storage().get("k"), Some("v".to_owned()));
         ctx.storage().remove("k");
         assert!(ctx.storage().get("k").is_none());
+    }
+
+    #[test]
+    fn allow_decision_grants_and_does_not_reprompt() {
+        let prompter = Arc::new(FakePrompter::new(PromptDecision::Allowed));
+        let mut ctx = ctx_with_prompter(&["notify"], Some(prompter.clone()));
+        assert!(ctx.request_capability("notify"));
+        assert!(ctx.request_capability("notify"));
+        assert_eq!(prompter.asked_count(), 1, "授予后不应再次询问");
+    }
+
+    #[test]
+    fn deny_decision_is_sticky_and_does_not_reprompt() {
+        let prompter = Arc::new(FakePrompter::new(PromptDecision::Denied));
+        let mut ctx = ctx_with_prompter(&["notify"], Some(prompter.clone()));
+        assert!(!ctx.request_capability("notify"));
+        assert!(!ctx.request_capability("notify"));
+        assert_eq!(prompter.asked_count(), 1, "拒绝粘性，不应再次询问");
+    }
+
+    #[test]
+    fn revoke_returns_to_unknown_and_reprompts() {
+        let prompter = Arc::new(FakePrompter::new(PromptDecision::Allowed));
+        let mut ctx = ctx_with_prompter(&["notify"], Some(prompter.clone()));
+        assert!(ctx.request_capability("notify"));
+        ctx.revoke("notify");
+        assert!(ctx.request_capability("notify"));
+        assert_eq!(prompter.asked_count(), 2, "撤销后再次访问应重新询问");
+    }
+
+    #[test]
+    fn undeclared_capability_is_not_prompted() {
+        let prompter = Arc::new(FakePrompter::new(PromptDecision::Allowed));
+        let mut ctx = ctx_with_prompter(&["notify"], Some(prompter.clone()));
+        assert!(!ctx.request_capability("clipboard.read"));
+        assert_eq!(prompter.asked_count(), 0, "未声明能力不询问");
     }
 }

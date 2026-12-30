@@ -12,6 +12,7 @@ use crate::bus::{AppEvent, EventPublisher, EventSubscriber};
 use crate::config::{ConfigChange, ConfigChangeSubscriber, ConfigMigration, ConfigStore};
 use crate::dispatch::{AppBarId, SurfaceId, UiDispatcher, UiHost, UiJob};
 use crate::error::{Error, Result};
+use crate::permission::{PermissionPrompter, PromptDecision};
 use crate::plugin::{Manifest, Plugin, PluginContext, PluginStorage};
 use crate::scheduler::{ScheduledJob, Scheduler, TaskId};
 use crate::single_instance::{
@@ -1127,5 +1128,45 @@ impl BackgroundRegistry for FakeBackgroundRegistry {
 
     fn active_count(&self) -> usize {
         self.tasks.len()
+    }
+}
+
+/// 固定决策的授权询问替身；记录被询问过的 `(plugin_id, capability)`，供断言询问是否触发 / 是否重复。
+pub struct FakePrompter {
+    decision: PromptDecision,
+    asked: Mutex<Vec<(String, String)>>,
+}
+
+impl FakePrompter {
+    /// 按固定决策构造；后续每次询问都返回同一结果。
+    pub fn new(decision: PromptDecision) -> Self {
+        Self {
+            decision,
+            asked: Mutex::new(Vec::new()),
+        }
+    }
+
+    /// 被询问的次数。
+    pub fn asked_count(&self) -> usize {
+        self.asked.lock().map(|list| list.len()).unwrap_or(0)
+    }
+
+    /// 被询问过的 `(plugin_id, capability)` 清单（按询问顺序）。
+    pub fn asked(&self) -> Vec<(String, String)> {
+        self.asked
+            .lock()
+            .map(|list| list.clone())
+            .unwrap_or_default()
+    }
+}
+
+impl PermissionPrompter for FakePrompter {
+    fn prompt(&self, plugin_id: &str, plugin_name: &str, capability: &str) -> PromptDecision {
+        if let Ok(mut list) = self.asked.lock() {
+            list.push((plugin_id.to_owned(), capability.to_owned()));
+        }
+        // plugin_name 仅用于文案，替身不记录。
+        let _ = plugin_name;
+        self.decision
     }
 }

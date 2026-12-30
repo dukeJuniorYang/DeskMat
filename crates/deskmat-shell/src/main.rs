@@ -14,6 +14,7 @@ mod diag;
 mod i18n;
 mod log;
 mod optional;
+mod permission_prompt;
 mod plugin_context;
 mod plugin_dirs;
 mod plugin_factory;
@@ -24,12 +25,16 @@ mod scheduler;
 
 use deskmat_core::config::{ConfigStore, ValidatingConfigStore};
 use deskmat_core::crash::CrashTracker;
+use deskmat_core::permission::PermissionPrompter;
 use deskmat_core::plugin::LoadFailure;
 use deskmat_core::single_instance::{
     decide, AppIntent, HandshakeOutcome, InstanceLock, IntentForwarder, SingleInstanceGuard,
 };
 use deskmat_platform_win32::{Win32IntentForwarder, Win32SingleInstanceGuard};
+use std::sync::Arc;
 use std::time::Instant;
+
+use crate::permission_prompt::NativePermissionPrompter;
 
 fn main() {
     // 必须在创建任何顶层窗口前声明 Per-Monitor V2 DPI 感知，避免高缩放下
@@ -126,7 +131,13 @@ fn run(messages: &i18n::Messages) -> deskmat_core::error::Result<()> {
     let data_root = plugin_dirs::resolve_data_root();
     let plugin_report =
         plugin_loader::scan_plugins(&plugin_root, &plugin_loader::current_host_version());
-    let mut registry = plugin_registry::PluginRegistry::from_report(plugin_report, &data_root);
+    // C2.2：首次调用未授权能力时，由原生弹窗询问；授权决策走内存状态机，本轮不落盘。
+    let prompter: Arc<dyn PermissionPrompter> = Arc::new(NativePermissionPrompter);
+    let mut registry = plugin_registry::PluginRegistry::from_report_with_prompter(
+        plugin_report,
+        &data_root,
+        Some(prompter),
+    );
 
     // 分层分流：L1 WASM 经工厂装配；L0 声明式纯数据、L2/L3 进程 IPC 层预留，本次不构造
     // 适配器，待各自 ABI（宿主渲染 / 命名管道 + JSON-RPC 2.0）接线。非代码层清单合法，

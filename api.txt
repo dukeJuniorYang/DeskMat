@@ -275,6 +275,8 @@ pub deskmat_core::PermissionDecision::Denied
 pub deskmat_core::PermissionState::Denied
 pub deskmat_core::PermissionState::Granted
 pub deskmat_core::PermissionState::Unknown
+pub deskmat_core::PromptDecision::Allowed
+pub deskmat_core::PromptDecision::Denied
 pub deskmat_core::Rect::h: i32
 pub deskmat_core::Rect::w: i32
 pub deskmat_core::Rect::x: i32
@@ -431,6 +433,8 @@ pub deskmat_core::permission::PermissionDecision::Denied
 pub deskmat_core::permission::PermissionState::Denied
 pub deskmat_core::permission::PermissionState::Granted
 pub deskmat_core::permission::PermissionState::Unknown
+pub deskmat_core::permission::PromptDecision::Allowed
+pub deskmat_core::permission::PromptDecision::Denied
 pub deskmat_core::plugin::CompatibilityStatus::Compatible
 pub deskmat_core::plugin::CompatibilityStatus::HostTooOld
 pub deskmat_core::plugin::CompatibilityStatus::ManifestInvalid
@@ -556,6 +560,7 @@ pub enum deskmat_core::HandshakeOutcome
 pub enum deskmat_core::InstanceLock
 pub enum deskmat_core::PermissionDecision
 pub enum deskmat_core::PermissionState
+pub enum deskmat_core::PromptDecision
 pub enum deskmat_core::ShutdownStatus
 pub enum deskmat_core::StepStatus
 pub enum deskmat_core::ThemeMode
@@ -566,6 +571,7 @@ pub enum deskmat_core::config::ConfigType
 pub enum deskmat_core::config::ValueRange
 pub enum deskmat_core::permission::PermissionDecision
 pub enum deskmat_core::permission::PermissionState
+pub enum deskmat_core::permission::PromptDecision
 pub enum deskmat_core::shutdown::ShutdownStatus
 pub enum deskmat_core::single_instance::ForwardResult
 pub enum deskmat_core::single_instance::HandshakeOutcome
@@ -591,8 +597,10 @@ pub fn deskmat_core::IntentForwarder::forward(&self, &deskmat_core::single_insta
 pub fn deskmat_core::PermissionAuthorizer::authorize(&self, &str) -> deskmat_core::permission::PermissionDecision
 pub fn deskmat_core::PermissionAuthorizer::deny(&mut self, &str)
 pub fn deskmat_core::PermissionAuthorizer::grant(&mut self, &str) -> deskmat_core::error::Result<()>
+pub fn deskmat_core::PermissionAuthorizer::is_declared(&self, &str) -> bool
 pub fn deskmat_core::PermissionAuthorizer::revoke(&mut self, &str)
 pub fn deskmat_core::PermissionAuthorizer::state(&self, &str) -> deskmat_core::permission::PermissionState
+pub fn deskmat_core::PermissionPrompter::prompt(&self, &str, &str, &str) -> deskmat_core::permission::PromptDecision
 pub fn deskmat_core::Scheduler::cancel(&mut self, deskmat_core::scheduler::TaskId) -> deskmat_core::error::Result<()>
 pub fn deskmat_core::Scheduler::register(&mut self, core::time::Duration, deskmat_core::scheduler::ScheduledJob) -> deskmat_core::error::Result<deskmat_core::scheduler::TaskId>
 pub fn deskmat_core::SingleInstanceGuard::acquire(&mut self) -> deskmat_core::error::Result<deskmat_core::single_instance::InstanceLock>
@@ -818,6 +826,8 @@ pub fn deskmat_core::permission::MemoryAuthorizer::grant(&mut self, &str) -> des
 pub fn deskmat_core::permission::MemoryAuthorizer::grant(&mut self, &str) -> deskmat_core::error::Result<()>
 pub fn deskmat_core::permission::MemoryAuthorizer::is_declared(&self, &str) -> bool
 pub fn deskmat_core::permission::MemoryAuthorizer::is_declared(&self, &str) -> bool
+pub fn deskmat_core::permission::MemoryAuthorizer::is_declared(&self, &str) -> bool
+pub fn deskmat_core::permission::MemoryAuthorizer::is_declared(&self, &str) -> bool
 pub fn deskmat_core::permission::MemoryAuthorizer::new(alloc::vec::Vec<alloc::string::String>) -> Self
 pub fn deskmat_core::permission::MemoryAuthorizer::new(alloc::vec::Vec<alloc::string::String>) -> Self
 pub fn deskmat_core::permission::MemoryAuthorizer::revoke(&mut self, &str)
@@ -831,10 +841,12 @@ pub fn deskmat_core::permission::MemoryAuthorizer::state(&self, &str) -> deskmat
 pub fn deskmat_core::permission::PermissionAuthorizer::authorize(&self, &str) -> deskmat_core::permission::PermissionDecision
 pub fn deskmat_core::permission::PermissionAuthorizer::deny(&mut self, &str)
 pub fn deskmat_core::permission::PermissionAuthorizer::grant(&mut self, &str) -> deskmat_core::error::Result<()>
+pub fn deskmat_core::permission::PermissionAuthorizer::is_declared(&self, &str) -> bool
 pub fn deskmat_core::permission::PermissionAuthorizer::revoke(&mut self, &str)
 pub fn deskmat_core::permission::PermissionAuthorizer::state(&self, &str) -> deskmat_core::permission::PermissionState
 pub fn deskmat_core::permission::PermissionDecision::is_allowed(&self) -> bool
 pub fn deskmat_core::permission::PermissionDecision::is_allowed(&self) -> bool
+pub fn deskmat_core::permission::PermissionPrompter::prompt(&self, &str, &str, &str) -> deskmat_core::permission::PromptDecision
 pub fn deskmat_core::plugin::CompatibilityStatus::as_str(self) -> &'static str
 pub fn deskmat_core::plugin::CompatibilityStatus::reason(self) -> &'static str
 pub fn deskmat_core::plugin::CompatibilityStatus::usable(self) -> bool
@@ -1073,6 +1085,7 @@ pub trait deskmat_core::ConfigMigration: core::marker::Send
 pub trait deskmat_core::ConfigStore: core::marker::Send
 pub trait deskmat_core::IntentForwarder
 pub trait deskmat_core::PermissionAuthorizer: core::marker::Send
+pub trait deskmat_core::PermissionPrompter: core::marker::Send + core::marker::Sync
 pub trait deskmat_core::Scheduler: core::marker::Send
 pub trait deskmat_core::SingleInstanceGuard
 pub trait deskmat_core::UiDispatcher: core::marker::Send + core::marker::Sync
@@ -1087,6 +1100,7 @@ pub trait deskmat_core::config::ConfigStore: core::marker::Send
 pub trait deskmat_core::dispatch::UiDispatcher: core::marker::Send + core::marker::Sync
 pub trait deskmat_core::dispatch::UiHost
 pub trait deskmat_core::permission::PermissionAuthorizer: core::marker::Send
+pub trait deskmat_core::permission::PermissionPrompter: core::marker::Send + core::marker::Sync
 pub trait deskmat_core::plugin::Plugin: core::marker::Send
 pub trait deskmat_core::plugin::PluginContext: core::marker::Send
 pub trait deskmat_core::plugin::PluginStorage: core::marker::Send

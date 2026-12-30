@@ -45,7 +45,7 @@ pub(crate) static UI_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(())
 
 pub use appbar::Win32AppBar;
 pub use crash_dump::write_minidump;
-pub use dialog::{message_box, DialogIcon};
+pub use dialog::{message_box, prompt_choice, DialogIcon, PromptChoice};
 pub use dispatcher::Win32UiDispatcher;
 pub use dpi::{declare_per_monitor_v2, scale, system_dpi, work_area};
 pub use settings_panel::{

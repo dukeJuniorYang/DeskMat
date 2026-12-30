@@ -33,6 +33,6 @@ pub use contract::{
 pub use fakes::{
     FakeAppBar, FakeBackgroundRegistry, FakeConfigMigration, FakeConfigStore, FakeConfigSubscriber,
     FakeEventPublisher, FakeEventSubscriber, FakeIntentForwarder, FakePlugin, FakePluginContext,
-    FakePluginStorage, FakeScheduler, FakeSingleInstanceGuard, FakeSurface, FakeThemeSource,
-    FakeUiDispatcher, FakeUiHost,
+    FakePluginStorage, FakePrompter, FakeScheduler, FakeSingleInstanceGuard, FakeSurface,
+    FakeThemeSource, FakeUiDispatcher, FakeUiHost,
 };

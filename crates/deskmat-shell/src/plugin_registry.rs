@@ -5,17 +5,20 @@
 //! 接线后填充。注册表本身不派生线程，生命周期调度由上层编排。
 
 use std::path::Path;
+use std::sync::{Arc, Mutex};
 
 use deskmat_core::bus::AppEvent;
 use deskmat_core::config::ConfigChange;
-use deskmat_core::permission::MemoryAuthorizer;
+use deskmat_core::permission::{
+    MemoryAuthorizer, PermissionAuthorizer, PermissionPrompter, PermissionState,
+};
 use deskmat_core::plugin::{
     HookFailure, HookFailureCategory, LoadFailure, LoadReport, Manifest, Plugin, PluginContext,
     PluginHook, StorageNamespace, HOOK_TIMEOUT,
 };
 use deskmat_core::scheduler::{ScheduledJob, Scheduler, TaskId};
 
-use crate::plugin_context::HostPluginContext;
+use crate::plugin_context::{HostPluginContext, SharedAuthorizer};
 use crate::plugin_storage::FilePluginStorage;
 
 /// 模块字节 → 可挂载适配器 的装配端口（运行时接缝）。
@@ -38,6 +41,9 @@ struct RegistryEntry {
     storage: FilePluginStorage,
     /// 按插件装配的 owned 上下文转发器；挂载适配器时经 `Plugin::attach_context` 接缝交出。
     context: Option<Box<dyn PluginContext>>,
+    /// 与上下文共享的授权检查点；上下文交出后编排层仍可经此撤销 / 查询授权状态。
+    #[allow(dead_code)]
+    authorizer: Option<SharedAuthorizer>,
     /// 可驱动适配器；资产加载接线前为 `None`。
     adapter: Option<Box<dyn Plugin>>,
     /// 挂载（工厂构造 / 实例化）起点；激活时据此核算加载→激活全链路耗时（E4.3 观测）。
@@ -122,9 +128,24 @@ pub struct PluginRegistry {
     failures: Vec<LoadFailure>,
 }
 
+// 授权编排端口（授予 / 撤销 / 状态查询 / 已授列表）供后续设置面板（B6.4）接线；
+// 本轮面板动态插件×能力列表 UI 后置，这些端口先经注册表编排单测覆盖，暂未被生产路径调用。
+#[allow(dead_code)]
 impl PluginRegistry {
     /// 由扫描报告构建注册表：成功条目各建命名空间存储与 owned 上下文转发器，失败条目原样保留。
+    ///
+    /// 不装配授权询问器，能力首次访问按拒绝兜底（deny-by-default）；生产装配经
+    /// [`Self::from_report_with_prompter`] 注入原生弹窗询问器。
     pub fn from_report(report: LoadReport, data_root: &Path) -> Self {
+        Self::from_report_with_prompter(report, data_root, None)
+    }
+
+    /// 同 [`Self::from_report`]，额外注入授权询问器（C2.2 首次询问弹窗）。
+    pub fn from_report_with_prompter(
+        report: LoadReport,
+        data_root: &Path,
+        prompter: Option<Arc<dyn PermissionPrompter>>,
+    ) -> Self {
         let entries = report
             .loaded
             .into_iter()
@@ -132,17 +153,25 @@ impl PluginRegistry {
                 let namespace = StorageNamespace::new(manifest.id.clone());
                 let storage = FilePluginStorage::new(data_root, &namespace);
                 // 权限决策模型按清单声明能力装配；未授予前一律拒绝（C2.2 deny-by-default）。
-                let authorizer = MemoryAuthorizer::new(manifest.capabilities.clone());
+                // 检查点与上下文共享同一 `Arc<Mutex<..>>`，上下文交出适配器后编排层仍可撤销。
+                let authorizer: SharedAuthorizer = Arc::new(Mutex::new(Box::new(
+                    MemoryAuthorizer::new(manifest.capabilities.clone()),
+                )
+                    as Box<dyn PermissionAuthorizer>));
                 // 上下文转发器持有同一命名空间的私有存储实例；与上面的诊断存储共享磁盘目录，
                 // 各自不持有内存缓存，读写直接落盘。
                 let context = Box::new(HostPluginContext::new(
+                    manifest.id.clone(),
+                    manifest.display_name.clone(),
                     Box::new(FilePluginStorage::new(data_root, &namespace)),
-                    Some(Box::new(authorizer)),
+                    Some(authorizer.clone()),
+                    prompter.clone(),
                 ));
                 RegistryEntry {
                     manifest,
                     storage,
                     context: Some(context),
+                    authorizer: Some(authorizer),
                     adapter: None,
                     loaded_at: None,
                     task_ids: Vec::new(),
@@ -173,6 +202,63 @@ impl PluginRegistry {
     /// 按 id 判断是否已登记插件。
     pub fn has_plugin(&self, id: &str) -> bool {
         self.entries.iter().any(|entry| entry.id() == id)
+    }
+
+    fn authorizer_for(&self, id: &str) -> Option<&SharedAuthorizer> {
+        self.entries
+            .iter()
+            .find(|entry| entry.id() == id)
+            .and_then(|entry| entry.authorizer.as_ref())
+    }
+
+    /// 授予指定插件的能力（C2.1 编排入口）；未登记或检查点未装配返回错误。
+    pub fn grant_capability(&mut self, id: &str, capability: &str) -> deskmat_core::Result<()> {
+        let Some(authorizer) = self.authorizer_for(id) else {
+            return Err(deskmat_core::error::Error::InvalidArgument(format!(
+                "未登记的插件 id: {id}"
+            )));
+        };
+        let mut guard = authorizer
+            .lock()
+            .map_err(|_| deskmat_core::error::Error::InvalidState("权限检查点锁定中毒".into()))?;
+        guard.grant(capability)
+    }
+
+    /// 撤销指定插件的能力（C2.4 立即回到 `Unknown`，下次访问重新判定）。
+    pub fn revoke_capability(&mut self, id: &str, capability: &str) {
+        if let Some(authorizer) = self.authorizer_for(id) {
+            if let Ok(mut guard) = authorizer.lock() {
+                guard.revoke(capability);
+            }
+        }
+    }
+
+    /// 查询能力当前授权状态（供后续设置面板汇总；不触发询问）。
+    pub fn capability_state(&self, id: &str, capability: &str) -> PermissionState {
+        self.authorizer_for(id)
+            .and_then(|authorizer| authorizer.lock().ok())
+            .map(|guard| guard.state(capability))
+            .unwrap_or(PermissionState::Unknown)
+    }
+
+    /// 列出指定插件当前已授予的能力（供后续设置面板逐项撤销）。
+    pub fn granted_capabilities(&self, id: &str) -> Vec<String> {
+        let Some(entry) = self.entries.iter().find(|entry| entry.id() == id) else {
+            return Vec::new();
+        };
+        let Some(authorizer) = entry.authorizer.as_ref() else {
+            return Vec::new();
+        };
+        let Ok(guard) = authorizer.lock() else {
+            return Vec::new();
+        };
+        entry
+            .manifest
+            .capabilities
+            .iter()
+            .filter(|cap| guard.state(cap) == PermissionState::Granted)
+            .cloned()
+            .collect()
     }
 
     /// 按 id 取私有存储。
@@ -1451,6 +1537,50 @@ mod tests {
         };
         assert_eq!(clock.events(), &[AppEvent::ThemeChanged]);
         assert_eq!(clock.theme_changes(), 1);
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn grant_revoke_and_list_capabilities_via_registry_port() {
+        let root = test_dir("perm-port");
+        let mut report = LoadReport::new();
+        let with_capabilities = Manifest::new("clock", "时钟", "1.0.0", "icon.png")
+            .with_capabilities(vec!["notify".to_string(), "badge".to_string()]);
+        report.push(LoadOutcome::Loaded(with_capabilities));
+        let mut registry = PluginRegistry::from_report(report, &root);
+
+        assert_eq!(
+            registry.capability_state("clock", "notify"),
+            PermissionState::Unknown
+        );
+        assert!(registry.granted_capabilities("clock").is_empty());
+
+        assert!(registry.grant_capability("clock", "notify").is_ok());
+        assert_eq!(
+            registry.capability_state("clock", "notify"),
+            PermissionState::Granted
+        );
+        assert_eq!(
+            registry.granted_capabilities("clock"),
+            vec!["notify".to_string()]
+        );
+
+        // 未声明能力授予被拒。
+        assert!(registry
+            .grant_capability("clock", "clipboard.read")
+            .is_err());
+
+        registry.revoke_capability("clock", "notify");
+        assert_eq!(
+            registry.capability_state("clock", "notify"),
+            PermissionState::Unknown
+        );
+        assert!(registry.granted_capabilities("clock").is_empty());
+
+        // 未登记 id 兜底为错误 / 空列表。
+        assert!(registry.grant_capability("missing", "notify").is_err());
+        assert!(registry.granted_capabilities("missing").is_empty());
 
         let _ = fs::remove_dir_all(&root);
     }

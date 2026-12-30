@@ -41,10 +41,31 @@ impl PermissionDecision {
     }
 }
 
+/// 授权询问的用户决策（C2.2 首次询问回写结果）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PromptDecision {
+    /// 用户允许该能力，回写为 [`PermissionState::Granted`]。
+    Allowed,
+    /// 用户拒绝该能力，回写为 [`PermissionState::Denied`]（粘性，C2.3）。
+    Denied,
+}
+
+/// 授权询问端口：能力处于 [`PermissionState::Unknown`] 时向用户询问一次。
+///
+/// 生产实现接原生弹窗；测试替身可固定决策或记录询问次数。core 不持有任何平台句柄，
+/// 询问文案与能力用途映射由装配层提供。
+pub trait PermissionPrompter: Send + Sync {
+    /// 询问是否授予 `capability`；`plugin_id` / `plugin_name` 仅用于弹窗定位与文案。
+    fn prompt(&self, plugin_id: &str, plugin_name: &str, capability: &str) -> PromptDecision;
+}
+
 /// 权限端口：所有敏感能力调用都经过 [`authorize`](Self::authorize) 这一个检查点。
 ///
 /// 业务 / 插件代码只依赖本 trait；测试与生产可互换。
 pub trait PermissionAuthorizer: Send {
+    /// 能力是否在清单中声明；未声明能力不进入询问 / 授予流程。
+    fn is_declared(&self, capability: &str) -> bool;
+
     /// 能力当前状态；供调用方判断是否需要弹窗——仅 [`PermissionState::Unknown`] 时询问，
     /// [`PermissionState::Denied`] / [`PermissionState::Granted`] 都不再重复询问。
     fn state(&self, capability: &str) -> PermissionState;
@@ -79,14 +100,13 @@ impl MemoryAuthorizer {
             state: BTreeMap::new(),
         }
     }
-
-    /// 能力是否在清单中声明。
-    pub fn is_declared(&self, capability: &str) -> bool {
-        self.declared.iter().any(|item| item == capability)
-    }
 }
 
 impl PermissionAuthorizer for MemoryAuthorizer {
+    fn is_declared(&self, capability: &str) -> bool {
+        self.declared.iter().any(|item| item == capability)
+    }
+
     fn state(&self, capability: &str) -> PermissionState {
         self.state
             .get(capability)

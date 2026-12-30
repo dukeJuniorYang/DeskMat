@@ -80,7 +80,10 @@ pub use dispatch::{AppBarHandle, SurfaceHandle, UiDispatcher, UiHost};
 pub use error::{Error, Result};
 pub use lifecycle::{AppState, StateMachine};
 pub use log::{FieldValue, Level, LevelFilter, LogField, LogFileStat, RetentionPolicy};
-pub use permission::{MemoryAuthorizer, PermissionAuthorizer, PermissionDecision, PermissionState};
+pub use permission::{
+    MemoryAuthorizer, PermissionAuthorizer, PermissionDecision, PermissionPrompter,
+    PermissionState, PromptDecision,
+};
 pub use request::{Request, RequestCode, RequestId, Response};
 pub use scheduler::{ScheduledJob, Scheduler, TaskId};
 pub use shutdown::{
