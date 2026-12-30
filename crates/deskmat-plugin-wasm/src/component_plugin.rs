@@ -358,6 +358,8 @@ mod tests {
         fake: FakePluginContext,
         wasi: WasiCtx,
         table: ResourceTable,
+        /// 拒绝模式：复刻装配层 HostPluginContext 的对外能力门语义——对外能力拒绝、私有存储豁免。
+        deny_external: bool,
     }
 
     impl GuestTestState {
@@ -366,6 +368,17 @@ mod tests {
                 fake: FakePluginContext::new(),
                 wasi: WasiCtxBuilder::new().build(),
                 table: ResourceTable::new(),
+                deny_external: false,
+            }
+        }
+
+        /// 拒绝模式：能力查询恒拒绝，通知 / 徽标 / 进度 / 预览动作不落地，私有存储仍可读写。
+        fn deny_external() -> Self {
+            Self {
+                fake: FakePluginContext::new(),
+                wasi: WasiCtxBuilder::new().build(),
+                table: ResourceTable::new(),
+                deny_external: true,
             }
         }
     }
@@ -385,23 +398,34 @@ mod tests {
 
     impl Host for GuestTestState {
         fn request_capability(&mut self, name: String) -> bool {
+            if self.deny_external {
+                return false;
+            }
             self.fake.request_capability(&name)
         }
 
         fn notify(&mut self, title: String, body: String) {
-            self.fake.notify(&title, &body);
+            if !self.deny_external {
+                self.fake.notify(&title, &body);
+            }
         }
 
         fn set_badge(&mut self, count: Option<u32>) {
-            self.fake.set_badge(count);
+            if !self.deny_external {
+                self.fake.set_badge(count);
+            }
         }
 
         fn set_progress(&mut self, progress: Option<f32>) {
-            self.fake.set_progress(progress);
+            if !self.deny_external {
+                self.fake.set_progress(progress);
+            }
         }
 
         fn set_preview_actions(&mut self, actions: Vec<String>) {
-            self.fake.set_preview_actions(actions);
+            if !self.deny_external {
+                self.fake.set_preview_actions(actions);
+            }
         }
 
         fn storage_get(&mut self, key: String) -> Option<String> {
@@ -463,6 +487,49 @@ mod tests {
                 .contains(&("guest-hello".to_string(), "ok".to_string())),
             "存储回读值应经第二条通知到达: {:?}",
             fake.notifications()
+        );
+        Ok(())
+    }
+
+    /// 真实 Rust guest 在拒绝模式（对外能力未授予）下激活：通知 / 徽标等对外能力不落地、不 trap，
+    /// 私有存储豁免能力门仍可读写。复刻装配层 HostPluginContext 的 deny 语义（C2.2 未授权复测）。
+    /// 产物缺失时跳过（fixture 构建纳入 xtask 前的兜底）。
+    #[test]
+    fn denied_external_capabilities_noop_but_storage_still_roundtrips() -> wasmtime::Result<()> {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tests/fixtures/guest-hello/target/wasm32-wasip2/debug/guest_hello.wasm"
+        );
+        if std::fs::metadata(path).is_err() {
+            eprintln!("skip: guest fixture component not built");
+            return Ok(());
+        }
+        let bytes = std::fs::read(path)?;
+
+        let engine = Engine::new(&wasmtime::Config::default())?;
+        let mut linker: Linker<GuestTestState> = Linker::new(&engine);
+        crate::bindings::Deskmat::add_to_linker::<GuestTestState, GuestTestState>(
+            &mut linker,
+            |state: &mut GuestTestState| state,
+        )?;
+        add_to_linker_sync(&mut linker)?;
+
+        let mut store = Store::new(&engine, GuestTestState::deny_external());
+        let component = Component::new(&engine, &bytes)?;
+        let bindings = crate::bindings::Deskmat::instantiate(&mut store, &component, &linker)?;
+        bindings.deskmat_l1_plugin().call_activate(&mut store)?;
+
+        let fake = &store.data().fake;
+        assert!(
+            fake.notifications().is_empty(),
+            "未授予 notify 能力，通知不应落地: {:?}",
+            fake.notifications()
+        );
+        assert_eq!(fake.badge(), None, "未授予 badge 能力，徽标不应落地");
+        assert_eq!(
+            fake.storage().get("roundtrip").as_deref(),
+            Some("ok"),
+            "私有存储豁免能力门，往返仍应命中"
         );
         Ok(())
     }

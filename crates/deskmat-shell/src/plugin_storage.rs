@@ -151,6 +151,32 @@ mod tests {
     }
 
     #[test]
+    fn storage_files_land_in_per_namespace_dirs() {
+        let root = test_dir("dirlayout");
+        let clock = StorageNamespace::new("clock");
+        let weather = StorageNamespace::new("weather");
+        let mut clock_store = FilePluginStorage::new(&root, &clock);
+        let weather_store = FilePluginStorage::new(&root, &weather);
+
+        clock_store.set("city", "Beijing");
+
+        let clock_file = clock_store.dir().join("city");
+        let weather_file = weather_store.dir().join("city");
+        assert!(clock_file.exists(), "clock 数据应落在 clock 专属目录");
+        assert_eq!(
+            fs::read_to_string(&clock_file).ok().as_deref(),
+            Some("Beijing")
+        );
+        assert!(
+            !weather_file.exists(),
+            "跨命名空间目录不应出现 clock 的文件"
+        );
+        assert!(weather_store.get("city").is_none());
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn traversal_key_is_rejected() {
         let root = test_dir("traversal");
         let ns = StorageNamespace::new("clock");
