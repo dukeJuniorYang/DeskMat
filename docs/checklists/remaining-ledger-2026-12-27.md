@@ -128,7 +128,7 @@
 | C2.4 权限可撤销 | `revoke` 立即清除状态 | 撤销后即时生效联动随 UI / 运行时 |
 | C3.1 钩子齐全 | `Plugin` trait 含 activate/deactivate/on_suspend/on_resume/on_config_changed/on_theme_changed；注册表已提供次要钩子批量派发与 `ThemeChanged` 事件联动；App 状态机启动进入 Running、监听 `WM_POWERBROADCAST` 在挂起/恢复转换时触发 `on_suspend`/`on_resume`；WASM 侧已转发 `on_suspend` / `on_resume` / `on_config_changed` / `on_theme_changed` 到 guest 可选导出（缺导出空操作、陷阱归 `Error::Plugin`、配置变更带 presence 位编码），WAT 与生产适配器端到端单测覆盖 | — |
 | C3.2 钩子有超时 | `HOOK_TIMEOUT` 5s 常量 | 中断计时随运行时 |
-| C3.3 钩子失败可观测 | `HookFailure` 承载 id/钩子名/错误；激活/停用/事件/次要钩子批量派发均归集失败并在 App 泵落告警 | 结构化失败日志字段随运行时补齐 |
+| C3.3 钩子失败可观测 | `HookFailure` 承载 id/钩子名/错误与 `HookFailureCategory` 类别（Timeout/Plugin/InvalidState/PermissionDenied/InvalidArgument/Other，由 core `Error` 归类）；激活/停用/事件/次要钩子批量派发均归集失败并在 App 泵落告警，日志携 `plugin_id`/`hook`/`category`/`error`/`elapsed_ms` | 钩子超时中断计时随运行时挂载（C3.2） |
 | C6.1 单插件失败不阻塞 | 扫描器单目录失败入 `LoadReport::failed`，不中断批次 | 真实加载后 appbar 显示待 UI |
 | C6.2 失败可定位 | `LoadFailure` 携来源/id/原因 | 同上 |
 | C7.2 不兼容降级 | 兼容规则与拒绝状态模型就位 | 图标禁用态并说明原因随 UI 落地 |

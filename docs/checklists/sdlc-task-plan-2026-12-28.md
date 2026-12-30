@@ -65,7 +65,7 @@
 - `[x]` core 端口齐全：`Plugin`/`PluginContext`/`ConfigStore`/`PluginAdapterFactory`/后台注册表/调度器/权限授权器等，16 个 `Fake*` 替身可脱离 Win32 运行（G1.1/G1.2）。
 - `[x]` 状态机与边界规则：启动/关闭/挂起恢复/配置变更/主题切换有决策与契约测试。
 - `[~]` 组件模型记录类型：record 入参 lowering / 出参 lift 双向往返已通，`PluginEvent`/`ConfigChange` 经真实 Rust guest 边界往返断言无损；L1 不定义 WIT 错误枚举（ADR-0007），错误变体映射随 L2/L3 IPC 再定。
-- `[~]` 运行时接线设计：权限检查点执行、钩子超时中断、钩子失败结构化日志、周期任务与插件生命周期绑定，端口已定、接入路径待落地（C2.1~C2.4/C3.2/C3.3/F6.1/F6.2）。
+- `[~]` 运行时接线设计：权限检查点执行、钩子超时中断、钩子失败结构化日志（含 `HookFailureCategory` 归类）、周期任务与插件生命周期绑定，端口已定、接入路径待落地（C2.1~C2.4/C3.2/C3.3/F6.1/F6.2）。
 - `[ ]` A4.1 一次性平台 helper 端口化：`main.rs`/`log.rs`/`crash.rs` 直调的 message_box/local_date/write_minidump 是否抽象为端口，低优先 R5 取舍。
 
 ## 阶段 4 · 环境搭建
@@ -87,7 +87,7 @@
 - `[x]` 已通：引擎/模块/实例加载与 activate/deactivate 往返；燃料计量 + epoch 中断 + 陷阱归类；Store 状态通路与实例隔离；上下文挂载与权限/通知/徽标/进度/预览动作/私有存储转发；事件与四类次要钩子转发；shell 装配管线（读字节 → 工厂实例化 → 挂载 → 批量激活/停用）；内存限额、加载拒绝、实例内存隔离、死循环打断、grow 超限、越界访问、单实例故障不影响健康实例；严格 UTF-8 与缓冲区所有权骨架；组件模型 string/list 桥接。
 - `[~]` 组件模型收口：record 类型桥接、完整 WIT 接口初稿、真实 Rust 组件 guest 工具链（wasm32 组件目标 + wit-component，宿主装配与 guest↔host 往返已打通，record 字段边界往返断言无损）；host 8 函数与 core `PluginContext`/`PluginStorage` 方法三方核对全覆盖、无未覆盖方法，bindgen 编译期契约测试覆盖 record `Clone` 与 option 双态对称形态；enum/result/variant/option 越界判别值、string/list 长度越界、非法 UTF-8 编解码容错已落地，flags 未定义位按规范掩码忽略；类型桥接 fixture `guest-bridge` 已承接 string/list/record/variant/option/enum/flags/result 八类真实 guest 正常往返；跨边界错误契约已定（ADR-0007，L1 best-effort、错误枚举推迟 L2/L3，WIT 不显式定义错误类型）；手写 WAT 正常往返探针已移除（模块内仅留非法/陷阱探针）；剩余：fixture 构建在 CI 实跑（本地 `cargo xtask fixtures` 构建入口已落地）。
 - `[x]` 隔离深度验证：真实 Rust guest abort/栈溢出/越界/爆内存 grow/死循环与多插件并发崩溃下共享资源不被污染的故障注入（A1.3），均归 `Plugin`/`Timeout` 并在组件适配器边界内收敛。
-- `[~]` 运行时接线：钩子超时中断（燃料/epoch）、失败结构化日志、私有存储跨目录验证、`plugin_id`/`hook` 日志字段、钩子执行耗时埋点、加载→激活全链路耗时（`load-to-activate`）已落地；剩余：权限撤销联动、周期任务绑定（C2/C3.2/C3.3/D5.1/F6；E3.1/E4.3 已收口）。
+- `[~]` 运行时接线：钩子超时中断（燃料/epoch）、失败结构化日志（含 `HookFailureCategory` 类别字段）、私有存储跨目录验证、`plugin_id`/`hook`/`category` 日志字段、钩子执行耗时埋点、加载→激活全链路耗时（`load-to-activate`）已落地；剩余：权限撤销联动、周期任务绑定（C2/C3.2/C3.3/D5.1/F6；E3.1/E4.3 已收口）。
 - `[ ]` 分层挂载：L0/L2/L3 适配器接入与 L2/L3 IPC 客户端。
 
 ### 5.2 R2 · UI 层（界面与交互委托）
