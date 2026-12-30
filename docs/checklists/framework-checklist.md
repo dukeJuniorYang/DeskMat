@@ -51,7 +51,7 @@ E1 日志 ──> E3 结构化字段 ──> E4 性能埋点
 - [x] **A1.4** 插件接口有独立版本号
   - 验收：`deskmat-plugin-api` 有独立 `MAJOR.MINOR`，与宿主版本解耦；不兼容时拒绝加载并给出可读提示（core `PLUGIN_API_VERSION` 已落地；独立 SDK crate 拆分与兼容性拒绝加载逻辑待 P4）
 - [x] **A1.5** 决策已代码化
-  - 验收：`core/src/plugin.rs` 中不再出现"直接动态加载 Rust trait"的写法；相关设计有注释指向 ADR（`Plugin` 重定义为宿主侧适配器，`PluginLayer` 枚举与 `Manifest.kind` 落地；无 dll 动态加载，注释指向 ADR-0001）
+  - 验收：`core/src/plugin.rs` 中不再出现"直接动态加载 Rust trait"的写法；相关设计有注释指向 ADR（`Plugin` 重定义为宿主侧适配器，`PluginLayer` 枚举与 `Manifest.kind` 落地；分层装配判定 `is_code_adapter` / `is_declarative` / `is_reserved_ipc` 落地，shell 按层分流、非 WASM 层在 WASM 工厂返回 `Unsupported`；无 dll 动态加载，注释指向 ADR-0001）
 
 > **L1 运行时骨架（2026-12-27）**：新增 `deskmat-plugin-wasm` crate，按 ADR-0004 采用 wasmtime 52（最小特性面 `runtime`+`cranelift`），完成引擎 / 模块 / 实例加载与 `activate`/`deactivate` 往返单测；core 不引入引擎依赖。已接入燃料计量（`Config::consume_fuel` + 单次调用 `set_fuel` 预算，实例化前先注入预算）并按陷阱归类错误（OutOfFuel/Interrupt→`Timeout`，其余 trap→`Plugin`）；已打通 Linker→Caller→Store 状态通路并注册计数宿主函数。上下文挂载模型见 ADR-0006：Store 持有 owned 转发器（`attach_context` 接缝），shell 注册表按插件装配 owned `HostPluginContext`（私有存储 + 权限检查点）并在挂载适配器时经 core `Plugin::attach_context` 接缝交付；`env.request_capability` / `env.notify` / `env.set_badge` / `env.set_progress` / `env.set_preview_actions` / `env.storage_set` / `env.storage_remove` / `env.storage_get` 已转发到当前上下文，未装配/读取失败按拒绝兜底；按钮向量用 `count` 前缀 + 长度记录骨架编码，字符串返回值走出参缓冲区写回骨架编码（命中/未命中/容量不足状态位）。入参严格 UTF-8 解码与缓冲区所有权骨架已落地，WIT 类型绑定、完整类型编解码、真实 Rust guest abort/栈溢出与多插件并发崩溃更深故障注入仍待后续（通用后台任务注册表 `ThreadBackgroundRegistry` 与配置泵接入已随 F3 落地；epoch 中断、内存配额计量、运行期 grow 超限拒绝与基础故障隔离已落地，见 ADR-0004 §6、ADR-0006 §5）。
 

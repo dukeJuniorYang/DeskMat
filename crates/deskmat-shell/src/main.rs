@@ -24,7 +24,7 @@ mod scheduler;
 
 use deskmat_core::config::{ConfigStore, ValidatingConfigStore};
 use deskmat_core::crash::CrashTracker;
-use deskmat_core::plugin::{LoadFailure, PluginLayer};
+use deskmat_core::plugin::LoadFailure;
 use deskmat_core::single_instance::{
     decide, AppIntent, HandshakeOutcome, InstanceLock, IntentForwarder, SingleInstanceGuard,
 };
@@ -128,15 +128,29 @@ fn run(messages: &i18n::Messages) -> deskmat_core::error::Result<()> {
         plugin_loader::scan_plugins(&plugin_root, &plugin_loader::current_host_version());
     let mut registry = plugin_registry::PluginRegistry::from_report(plugin_report, &data_root);
 
+    // 分层分流：L1 WASM 经工厂装配；L0 声明式纯数据、L2/L3 进程 IPC 层预留，本次不构造
+    // 适配器，待各自 ABI（宿主渲染 / 命名管道 + JSON-RPC 2.0）接线。非代码层清单合法，
+    // 不计入加载失败。
+    for manifest in registry.loaded_manifests() {
+        if manifest.kind.is_declarative() {
+            tracing::debug!(plugin = %manifest.id, "L0 声明式清单待宿主渲染预留");
+        } else if manifest.kind.is_reserved_ipc() {
+            tracing::debug!(
+                plugin = %manifest.id,
+                layer = ?manifest.kind,
+                "L2/L3 进程 IPC 层待 ABI 接线，本次跳过装配"
+            );
+        }
+    }
+
     // L1 装配：复用 WASM 运行时，逐条目读 `plugin.wasm` 字节 → 工厂实例化 → 挂载；
-    // 资产读取 / 实例化失败归集为加载失败记录，不中断其余插件。非 WASM 分层（L0/L2/L3）
-    // 跳过，待各自 ABI 接线。
+    // 资产读取 / 实例化失败归集为加载失败记录，不中断其余插件。
     match plugin_factory::WasmAdapterFactory::new() {
         Ok(factory) => {
             let wasm_ids: Vec<String> = registry
                 .loaded_manifests()
                 .into_iter()
-                .filter(|manifest| manifest.kind == PluginLayer::Wasm)
+                .filter(|manifest| manifest.kind.is_code_adapter())
                 .map(|manifest| manifest.id.clone())
                 .collect();
             for id in wasm_ids {

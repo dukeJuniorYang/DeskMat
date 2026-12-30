@@ -13,6 +13,7 @@
 
 ### 新增
 
+- **core / shell（分层路由接缝 · S2.6）**：core `PluginLayer` 补纯决策分层判定 `is_code_adapter`（L1 WASM）/ `is_declarative`（L0 纯数据）/ `is_reserved_ipc`（L2/L3 进程 IPC），四层互斥单测覆盖。shell 启动装配按层分流：L1 WASM 经工厂实例化挂载，L0 声明式清单与 L2/L3 预留层不构造适配器、清单合法不计失败；`WasmAdapterFactory` 在运行时识别前对非代码层返回 `Unsupported`。L0 宿主渲染口径、L2 命名管道 + JSON-RPC 2.0 / WebView2 面板、L3 外部进程接入后置，见 ADR-0001 §5/§11。
 - **shell（双插件私有存储隔离复测 · D5.1）**：经注册表装配链路复核双插件私有存储物理隔离——`from_report` 双清单各自为命名空间目录落盘真实 `FilePluginStorage`，上下文随 `attach_context` 交给适配器；端到端用例让 clock / weather 两插件写同名键 `city`、不同值，断言上下文级、注册表诊断存储、磁盘专属目录三级互不可见（跨目录不出现对方内容）。既有命名空间 API 隔离、目录落位、穿越键拒绝、配额拒绝（D5.2）与卸载清理（D5.3）单测保持不变；runtime 实例级状态隔离由既有 host_calls 隔离测试与 storage 转发单测覆盖。
 - **plugin-wasm（钩子墙钟看门狗）**：每次 guest 钩子调用旁派生短期看门狗线程，按 `RuntimeLimits.hook_timeout`（对齐 core `HOOK_TIMEOUT` 5s）墙钟预算等待；到期自动推进引擎 epoch，把卡死实例在下一个检查点中断为 `Trap::Interrupt`，由 `classify_call` 归类超时。core-module 与组件模型两条运行时路径均已接入；看门狗 RAII guard 在钩子返回后取消线程并 join。补看门狗取消不触发 / 超时触发组件单测，以及死循环 guest 被看门狗自动中断归类超时的端到端用例。当前注册表串行派发，同引擎同时仅一个实例在跑；并发派发（F3）需改每实例独立引擎或按 Store 中断通路。
 - **shell（周期任务调度器）**：落地 core `Scheduler` 端口的真实实现 `ThreadScheduler`——单一定时器线程 + mpsc 命令通道，register/cancel 经命令投递，到点串行触发；接入 App 生命周期（build 构造、Drop 关闭线程），预留 `scheduler_mut()` 供插件激活注册 / 停用取消接线。覆盖 core `scheduler_contract`，并补周期重复触发、取消后停止、多任务独立计数、零间隔拒绝单测。调度闭包在调度线程执行，落界面须经 `UiDispatcher` 回投 UI 线程；插件侧激活/停用联动随适配器接线。

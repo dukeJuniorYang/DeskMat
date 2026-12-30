@@ -118,6 +118,25 @@ pub enum PluginLayer {
     NativeProcess,
 }
 
+impl PluginLayer {
+    /// 当前宿主经适配器工厂装配代码实例的层：仅 L1 WASM。
+    ///
+    /// 其余层不由本工厂构造：L0 为纯数据、L2/L3 预留各自进程 IPC ABI。
+    pub fn is_code_adapter(self) -> bool {
+        matches!(self, PluginLayer::Wasm)
+    }
+
+    /// 纯数据层：无代码、不由适配器装配，由宿主直接渲染清单（快捷方式 / 开关 / 链接）。
+    pub fn is_declarative(self) -> bool {
+        matches!(self, PluginLayer::Declarative)
+    }
+
+    /// 预留进程 IPC 层：L2 面板 / L3 原生应用，待各自 ABI（命名管道 + JSON-RPC 2.0）接线。
+    pub fn is_reserved_ipc(self) -> bool {
+        matches!(self, PluginLayer::Panel | PluginLayer::NativeProcess)
+    }
+}
+
 /// 插件清单中声明的图标预览方式。
 ///
 /// 标记 `#[non_exhaustive]`：预览形态还会扩展（例如富媒体卡片）。
@@ -709,6 +728,23 @@ mod tests {
         let manifest = Manifest::new("browser", "浏览器", "1.0.0", "icon.png")
             .with_kind(PluginLayer::NativeProcess);
         assert_eq!(manifest.kind, PluginLayer::NativeProcess);
+    }
+
+    #[test]
+    fn layer_mount_classification_is_mutually_exclusive() {
+        assert!(PluginLayer::Wasm.is_code_adapter());
+        assert!(!PluginLayer::Wasm.is_declarative());
+        assert!(!PluginLayer::Wasm.is_reserved_ipc());
+
+        assert!(PluginLayer::Declarative.is_declarative());
+        assert!(!PluginLayer::Declarative.is_code_adapter());
+        assert!(!PluginLayer::Declarative.is_reserved_ipc());
+
+        for layer in [PluginLayer::Panel, PluginLayer::NativeProcess] {
+            assert!(layer.is_reserved_ipc());
+            assert!(!layer.is_code_adapter());
+            assert!(!layer.is_declarative());
+        }
     }
 
     #[test]

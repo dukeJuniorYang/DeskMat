@@ -125,6 +125,7 @@ impl deskmat_core::plugin::LoadFailure
 impl deskmat_core::plugin::LoadReport
 impl deskmat_core::plugin::Manifest
 impl deskmat_core::plugin::PluginHook
+impl deskmat_core::plugin::PluginLayer
 impl deskmat_core::plugin::PluginSource
 impl deskmat_core::plugin::SemVer
 impl deskmat_core::plugin::StorageNamespace
@@ -869,6 +870,9 @@ pub fn deskmat_core::plugin::PluginContext::set_preview_actions(&mut self, alloc
 pub fn deskmat_core::plugin::PluginContext::set_progress(&mut self, core::option::Option<f32>)
 pub fn deskmat_core::plugin::PluginContext::storage(&mut self) -> &mut dyn deskmat_core::plugin::PluginStorage
 pub fn deskmat_core::plugin::PluginHook::as_str(self) -> &'static str
+pub fn deskmat_core::plugin::PluginLayer::is_code_adapter(self) -> bool
+pub fn deskmat_core::plugin::PluginLayer::is_declarative(self) -> bool
+pub fn deskmat_core::plugin::PluginLayer::is_reserved_ipc(self) -> bool
 pub fn deskmat_core::plugin::PluginSource::new(impl core::convert::Into<alloc::string::String>) -> Self
 pub fn deskmat_core::plugin::PluginStorage::get(&self, &str) -> core::option::Option<alloc::string::String>
 pub fn deskmat_core::plugin::PluginStorage::remove(&mut self, &str)
