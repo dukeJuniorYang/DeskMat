@@ -22,6 +22,7 @@ mod plugin_factory;
 mod plugin_loader;
 mod plugin_registry;
 mod plugin_storage;
+mod plugin_worker;
 mod scheduler;
 
 use deskmat_core::config::{ConfigStore, ValidatingConfigStore};
