@@ -4,6 +4,11 @@
 L1 WASM 插件运行时）已落地，最小设置面板与主题令牌部分收口；剩余 R1 运行时接线、R2 体验完善、
 R3 流水线工程化、R4 端到端残留，详见 `docs/checklists/roadmap-2026-12-29.md`。
 
+## 仓库镜像
+
+- GitHub（主远端）：https://github.com/dukeJuniorYang/DeskMat
+- Gitee（镜像，与主远端保持同步）：https://gitee.com/futbyte/DeskMat
+
 ## 仓库布局
 
 四 crate 单向依赖，依赖方向只能向下：
@@ -168,3 +173,9 @@ cargo deny check
 - 插件目录结构与安装包格式：ADR-0005（代码/数据分根、目录式安装）
 - 框架清单与验收：`docs/checklists/framework-checklist.md`
 - 本地环境记录：`docs/dev-environment.md`
+
+## 许可
+
+本仓库为**源码可见、保留所有权利**的专有许可，非开源软件：公开代码仅供检视，未授予使用、修改、再分发或商业利用的权利，详见根目录 [`LICENSE`](LICENSE)。
+
+版权方为 dukeJuniorYang；商业使用、托管服务或嵌入分发须取得版权方书面授权，授权联系方式：futbyte@qq.com。

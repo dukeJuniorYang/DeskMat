@@ -4,6 +4,8 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
+authors.workspace = true
+repository.workspace = true
 description = "DeskMat 统一构建 / 门禁入口（cargo xtask）"
 
 # xtask 是开发者与 CI 共用的工具 crate，不进入发布二进制；刻意不引入第三方依赖。

@@ -4,6 +4,9 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
+authors.workspace = true
+repository.workspace = true
+publish = false
 description = "DeskMat L1 WASM 插件运行时：引擎/链接器/实例封装与宿主侧适配器（ADR-0001 L1）"
 
 [dependencies]

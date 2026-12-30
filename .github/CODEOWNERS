@@ -2,16 +2,16 @@
 # 单一维护者阶段 owner 统一为仓库账号；多人协作时再按 crate / 层拆分 reviewer 组。
 
 # 顶层配置与文档默认归属
-* @futbyte
+* @dukeJuniorYang
 
 # 分层 crate：跨层引用 / core 依赖变更需对应 owner 批准（J5.2）
-/crates/deskmat-core/ @futbyte
-/crates/deskmat-platform-win32/ @futbyte
-/crates/deskmat-plugin-wasm/ @futbyte
-/crates/deskmat-shell/ @futbyte
+/crates/deskmat-core/ @dukeJuniorYang
+/crates/deskmat-platform-win32/ @dukeJuniorYang
+/crates/deskmat-plugin-wasm/ @dukeJuniorYang
+/crates/deskmat-shell/ @dukeJuniorYang
 
 # 工程化与文档
-/xtask/ @futbyte
-/docs/ @futbyte
-/.gitee/ @futbyte
-/.github/ @futbyte
+/xtask/ @dukeJuniorYang
+/docs/ @dukeJuniorYang
+/.gitee/ @dukeJuniorYang
+/.github/ @dukeJuniorYang

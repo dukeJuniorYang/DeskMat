@@ -5,7 +5,9 @@ members = ["crates/*", "xtask"]
 [workspace.package]
 version = "0.1.0"
 edition = "2021"
-license = "MIT OR Apache-2.0"
+license = "LicenseRef-Proprietary"
+authors = ["dukeJuniorYang"]
+repository = "https://github.com/dukeJuniorYang/DeskMat"
 # 最低 Rust 版本：L1 WASM 运行时引入 wasmtime 52，其要求的 Rust 版本（1.98）为当前
 # 直接依赖上限；其余直接依赖要求更低。引入新运行时依赖后需同步核对本上限。
 rust-version = "1.98"

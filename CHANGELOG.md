@@ -5,6 +5,11 @@
 
 ## 未发布
 
+### 工程化
+
+- 补齐仓库元文件：`LICENSE`（源码可见、保留所有权利的专有许可）、`CONTRIBUTING.md` 贡献指南（含贡献者授权条款）、`.github/SECURITY.md` 安全策略、`.github/dependabot.yml`（cargo 与 github-actions 每周依赖更新）。
+- README 显式列出 GitHub 主远端与 Gitee 镜像双端地址；CODEOWNERS owner 统一为 GitHub 可解析账号。
+
 ### 新增
 
 - **plugin-wasm（类型桥接真实 guest 探针）**：新增独立 fixture `tests/fixtures/guest-bridge`（独立 workspace、独立世界 `deskmat:bridge-spike`，不污染生产 `deskmat:l1` 契约）。`bridge` 为 guest 导入（宿主回传录制），`probe` 为 guest 导出（宿主触发）；真实 Rust guest 经 cargo-component / wit-bindgen 覆盖 `string` / `list<string>` / record / variant / `option<string>` / enum / flags / `result<string,string>` 八类正常往返。宿主测试态经独立 `bindgen!` 指向本 fixture 的 `wit/`，装配后调用各 `probe-*`，对照宿主录制值与返回值无损；产物缺失时测试跳过。手写 WAT 正常往返探针待后续移除，仅保留非法输入 / 越界判别值 / 陷阱探针。
