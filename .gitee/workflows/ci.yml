@@ -87,9 +87,9 @@ stages:
   #      agent 成功注册后自动入库。
   #   3. 把下方 hostGroupID 占位 `windows-self-hosted` 替换为真实主机组标识，取消整段注释。
   #
-  # 前置已具备：该 Windows 主机已装 MSVC Build Tools + Windows SDK、Rust stable/nightly、
-  # cargo-deny、cargo-public-api、cargo-component 0.21.1 与 wasm32-wasip2 target（见
-  # docs/dev-environment.md），agent 步骤内可直接跑统一门禁。
+  # 前置已具备：该 Windows 主机已装 MSVC Build Tools + Windows SDK、Rust stable/nightly（含
+  # rustfmt / clippy 组件）、cargo-deny、cargo-public-api、cargo-component 0.21.1 与
+  # wasm32-wasip2 target（见 docs/dev-environment.md），agent 步骤内可直接跑统一门禁。
   #
   # - stage:
   #     name: windows-full-build
