@@ -342,6 +342,15 @@ impl Plugin for ComponentPlugin {
             .map_err(classify_call)
     }
 
+    fn on_tick(&mut self) -> deskmat_core::Result<()> {
+        let _watchdog = self.watchdog();
+        reset_fuel(&mut self.store, self.fuel_per_call)?;
+        self.bindings
+            .deskmat_l1_plugin()
+            .call_on_tick(&mut self.store)
+            .map_err(classify_call)
+    }
+
     fn as_any(&mut self) -> &mut dyn Any {
         self
     }

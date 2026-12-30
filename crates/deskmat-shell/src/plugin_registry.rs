@@ -13,6 +13,7 @@ use deskmat_core::plugin::{
     HookFailure, HookFailureCategory, LoadFailure, LoadReport, Manifest, Plugin, PluginContext,
     PluginHook, StorageNamespace, HOOK_TIMEOUT,
 };
+use deskmat_core::scheduler::{ScheduledJob, Scheduler, TaskId};
 
 use crate::plugin_context::HostPluginContext;
 use crate::plugin_storage::FilePluginStorage;
@@ -41,6 +42,8 @@ struct RegistryEntry {
     adapter: Option<Box<dyn Plugin>>,
     /// 挂载（工厂构造 / 实例化）起点；激活时据此核算加载→激活全链路耗时（E4.3 观测）。
     loaded_at: Option<std::time::Instant>,
+    /// 该插件已注册的周期任务标识；停用 / 卸载时据此批量取消。
+    task_ids: Vec<TaskId>,
 }
 
 impl RegistryEntry {
@@ -142,6 +145,7 @@ impl PluginRegistry {
                     context: Some(context),
                     adapter: None,
                     loaded_at: None,
+                    task_ids: Vec::new(),
                 }
             })
             .collect();
@@ -178,6 +182,36 @@ impl PluginRegistry {
             .iter()
             .find(|entry| entry.id() == id)
             .map(|entry| &entry.storage)
+    }
+
+    /// 向调度器注册该插件的周期任务，并把任务标识记入条目。
+    ///
+    /// 注册失败时不记入条目；id 不存在返回 [`deskmat_core::error::Error::InvalidArgument`]。
+    pub fn register_scheduled_task(
+        &mut self,
+        id: &str,
+        scheduler: &mut dyn Scheduler,
+        interval: std::time::Duration,
+        job: ScheduledJob,
+    ) -> deskmat_core::Result<TaskId> {
+        let entry = self
+            .entries
+            .iter_mut()
+            .find(|entry| entry.id() == id)
+            .ok_or_else(|| {
+                deskmat_core::error::Error::InvalidArgument(format!("未登记的插件 id: {id}"))
+            })?;
+        let task_id = scheduler.register(interval, job)?;
+        entry.task_ids.push(task_id);
+        Ok(task_id)
+    }
+
+    /// 取出（并清空）全部已注册周期任务标识，供停用 / 卸载时批量取消。
+    pub fn take_scheduled_tasks(&mut self) -> Vec<TaskId> {
+        self.entries
+            .iter_mut()
+            .flat_map(|entry| std::mem::take(&mut entry.task_ids))
+            .collect()
     }
 
     /// 为指定插件挂载适配器；id 不存在或已有适配器时返回错误。
@@ -409,6 +443,9 @@ impl PluginRegistry {
             AppEvent::PluginPreviewRequested(target) => {
                 self.dispatch_one(&target.plugin_id, event, &mut failures);
             }
+            AppEvent::PluginTicked(target) => {
+                self.dispatch_one_tick(&target.plugin_id, &mut failures);
+            }
             AppEvent::ThemeChanged => {
                 for entry in &mut self.entries {
                     Self::dispatch_entry(entry, event, &mut failures);
@@ -430,6 +467,26 @@ impl PluginRegistry {
             return;
         };
         Self::dispatch_entry(entry, event, failures);
+    }
+
+    /// 定向触发指定插件的周期钩子；适配器缺失或未登记 id 跳过且不记失败。
+    fn dispatch_one_tick(&mut self, id: &str, failures: &mut Vec<HookFailure>) {
+        let Some(entry) = self.entries.iter_mut().find(|entry| entry.id() == id) else {
+            return;
+        };
+        let Some(adapter) = entry.adapter.as_mut() else {
+            return;
+        };
+        let start = std::time::Instant::now();
+        let result = adapter.on_tick();
+        record_hook_timing(entry.id(), PluginHook::OnTick, start, &result);
+        if let Err(err) = result {
+            failures.push(HookFailure::from_error(
+                entry.id().to_string(),
+                PluginHook::OnTick,
+                &err,
+            ));
+        }
     }
 
     /// 单条目事件派发；适配器缺失时跳过，报错时归集失败记录。
@@ -463,10 +520,11 @@ mod tests {
     use deskmat_core::plugin::{
         LoadFailure, LoadOutcome, Manifest, Plugin, PluginContext, PluginHook, PluginStorage,
     };
-    use deskmat_core::testing::{FakePlugin, FakePluginContext};
+    use deskmat_core::testing::{FakePlugin, FakePluginContext, FakeScheduler};
     use std::any::Any;
     use std::fs;
     use std::sync::Mutex;
+    use std::time::Duration;
     use std::time::SystemTime;
 
     /// 固定激活即报错的测试适配器，用于覆盖 `activate_one` 的失败路径。
@@ -944,6 +1002,85 @@ mod tests {
             weather_events[1],
             AppEvent::PluginPreviewRequested(_)
         ));
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn dispatch_plugin_ticked_targets_on_tick_hook() {
+        let root = test_dir("tick");
+        let mut report = LoadReport::new();
+        report.push(LoadOutcome::Loaded(manifest("clock")));
+        report.push(LoadOutcome::Loaded(manifest("weather")));
+        let mut registry = PluginRegistry::from_report(report, &root);
+
+        if registry
+            .attach_adapter("clock", Box::new(FakePlugin::new(manifest("clock"))))
+            .is_err()
+        {
+            let _ = fs::remove_dir_all(&root);
+            return;
+        }
+        if registry
+            .attach_adapter("weather", Box::new(FakePlugin::new(manifest("weather"))))
+            .is_err()
+        {
+            let _ = fs::remove_dir_all(&root);
+            return;
+        }
+
+        // 定向 tick：只触发目标插件的 on_tick；未登记 id 跳过且不记失败。
+        assert!(registry
+            .dispatch_event(&AppEvent::PluginTicked(PluginActivated::new("clock")))
+            .is_empty());
+        assert!(registry
+            .dispatch_event(&AppEvent::PluginTicked(PluginActivated::new("missing")))
+            .is_empty());
+
+        let Some(clock) = fake_plugin_mut(&mut registry, "clock") else {
+            let _ = fs::remove_dir_all(&root);
+            return;
+        };
+        assert_eq!(clock.ticks(), 1, "定向 tick 只应触发 clock");
+        let Some(weather) = fake_plugin_mut(&mut registry, "weather") else {
+            let _ = fs::remove_dir_all(&root);
+            return;
+        };
+        assert_eq!(weather.ticks(), 0, "weather 不应收到 tick");
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn scheduled_tasks_are_registered_then_cancelled_via_registry() {
+        let root = test_dir("sched");
+        let mut report = LoadReport::new();
+        report.push(LoadOutcome::Loaded(manifest("clock")));
+        let mut registry = PluginRegistry::from_report(report, &root);
+        let mut scheduler = FakeScheduler::new();
+
+        let interval = Duration::from_millis(500);
+        let job: Box<dyn Fn() + Send + 'static> = Box::new(|| {});
+        let Ok(task_id) = registry.register_scheduled_task("clock", &mut scheduler, interval, job)
+        else {
+            let _ = fs::remove_dir_all(&root);
+            return;
+        };
+        assert_eq!(scheduler.len(), 1);
+
+        // 取出并清空条目归集的任务编号；再次取出应为空（幂等）。
+        let taken = registry.take_scheduled_tasks();
+        assert_eq!(taken, vec![task_id]);
+        assert!(registry.take_scheduled_tasks().is_empty());
+
+        for task_id in taken {
+            if scheduler.cancel(task_id).is_err() {
+                let _ = fs::remove_dir_all(&root);
+                return;
+            }
+        }
+        assert_eq!(scheduler.len(), 0);
+        assert_eq!(scheduler.cancelled_ids(), &[task_id]);
 
         let _ = fs::remove_dir_all(&root);
     }

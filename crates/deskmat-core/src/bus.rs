@@ -86,6 +86,8 @@ pub enum AppEvent {
     PluginActivated(PluginActivated),
     /// 某个插件请求显示预览。
     PluginPreviewRequested(PluginPreviewRequested),
+    /// 某个插件的周期任务到点，定向触发其 `on_tick` 钩子。
+    PluginTicked(PluginActivated),
     /// 自定义事件，供插件使用。
     Custom(CustomEvent),
 }

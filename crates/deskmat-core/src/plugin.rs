@@ -176,6 +176,9 @@ pub struct Manifest {
     pub manifest_version: String,
     /// 宿主引擎版本要求（C1.3）。
     pub engines: EngineRequirement,
+    /// 周期任务间隔；`None` 表示不注册周期任务。宿主在激活后据此向调度器注册，
+    /// 到点定向触发 [`Plugin::on_tick`]，停用即取消。
+    pub poll_interval: Option<Duration>,
 }
 
 impl Manifest {
@@ -197,6 +200,7 @@ impl Manifest {
             kind: PluginLayer::Wasm,
             manifest_version: MANIFEST_SCHEMA_VERSION.to_string(),
             engines: EngineRequirement::new(PLUGIN_API_VERSION),
+            poll_interval: None,
         }
     }
 
@@ -209,6 +213,12 @@ impl Manifest {
     /// 设置宿主引擎版本要求（C1.3）。
     pub fn with_engines(mut self, engines: EngineRequirement) -> Self {
         self.engines = engines;
+        self
+    }
+
+    /// 设置周期任务间隔；传 `None` 表示不注册周期任务。
+    pub fn with_poll_interval(mut self, interval: Option<Duration>) -> Self {
+        self.poll_interval = interval;
         self
     }
 
@@ -547,6 +557,8 @@ pub enum PluginHook {
     OnConfigChanged,
     /// 主题切换。
     OnThemeChanged,
+    /// 周期任务到点。
+    OnTick,
     /// 收到事件。
     OnEvent,
 }
@@ -561,6 +573,7 @@ impl PluginHook {
             Self::OnResume => "on_resume",
             Self::OnConfigChanged => "on_config_changed",
             Self::OnThemeChanged => "on_theme_changed",
+            Self::OnTick => "on_tick",
             Self::OnEvent => "on_event",
         }
     }
@@ -706,6 +719,11 @@ pub trait Plugin: Send {
 
     /// 主题发生切换。默认空实现。
     fn on_theme_changed(&mut self) -> Result<()> {
+        Ok(())
+    }
+
+    /// 周期任务到点触发；宿主按清单 [`Manifest::poll_interval`] 定向调用。默认空实现。
+    fn on_tick(&mut self) -> Result<()> {
         Ok(())
     }
 

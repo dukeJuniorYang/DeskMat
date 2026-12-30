@@ -23,6 +23,8 @@ impl Guest for Component {
     fn on_config_changed(_change: ConfigChange) {}
 
     fn on_theme_changed() {}
+
+    fn on_tick() {}
 }
 
 bindings::export!(Component with_types_in bindings);

@@ -525,6 +525,7 @@ pub struct FakePlugin {
     resumes: usize,
     config_changes: Vec<ConfigChange>,
     theme_changes: usize,
+    ticks: usize,
 }
 
 impl FakePlugin {
@@ -539,6 +540,7 @@ impl FakePlugin {
             resumes: 0,
             config_changes: Vec::new(),
             theme_changes: 0,
+            ticks: 0,
         }
     }
 
@@ -575,6 +577,11 @@ impl FakePlugin {
     /// 被触发主题切换钩子的次数。
     pub fn theme_changes(&self) -> usize {
         self.theme_changes
+    }
+
+    /// 被触发周期任务钩子的次数。
+    pub fn ticks(&self) -> usize {
+        self.ticks
     }
 }
 
@@ -616,6 +623,11 @@ impl Plugin for FakePlugin {
 
     fn on_theme_changed(&mut self) -> Result<()> {
         self.theme_changes += 1;
+        Ok(())
+    }
+
+    fn on_tick(&mut self) -> Result<()> {
+        self.ticks += 1;
         Ok(())
     }
 

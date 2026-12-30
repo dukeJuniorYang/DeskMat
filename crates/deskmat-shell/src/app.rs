@@ -41,6 +41,7 @@ use deskmat_core::single_instance::{AppIntent, ConfigAssignment, SingleInstanceG
 use deskmat_core::surface::Surface;
 use deskmat_core::theme::{Theme, ThemePreference, ThemeSource};
 use deskmat_core::types::{Edge, Rect};
+use deskmat_core::Scheduler;
 use deskmat_platform_win32::{
     scale, system_dpi, work_area, PanelStatusKind, RegistryThemeSource, SettingsField,
     SettingsFieldKind, SettingsPanel, SettingsPanelStrings, Win32AppBar, Win32UiDispatcher,
@@ -289,6 +290,7 @@ impl App {
     /// 运行消息循环，直到收到退出消息。
     pub fn run(&mut self) -> Result<()> {
         self.activate_plugins();
+        self.register_scheduled_tasks();
 
         self.host
             .surface_mut(self.surface_id)
@@ -607,6 +609,51 @@ impl App {
         }
     }
 
+    /// 为清单声明了周期间隔的插件注册周期任务。
+    ///
+    /// 调度线程到点不直接触碰 WASM 实例或注册表：闭包只经总线定向发布
+    /// [`AppEvent::PluginTicked`]，由 UI 线程排空订阅队列后交注册表派发 `on_tick`。
+    /// 任务标识记入注册表条目，停用 / 退出时批量取消。
+    fn register_scheduled_tasks(&mut self) {
+        let targets: Vec<(String, std::time::Duration)> = self
+            .registry
+            .loaded_manifests()
+            .iter()
+            .filter_map(|manifest| {
+                manifest
+                    .poll_interval
+                    .map(|interval| (manifest.id.clone(), interval))
+            })
+            .collect();
+
+        for (id, interval) in targets {
+            let publisher: Arc<dyn EventPublisher> = self.bus.clone();
+            let plugin_id = id.clone();
+            let job = move || {
+                publisher.publish(AppEvent::PluginTicked(PluginActivated::new(
+                    plugin_id.clone(),
+                )));
+            };
+            if let Err(err) = self.registry.register_scheduled_task(
+                &id,
+                &mut self.scheduler,
+                interval,
+                Box::new(job),
+            ) {
+                tracing::warn!(plugin = %id, error = %err, "注册周期任务失败");
+            }
+        }
+    }
+
+    /// 取消全部已注册周期任务，停用 / 退出时在适配器停用前调用。
+    fn cancel_scheduled_tasks(&mut self) {
+        for task_id in self.registry.take_scheduled_tasks() {
+            if let Err(err) = self.scheduler.cancel(task_id) {
+                tracing::warn!(task = %task_id.0, error = %err, "取消周期任务失败");
+            }
+        }
+    }
+
     /// 当前主题快照，供 UI 层使用。
     #[allow(dead_code)] // UI 层接入后启用
     pub fn theme(&self) -> deskmat_core::theme::Theme {
@@ -669,8 +716,9 @@ impl App {
 
 impl Drop for App {
     fn drop(&mut self) {
-        // 先关闭周期任务调度器，停止周期回调触发；再统一取消后台任务并按预算回收
-        // （超时项标记 Abandoned 后放弃），避免后台线程继续向已退出消息循环投递。
+        // 先取消已注册周期任务；再关闭调度器线程兜底停止周期回调，随后统一取消后台任务
+        // 并按预算回收（超时项标记 Abandoned 后放弃），避免后台线程继续向已退出消息循环投递。
+        self.cancel_scheduled_tasks();
         self.scheduler.shutdown();
         let _ = self.background.shutdown(BACKGROUND_COLLECT_BUDGET);
         // 再反向停用已挂载适配器，失败落告警，不阻断后续界面清理。

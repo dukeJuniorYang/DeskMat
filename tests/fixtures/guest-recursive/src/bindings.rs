@@ -423,6 +423,12 @@ pub mod exports {
                     #[cfg(target_arch = "wasm32")] _rt::run_ctors_once();
                     T::on_theme_changed();
                 }
+                #[doc(hidden)]
+                #[allow(non_snake_case)]
+                pub unsafe fn _export_on_tick_cabi<T: Guest>() {
+                    #[cfg(target_arch = "wasm32")] _rt::run_ctors_once();
+                    T::on_tick();
+                }
                 pub trait Guest {
                     /// 激活。宿主保证调用前已授予清单声明的能力。
                     fn activate() -> ();
@@ -438,6 +444,8 @@ pub mod exports {
                     fn on_config_changed(change: ConfigChange) -> ();
                     /// 主题发生切换。
                     fn on_theme_changed() -> ();
+                    /// 周期任务到点（宿主按清单间隔定向触发）。
+                    fn on_tick() -> ();
                 }
                 #[doc(hidden)]
                 macro_rules! __export_deskmat_l1_plugin_cabi {
@@ -467,7 +475,10 @@ pub mod exports {
                         arg4, arg5, arg6, arg7) } } #[unsafe (export_name =
                         "deskmat:l1/plugin#on-theme-changed")] unsafe extern "C" fn
                         export_on_theme_changed() { unsafe { $($path_to_types)*::
-                        _export_on_theme_changed_cabi::<$ty > () } } };
+                        _export_on_theme_changed_cabi::<$ty > () } } #[unsafe
+                        (export_name = "deskmat:l1/plugin#on-tick")] unsafe extern "C" fn
+                        export_on_tick() { unsafe { $($path_to_types)*::
+                        _export_on_tick_cabi::<$ty > () } } };
                     };
                 }
                 #[doc(hidden)]
@@ -625,23 +636,23 @@ pub(crate) use __export_deskmat_impl as export;
 )]
 #[doc(hidden)]
 #[allow(clippy::octal_escapes)]
-pub static __WIT_BINDGEN_COMPONENT_TYPE: [u8; 678] = *b"\
-\0asm\x0d\0\x01\0\0\x19\x16wit-component-encoding\x04\0\x07\xa8\x04\x01A\x02\x01\
+pub static __WIT_BINDGEN_COMPONENT_TYPE: [u8; 690] = *b"\
+\0asm\x0d\0\x01\0\0\x19\x16wit-component-encoding\x04\0\x07\xb4\x04\x01A\x02\x01\
 A\x04\x01B\x14\x01@\x01\x04names\0\x7f\x04\0\x12request-capability\x01\0\x01@\x02\
 \x05titles\x04bodys\x01\0\x04\0\x06notify\x01\x01\x01ky\x01@\x01\x05count\x02\x01\
 \0\x04\0\x09set-badge\x01\x03\x01kv\x01@\x01\x08progress\x04\x01\0\x04\0\x0cset-\
 progress\x01\x05\x01ps\x01@\x01\x07actions\x06\x01\0\x04\0\x13set-preview-action\
 s\x01\x07\x01ks\x01@\x01\x03keys\0\x08\x04\0\x0bstorage-get\x01\x09\x01@\x02\x03\
 keys\x05values\x01\0\x04\0\x0bstorage-set\x01\x0a\x01@\x01\x03keys\x01\0\x04\0\x0e\
-storage-remove\x01\x0b\x03\0\x0fdeskmat:l1/host\x05\0\x01B\x0f\x01r\x02\x04names\
+storage-remove\x01\x0b\x03\0\x0fdeskmat:l1/host\x05\0\x01B\x10\x01r\x02\x04names\
 \x04bodys\x04\0\x0cplugin-event\x03\0\0\x01ks\x01r\x03\x03keys\x03old\x02\x03new\
 \x02\x04\0\x0dconfig-change\x03\0\x03\x01@\0\x01\0\x04\0\x08activate\x01\x05\x04\
 \0\x0adeactivate\x01\x05\x01@\x01\x05event\x01\x01\0\x04\0\x08on-event\x01\x06\x04\
 \0\x0aon-suspend\x01\x05\x04\0\x09on-resume\x01\x05\x01@\x01\x06change\x04\x01\0\
-\x04\0\x11on-config-changed\x01\x07\x04\0\x10on-theme-changed\x01\x05\x04\0\x11d\
-eskmat:l1/plugin\x05\x01\x04\0\x12deskmat:l1/deskmat\x04\0\x0b\x0d\x01\0\x07desk\
-mat\x03\0\0\0G\x09producers\x01\x0cprocessed-by\x02\x0dwit-component\x070.227.1\x10\
-wit-bindgen-rust\x060.41.0";
+\x04\0\x11on-config-changed\x01\x07\x04\0\x10on-theme-changed\x01\x05\x04\0\x07o\
+n-tick\x01\x05\x04\0\x11deskmat:l1/plugin\x05\x01\x04\0\x12deskmat:l1/deskmat\x04\
+\0\x0b\x0d\x01\0\x07deskmat\x03\0\0\0G\x09producers\x01\x0cprocessed-by\x02\x0dw\
+it-component\x070.227.1\x10wit-bindgen-rust\x060.41.0";
 #[inline(never)]
 #[doc(hidden)]
 pub fn __link_custom_section_describing_imports() {

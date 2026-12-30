@@ -151,6 +151,15 @@ fn manifest_from_value(value: &Value) -> (Manifest, Option<String>, Vec<String>)
         }
     }
 
+    if let Some(interval_ms) = value.get("pollInterval").and_then(|p| p.as_u64()) {
+        if interval_ms == 0 {
+            issues.push("pollInterval 不得为 0".to_string());
+        } else {
+            manifest =
+                manifest.with_poll_interval(Some(std::time::Duration::from_millis(interval_ms)));
+        }
+    }
+
     if let Some(engines) = value.get("engines").and_then(|e| e.as_object()) {
         let deskmat = engines
             .get("deskmat")

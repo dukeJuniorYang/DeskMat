@@ -475,6 +475,8 @@ const ON_RESUME_EXPORT: &str = "on_resume";
 const ON_CONFIG_CHANGED_EXPORT: &str = "on_config_changed";
 /// WASM 实例导出的主题切换钩子名；模块未导出时按空操作处理。
 const ON_THEME_CHANGED_EXPORT: &str = "on_theme_changed";
+/// WASM 实例导出的周期任务钩子名；模块未导出时按空操作处理。
+const ON_TICK_EXPORT: &str = "on_tick";
 
 /// 配置变更 guest 导出函数类型：key/old/new 的指针-长度对加 presence 位。
 type ConfigChangedFunc = TypedFunc<(i32, i32, i32, i32, i32, i32, i32), ()>;
@@ -590,6 +592,9 @@ impl WasmRuntime {
         let on_theme_changed = instance
             .get_typed_func::<(), ()>(&mut store, ON_THEME_CHANGED_EXPORT)
             .ok();
+        let on_tick = instance
+            .get_typed_func::<(), ()>(&mut store, ON_TICK_EXPORT)
+            .ok();
 
         Ok(WasmPlugin {
             manifest,
@@ -602,6 +607,7 @@ impl WasmRuntime {
             on_resume,
             on_config_changed,
             on_theme_changed,
+            on_tick,
             fuel_per_call: self.limits.fuel_per_call,
             engine: self.engine.clone(),
             hook_timeout: self.limits.hook_timeout,
@@ -626,6 +632,8 @@ pub struct WasmPlugin {
     on_config_changed: Option<ConfigChangedFunc>,
     /// guest 导出的主题切换钩子；未提供时为 [`None`]。
     on_theme_changed: Option<TypedFunc<(), ()>>,
+    /// guest 导出的周期任务钩子；未提供时为 [`None`]。
+    on_tick: Option<TypedFunc<(), ()>>,
     /// 单次钩子调用的燃料预算（来自装配时的 [`RuntimeLimits`]）。
     fuel_per_call: u64,
     /// 复用引擎句柄：看门狗墙钟到期时推进 epoch 中断卡死实例。
@@ -898,6 +906,12 @@ impl Plugin for WasmPlugin {
         )
     }
 
+    /// 把周期任务钩子转发到 guest 可选导出 `on_tick()`；缺导出时按空操作处理。
+    fn on_tick(&mut self) -> deskmat_core::Result<()> {
+        let _watchdog = self.watchdog();
+        Self::call_optional_hook(&mut self.store, self.on_tick.as_ref(), self.fuel_per_call)
+    }
+
     /// 满足 core 挂载接缝：把转发器装入实例 Store（委托给固有方法）。
     fn attach_context(&mut self, context: Box<dyn PluginContext>) {
         WasmPlugin::attach_context(self, context);
@@ -1106,6 +1120,10 @@ mod tests {
                 (i32.const 66)
                 (i32.const 1)
                 (i32.store8))
+            (func $on_tick (export "on_tick")
+                (i32.const 67)
+                (i32.const 1)
+                (i32.store8))
             (func $on_config_changed (export "on_config_changed")
                 (param i32 i32 i32 i32 i32 i32 i32)
                 (i32.const 80)
@@ -1136,6 +1154,21 @@ mod tests {
     }
 
     #[test]
+    fn on_tick_forwards_to_optional_guest_export() -> wasmtime::Result<()> {
+        let runtime = WasmRuntime::new()?;
+        let bytes = wat::parse_str(LIFECYCLE_WAT)?;
+        let mut plugin = runtime.load(
+            Manifest::new("tick", "周期任务", "1.0.0", "icon.png"),
+            &bytes,
+        )?;
+
+        assert_eq!(plugin.read_memory_byte(67), 0);
+        plugin.on_tick()?;
+        assert_eq!(plugin.read_memory_byte(67), 1, "周期任务导出必须被调用");
+        Ok(())
+    }
+
+    #[test]
     fn secondary_hooks_forward_to_guest_exports() -> wasmtime::Result<()> {
         let runtime = WasmRuntime::new()?;
         let bytes = wat::parse_str(LIFECYCLE_WAT)?;
@@ -1147,6 +1180,7 @@ mod tests {
         assert_eq!(plugin.read_memory_byte(64), 0);
         assert_eq!(plugin.read_memory_byte(65), 0);
         assert_eq!(plugin.read_memory_byte(66), 0);
+        assert_eq!(plugin.read_memory_byte(67), 0);
         plugin.on_suspend()?;
         assert_eq!(plugin.read_memory_byte(64), 1, "挂起导出必须被调用");
         assert_eq!(plugin.read_memory_byte(65), 0);
@@ -1154,6 +1188,8 @@ mod tests {
         assert_eq!(plugin.read_memory_byte(65), 1, "恢复导出必须被调用");
         plugin.on_theme_changed()?;
         assert_eq!(plugin.read_memory_byte(66), 1, "主题切换导出必须被调用");
+        plugin.on_tick()?;
+        assert_eq!(plugin.read_memory_byte(67), 1, "周期任务导出必须被调用");
 
         let change = ConfigChange::new("theme_mode", Some("light".into()), Some("dark".into()));
         plugin.on_config_changed(&change)?;
@@ -1188,6 +1224,7 @@ mod tests {
         plugin.on_suspend()?;
         plugin.on_resume()?;
         plugin.on_theme_changed()?;
+        plugin.on_tick()?;
         plugin.on_config_changed(&ConfigChange::new("k", None, Some("v".into())))?;
         Ok(())
     }

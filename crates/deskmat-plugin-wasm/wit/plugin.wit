@@ -52,4 +52,7 @@ interface plugin {
 
     /// 主题发生切换。
     on-theme-changed: func();
+
+    /// 周期任务到点（宿主按清单间隔定向触发）。
+    on-tick: func();
 }

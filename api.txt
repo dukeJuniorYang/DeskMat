@@ -346,6 +346,7 @@ pub deskmat_core::bus::AppEvent::Custom(deskmat_core::bus::CustomEvent)
 pub deskmat_core::bus::AppEvent::DisplayChanged
 pub deskmat_core::bus::AppEvent::PluginActivated(deskmat_core::bus::PluginActivated)
 pub deskmat_core::bus::AppEvent::PluginPreviewRequested(deskmat_core::bus::PluginPreviewRequested)
+pub deskmat_core::bus::AppEvent::PluginTicked(deskmat_core::bus::PluginActivated)
 pub deskmat_core::bus::AppEvent::QuitRequested
 pub deskmat_core::bus::AppEvent::ThemeChanged
 pub deskmat_core::bus::CustomEvent::body: alloc::string::String
@@ -458,6 +459,7 @@ pub deskmat_core::plugin::Manifest::icon: alloc::string::String
 pub deskmat_core::plugin::Manifest::id: alloc::string::String
 pub deskmat_core::plugin::Manifest::kind: deskmat_core::plugin::PluginLayer
 pub deskmat_core::plugin::Manifest::manifest_version: alloc::string::String
+pub deskmat_core::plugin::Manifest::poll_interval: core::option::Option<core::time::Duration>
 pub deskmat_core::plugin::Manifest::preview: deskmat_core::plugin::PreviewKind
 pub deskmat_core::plugin::Manifest::version: alloc::string::String
 pub deskmat_core::plugin::ManifestCheck::accepted: bool
@@ -469,6 +471,7 @@ pub deskmat_core::plugin::PluginHook::OnEvent
 pub deskmat_core::plugin::PluginHook::OnResume
 pub deskmat_core::plugin::PluginHook::OnSuspend
 pub deskmat_core::plugin::PluginHook::OnThemeChanged
+pub deskmat_core::plugin::PluginHook::OnTick
 pub deskmat_core::plugin::PluginLayer::Declarative
 pub deskmat_core::plugin::PluginLayer::NativeProcess
 pub deskmat_core::plugin::PluginLayer::Panel
@@ -852,6 +855,7 @@ pub fn deskmat_core::plugin::Manifest::with_capabilities(self, alloc::vec::Vec<a
 pub fn deskmat_core::plugin::Manifest::with_engines(self, deskmat_core::plugin::EngineRequirement) -> Self
 pub fn deskmat_core::plugin::Manifest::with_kind(self, deskmat_core::plugin::PluginLayer) -> Self
 pub fn deskmat_core::plugin::Manifest::with_manifest_version(self, impl core::convert::Into<alloc::string::String>) -> Self
+pub fn deskmat_core::plugin::Manifest::with_poll_interval(self, core::option::Option<core::time::Duration>) -> Self
 pub fn deskmat_core::plugin::Manifest::with_preview(self, deskmat_core::plugin::PreviewKind) -> Self
 pub fn deskmat_core::plugin::Plugin::activate(&mut self, &mut dyn deskmat_core::plugin::PluginContext) -> deskmat_core::error::Result<()>
 pub fn deskmat_core::plugin::Plugin::as_any(&mut self) -> &mut dyn core::any::Any
@@ -863,6 +867,7 @@ pub fn deskmat_core::plugin::Plugin::on_config_changed(&mut self, &deskmat_core:
 pub fn deskmat_core::plugin::Plugin::on_resume(&mut self) -> deskmat_core::error::Result<()>
 pub fn deskmat_core::plugin::Plugin::on_suspend(&mut self) -> deskmat_core::error::Result<()>
 pub fn deskmat_core::plugin::Plugin::on_theme_changed(&mut self) -> deskmat_core::error::Result<()>
+pub fn deskmat_core::plugin::Plugin::on_tick(&mut self) -> deskmat_core::error::Result<()>
 pub fn deskmat_core::plugin::PluginContext::notify(&mut self, &str, &str)
 pub fn deskmat_core::plugin::PluginContext::request_capability(&mut self, &str) -> bool
 pub fn deskmat_core::plugin::PluginContext::set_badge(&mut self, core::option::Option<u32>)
