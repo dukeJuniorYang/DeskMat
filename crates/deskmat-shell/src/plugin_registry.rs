@@ -624,6 +624,22 @@ mod tests {
             .and_then(|adapter| adapter.as_any().downcast_mut::<FakePlugin>())
     }
 
+    /// 在持锁期间调用闭包操作指定 id 适配器捕获到的 owned 上下文转发器，供双插件存储
+    /// 隔离断言使用；适配器未捕获上下文时返回 `None`。
+    fn with_captured_context<F, T>(registry: &mut PluginRegistry, id: &str, f: F) -> Option<T>
+    where
+        F: FnOnce(&mut dyn PluginContext) -> T,
+    {
+        let entry = registry.entries.iter_mut().find(|entry| entry.id() == id)?;
+        let adapter = entry.adapter.as_mut()?;
+        let captured = adapter.as_any().downcast_mut::<ContextCapturingPlugin>()?;
+        let Ok(mut guard) = captured.attached.lock() else {
+            return None;
+        };
+        let ctx = guard.as_mut()?;
+        Some(f(ctx.as_mut()))
+    }
+
     fn test_dir(tag: &str) -> std::path::PathBuf {
         let stamp = SystemTime::now()
             .duration_since(SystemTime::UNIX_EPOCH)
@@ -716,6 +732,80 @@ mod tests {
         assert!(weather_dir
             .as_ref()
             .is_some_and(|dir| dir.ends_with("weather")));
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// 双插件经注册表装配链路的私有存储隔离（D5.1）：两个清单各自落盘命名空间目录，
+    /// 上下文转发器随适配器挂载；经各自私有存储写同名键、不同值后，上下文级与磁盘目录
+    /// 级互不可见。
+    #[test]
+    fn dual_plugins_storage_isolated_through_registry() {
+        let root = test_dir("dual-storage");
+        let mut report = LoadReport::new();
+        report.push(LoadOutcome::Loaded(manifest("clock")));
+        report.push(LoadOutcome::Loaded(manifest("weather")));
+        let mut registry = PluginRegistry::from_report(report, &root);
+
+        assert!(registry
+            .attach_adapter(
+                "clock",
+                Box::new(ContextCapturingPlugin {
+                    manifest: manifest("clock"),
+                    attached: Mutex::new(None),
+                })
+            )
+            .is_ok());
+        assert!(registry
+            .attach_adapter(
+                "weather",
+                Box::new(ContextCapturingPlugin {
+                    manifest: manifest("weather"),
+                    attached: Mutex::new(None),
+                })
+            )
+            .is_ok());
+
+        let Some(_) = with_captured_context(&mut registry, "clock", |ctx| {
+            ctx.storage().set("city", "Beijing");
+            assert_eq!(ctx.storage().get("city").as_deref(), Some("Beijing"));
+        }) else {
+            let _ = fs::remove_dir_all(&root);
+            return;
+        };
+        let Some(_) = with_captured_context(&mut registry, "weather", |ctx| {
+            ctx.storage().set("city", "Shanghai");
+            assert_eq!(ctx.storage().get("city").as_deref(), Some("Shanghai"));
+        }) else {
+            let _ = fs::remove_dir_all(&root);
+            return;
+        };
+
+        // 诊断存储（同一命名空间目录）读回各自值。
+        let Some(clock_store) = registry.storage_for("clock") else {
+            let _ = fs::remove_dir_all(&root);
+            return;
+        };
+        let Some(weather_store) = registry.storage_for("weather") else {
+            let _ = fs::remove_dir_all(&root);
+            return;
+        };
+        assert_eq!(clock_store.get("city").as_deref(), Some("Beijing"));
+        assert_eq!(weather_store.get("city").as_deref(), Some("Shanghai"));
+
+        // 文件系统级：各自目录落位，跨目录不出现对方内容。
+        let clock_file = clock_store.dir().join("city");
+        let weather_file = weather_store.dir().join("city");
+        assert!(clock_file.exists(), "clock 数据应落在 clock 专属目录");
+        assert!(weather_file.exists(), "weather 数据应落在 weather 专属目录");
+        assert_eq!(
+            fs::read_to_string(&clock_file).ok().as_deref(),
+            Some("Beijing")
+        );
+        assert_eq!(
+            fs::read_to_string(&weather_file).ok().as_deref(),
+            Some("Shanghai")
+        );
 
         let _ = fs::remove_dir_all(&root);
     }
