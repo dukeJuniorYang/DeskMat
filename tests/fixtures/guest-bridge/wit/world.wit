@@ -1,0 +1,10 @@
+/// DeskMat 类型桥接探针世界（独立于生产 `deskmat:l1` 契约）。
+///
+/// `bridge` 为 guest 导入（宿主回传录制），`probe` 为 guest 导出（宿主触发）。
+/// 仅服务组件模型类型往返探针测试，不属于插件生产 ABI。
+package deskmat:bridge-spike;
+
+world bridge-spike {
+    import bridge;
+    export probe;
+}

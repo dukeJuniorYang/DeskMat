@@ -1,0 +1,56 @@
+/// 类型桥接探针世界的宿主回传接口（guest 导入）。
+///
+/// 本接口仅用于组件模型 canonical ABI 类型往返探针：guest 在 trigger 函数体内把各类型
+/// 值经本接口回传宿主，宿主侧录制后断言无损。与生产 `deskmat:l1` host 能力接口无关，
+/// 不进入生产契约（ADR-0001 / ADR-0007）。
+interface bridge {
+    /// 记录类型：两个字符串字段，对应宿主侧测试派生 `Note`。
+    record note {
+        title: string,
+        body: string,
+    }
+
+    /// 变体类型：无载荷 case + 字符串载荷 case，对应宿主侧测试派生 `Choice`。
+    variant choice {
+        none,
+        text(string),
+    }
+
+    /// 枚举类型（C 风格无载荷），对应宿主侧测试派生 `Level`。
+    enum level {
+        yes,
+        no,
+        auto,
+    }
+
+    /// 位集类型，对应宿主侧测试派生 `Permissions`。
+    flags perms {
+        read,
+        write,
+        execute,
+    }
+
+    /// 字符串回传：`(string) -> ()`，宿主录制 guest 传入的串。
+    record-string: func(input: string);
+
+    /// 字符串列表回传：`(list<string>) -> ()`。
+    record-list: func(items: list<string>);
+
+    /// 记录回传：`(note) -> ()`。
+    record-note: func(note: note);
+
+    /// 变体回传：`(choice) -> ()`。
+    record-choice: func(choice: choice);
+
+    /// 可空字符串回传：`(option<string>) -> ()`。
+    record-option: func(opt: option<string>);
+
+    /// 枚举回传：`(level) -> ()`。
+    record-level: func(level: level);
+
+    /// 位集回传：`(perms) -> ()`。
+    record-perms: func(perms: perms);
+
+    /// 结果回传：`(result<string, string>) -> ()`。
+    record-result: func(res: result<string, string>);
+}

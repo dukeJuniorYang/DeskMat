@@ -16,6 +16,10 @@
 //!
 //! 待后续迭代：host→guest 入参 lowering，以及与真实插件上下文
 //! （权限 / 通知 / 私有存储）的装配对齐。
+//!
+//! 正常往返探针已逐步迁到真实 Rust guest fixture `tests/fixtures/guest-bridge`（独立世界
+//! `deskmat:bridge-spike`，不进生产契约）；本模块内手写 WAT 仅保留非法输入 / 越界判别值
+//! / 陷阱探针。
 
 #[cfg(test)]
 mod tests {
@@ -25,6 +29,14 @@ mod tests {
     use wasmtime_wasi::{
         p2::add_to_linker_sync, ResourceTable, WasiCtx, WasiCtxBuilder, WasiCtxView, WasiView,
     };
+
+    // 类型桥接探针世界绑定（独立于生产 `deskmat:l1` 契约）。
+    // 指向 `tests/fixtures/guest-bridge/wit`，仅服务真实 Rust guest 类型往返探针；
+    // 生成物只在测试态可见，不进入生产公开 API。
+    wasmtime::component::bindgen!({
+        path: "../../tests/fixtures/guest-bridge/wit",
+        world: "bridge-spike",
+    });
 
     /// 组件模型记录类型：两个字符串字段，对应 WIT
     /// `record note { title: string, body: string }`。
@@ -1789,6 +1801,155 @@ mod tests {
             assert_eq!(snapshot.badge, Some(Some(3)));
             assert_eq!(snapshot.storage.get("roundtrip"), Some(&"ok".to_string()));
         }
+        Ok(())
+    }
+
+    // ---- 真实 Rust guest（guest-bridge）类型桥接往返 ----
+
+    /// 桥接探针录制态：记录 guest 经 `bridge` 导入回传的各类型值，内嵌
+    /// WASI preview2 上下文与资源表，供链入 std 的真实 Rust guest 实例化使用。
+    #[derive(Default)]
+    struct BridgeState {
+        received: Vec<String>,
+        received_lists: Vec<Vec<String>>,
+        received_notes: Vec<deskmat::bridge_spike::bridge::Note>,
+        received_choices: Vec<deskmat::bridge_spike::bridge::Choice>,
+        received_options: Vec<Option<String>>,
+        received_levels: Vec<deskmat::bridge_spike::bridge::Level>,
+        received_perms: Vec<deskmat::bridge_spike::bridge::Perms>,
+        received_results: Vec<Result<String, String>>,
+        wasi: WasiCtx,
+        table: ResourceTable,
+    }
+
+    impl BridgeState {
+        fn new() -> Self {
+            Self {
+                received: Vec::new(),
+                received_lists: Vec::new(),
+                received_notes: Vec::new(),
+                received_choices: Vec::new(),
+                received_options: Vec::new(),
+                received_levels: Vec::new(),
+                received_perms: Vec::new(),
+                received_results: Vec::new(),
+                wasi: WasiCtxBuilder::new().build(),
+                table: ResourceTable::new(),
+            }
+        }
+    }
+
+    impl WasiView for BridgeState {
+        fn ctx(&mut self) -> WasiCtxView<'_> {
+            WasiCtxView {
+                ctx: &mut self.wasi,
+                table: &mut self.table,
+            }
+        }
+    }
+
+    impl deskmat::bridge_spike::bridge::Host for BridgeState {
+        fn record_string(&mut self, input: String) {
+            self.received.push(input);
+        }
+
+        fn record_list(&mut self, items: Vec<String>) {
+            self.received_lists.push(items);
+        }
+
+        fn record_note(&mut self, note: deskmat::bridge_spike::bridge::Note) {
+            self.received_notes.push(note);
+        }
+
+        fn record_choice(&mut self, choice: deskmat::bridge_spike::bridge::Choice) {
+            self.received_choices.push(choice);
+        }
+
+        fn record_option(&mut self, opt: Option<String>) {
+            self.received_options.push(opt);
+        }
+
+        fn record_level(&mut self, level: deskmat::bridge_spike::bridge::Level) {
+            self.received_levels.push(level);
+        }
+
+        fn record_perms(&mut self, perms: deskmat::bridge_spike::bridge::Perms) {
+            self.received_perms.push(perms);
+        }
+
+        fn record_result(&mut self, res: Result<String, String>) {
+            self.received_results.push(res);
+        }
+    }
+
+    impl HasData for BridgeState {
+        type Data<'a> = &'a mut BridgeState;
+    }
+
+    #[test]
+    fn bridge_real_rust_guest_roundtrips_string_list_note() -> wasmtime::Result<()> {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tests/fixtures/guest-bridge/target/wasm32-wasip2/debug/guest_bridge.wasm"
+        );
+        if std::fs::metadata(path).is_err() {
+            eprintln!("skip: guest-bridge fixture component not built");
+            return Ok(());
+        }
+        let bytes = std::fs::read(path)?;
+        let engine = Engine::new(&wasmtime::Config::default())?;
+        let mut linker: Linker<BridgeState> = Linker::new(&engine);
+        BridgeSpike::add_to_linker::<BridgeState, BridgeState>(
+            &mut linker,
+            |s: &mut BridgeState| s,
+        )?;
+        add_to_linker_sync(&mut linker)?;
+
+        let mut store = Store::new(&engine, BridgeState::new());
+        let component = Component::new(&engine, &bytes)?;
+        let bindings = BridgeSpike::instantiate(&mut store, &component, &linker)?;
+
+        let probe = bindings.deskmat_bridge_spike_probe();
+        let text = probe.call_probe_string(&mut store)?;
+        let list = probe.call_probe_list(&mut store)?;
+        let note = probe.call_probe_note(&mut store)?;
+        let choice = probe.call_probe_choice(&mut store)?;
+        let option = probe.call_probe_option(&mut store)?;
+        let level = probe.call_probe_level(&mut store)?;
+        let perms = probe.call_probe_perms(&mut store)?;
+        let result = probe.call_probe_result(&mut store)?;
+
+        let state = store.data();
+        assert_eq!(state.received, vec![text.clone()]);
+        assert_eq!(state.received_lists, vec![list.clone()]);
+        assert_eq!(state.received_notes.len(), 1);
+        assert_eq!(state.received_notes[0].title, note.title);
+        assert_eq!(state.received_notes[0].body, note.body);
+        assert_eq!(state.received_choices.len(), 1);
+        assert!(matches!(
+            state.received_choices[0],
+            deskmat::bridge_spike::bridge::Choice::Text(ref v) if v == "你好"
+        ));
+        assert_eq!(state.received_options, vec![option.clone()]);
+        assert_eq!(state.received_levels, vec![level]);
+        assert_eq!(state.received_perms, vec![perms]);
+        assert_eq!(state.received_results, vec![result.clone()]);
+
+        assert_eq!(text, "你好DeskMat");
+        assert_eq!(list, vec!["你好".to_string(), "DeskMat".to_string()]);
+        assert_eq!(note.title, "标题");
+        assert_eq!(note.body, "正文");
+        assert!(
+            matches!(choice, deskmat::bridge_spike::bridge::Choice::Text(ref v) if v == "你好")
+        );
+        assert_eq!(option, Some("你好".to_string()));
+        assert_eq!(level, deskmat::bridge_spike::bridge::Level::No);
+        assert_eq!(
+            perms,
+            deskmat::bridge_spike::bridge::Perms::READ
+                | deskmat::bridge_spike::bridge::Perms::WRITE
+        );
+        assert_eq!(result, Ok("你好".to_string()));
         Ok(())
     }
 }

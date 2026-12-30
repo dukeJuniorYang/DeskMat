@@ -1,0 +1,32 @@
+/// 类型桥接探针世界的触发接口（guest 导出）。
+///
+/// 宿主实例化组件后调用各 `probe-*` 函数；guest 在函数体内先经 `bridge` 接口把同值
+/// 回传宿主，再把该值作为返回值交还宿主，供两侧对照断言。类型布局与宿主侧测试派生
+/// 类型必须逐字段 / 逐 case 对齐。
+interface probe {
+    use bridge.{note, choice, level, perms};
+
+    /// 回传并返回一条静态字符串。
+    probe-string: func() -> string;
+
+    /// 回传并返回一条静态字符串列表。
+    probe-list: func() -> list<string>;
+
+    /// 回传并返回一条静态记录。
+    probe-note: func() -> note;
+
+    /// 回传并返回一个变体值。
+    probe-choice: func() -> choice;
+
+    /// 回传并返回一个可空字符串。
+    probe-option: func() -> option<string>;
+
+    /// 回传并返回一个枚举值。
+    probe-level: func() -> level;
+
+    /// 回传并返回一个位集值。
+    probe-perms: func() -> perms;
+
+    /// 回传并返回一个结果值（ok 分支）。
+    probe-result: func() -> result<string, string>;
+}
