@@ -13,8 +13,8 @@
 | 未开工 `[ ]` | 20 |
 | 阻塞 `[!]` | 0 |
 | 本地门禁 | `cargo xtask gate` 全绿（fmt / clippy / test / doc / deny / API / 依赖 / 边界 / features） |
-| 单测计数 | core 151 · platform lib 25 + 契约 3 · plugin-wasm 60 · shell 81 |
-| API 基线 | `api.txt` 1084 个符号，与基线一致 |
+| 单测计数 | core 157 · platform lib 26 + 契约 3 · plugin-wasm 66 · shell 106（2026-12-31 gate 实测；本台账为 2026-12-27 快照，最新计数以 roadmap §2 为准） |
+| API 基线 | `api.txt` 1117 个符号，与基线一致 |
 | 依赖上限 | core 1 / platform 2 / plugin-wasm 2 / shell 4（上限 6） |
 | 流水线 | Gitee Linux runner 跑 `gate-core`；Windows 自托管 agent（`deskmat-windows`）已注册在线，`windows-full-build` 阶段已启用，待首次实跑；GitHub Actions 兜底 workflow 已对齐本地全量 gate（含 boundary）并接入远端，`windows-latest` 实跑通过 |
 
