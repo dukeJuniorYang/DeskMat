@@ -74,6 +74,8 @@
 
 ### 移除
 
+- **plugin-wasm（手写 WAT 正常往返探针清理）**：移除 `component.rs` 测试模块内 string/list/record/variant/option/enum/flags/result 九组手写 WAT 正常往返夹具与对应 round-trip 单测，连带清理仅服务 record 正常通路的 `Note` 派生类型、`record-note` 宿主闭包与 `probe_note` 方法；正常往返由真实 Rust guest fixture `guest-bridge` 承接。模块内 WAT 仅保留非法输入 / 越界判别值 / 陷阱容错探针（string/list 越界长度、variant/option/enum/result 非法判别值、flags 未定义位掩码）。移除项均在 `#[cfg(test)]` 测试态，公开 API 基线不变。
+
 ### 修复
 
 - **platform-win32（单实例意图唤醒）**：第二实例写入共享负载并置位事件后，额外向主实例窗口类 `DeskMatBarWindow` 投递 `WM_NULL` 唤醒阻塞在 `GetMessageW` 的消息循环，避免转发意图（`--open` / `--set-config`）滞留到下一次偶然的窗口消息才被 `poll_intent` 读取；真实桌面进程冒烟已验证 `--set-config` 立即生效。
