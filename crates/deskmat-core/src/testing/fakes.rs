@@ -1108,13 +1108,7 @@ impl BackgroundRegistry for FakeBackgroundRegistry {
                 elapsed: Duration::ZERO,
             })
             .collect();
-        let abandoned = Vec::new();
-        let succeeded = abandoned.is_empty();
-        let report = BackgroundCloseReport {
-            succeeded,
-            abandoned: abandoned.clone(),
-            records: records.clone(),
-        };
+        let report = BackgroundCloseReport::from_records(records);
         self.last_report = Some(report.clone());
         report
     }

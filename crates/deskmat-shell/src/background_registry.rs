@@ -112,7 +112,6 @@ impl BackgroundRegistry for ThreadBackgroundRegistry {
         let deadline = started + budget;
         let entries = std::mem::take(&mut self.entries);
         let mut records = Vec::with_capacity(entries.len());
-        let mut abandoned = Vec::new();
 
         for (id, mut entry) in entries {
             let cancelled = entry.state == BackgroundState::Cancelling;
@@ -127,7 +126,6 @@ impl BackgroundRegistry for ThreadBackgroundRegistry {
                     },
                 )
             } else {
-                abandoned.push(id);
                 (BackgroundState::Abandoned, BackgroundOutcome::Abandoned)
             };
             records.push(BackgroundRecord {
@@ -139,12 +137,7 @@ impl BackgroundRegistry for ThreadBackgroundRegistry {
             });
         }
 
-        let succeeded = abandoned.is_empty();
-        BackgroundCloseReport {
-            records,
-            abandoned,
-            succeeded,
-        }
+        BackgroundCloseReport::from_records(records)
     }
 
     fn active_count(&self) -> usize {

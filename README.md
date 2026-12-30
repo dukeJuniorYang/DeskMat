@@ -134,7 +134,7 @@ cargo doc --no-deps --workspace
 cargo deny check
 ```
 
-- API 基线在仓库根目录 `api.txt`（1084 个符号，仅覆盖 `deskmat-core`）。
+- API 基线在仓库根目录 `api.txt`（1092 个符号，仅覆盖 `deskmat-core`）。
 - 有意调整公开 API 后，用 `cargo xtask api --update` 刷新基线。
 
 > 说明：API 基线比对依赖 nightly 工具链与 `cargo-public-api`。xtask 派生子进程时会剥离 `cargo run` 注入的清单 / 包元数据与活动工具链 PATH，避免嵌套 cargo / rustdoc 落到稳定工具链；若单步仍异常，可直接在终端重跑对应 `cargo xtask` 子命令复核。

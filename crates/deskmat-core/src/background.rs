@@ -86,6 +86,15 @@ pub enum BackgroundState {
     Abandoned,
 }
 
+impl BackgroundState {
+    /// 是否已进入终态：已预算内回收 [`Joined`](Self::Joined)，或已放弃 [`Abandoned`](Self::Abandoned)。
+    ///
+    /// 终态任务不再需要后续回收动作；非终态（排队 / 执行中 / 取消中）仍存活于注册表。
+    pub fn is_terminal(&self) -> bool {
+        matches!(self, Self::Joined | Self::Abandoned)
+    }
+}
+
 /// 关闭阶段的任务结果。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BackgroundOutcome {
@@ -122,8 +131,29 @@ pub struct BackgroundCloseReport {
     pub records: Vec<BackgroundRecord>,
     /// 被放弃（超时未退出）的任务标识。
     pub abandoned: Vec<BackgroundId>,
-    /// 是否没有遗留任务需要强制回收（`abandoned` 为空即为 `true`）。
+    /// 是否没有遗留任务需要强制回收（`abandoned` 即为 `true`）。
     pub succeeded: bool,
+}
+
+impl BackgroundCloseReport {
+    /// 从关闭记录推导汇总（纯决策，不涉及线程 / 句柄）。
+    ///
+    /// `outcome` 为 [`BackgroundOutcome::Abandoned`] 的任务计入 `abandoned`；
+    /// 无遗留放弃任务时 `succeeded` 为 `true`。各实现方只负责构造 `records`，
+    /// 放弃清单与成功标志统一由本函数推导，避免重复且口径不一致。
+    pub fn from_records(records: Vec<BackgroundRecord>) -> Self {
+        let abandoned = records
+            .iter()
+            .filter(|record| record.outcome == Some(BackgroundOutcome::Abandoned))
+            .map(|record| record.id)
+            .collect::<Vec<_>>();
+        let succeeded = abandoned.is_empty();
+        Self {
+            records,
+            abandoned,
+            succeeded,
+        }
+    }
 }
 
 /// 后台任务登记端口。
@@ -170,5 +200,60 @@ mod tests {
         token.cancel();
         token.cancel();
         assert!(token.is_cancelled(), "重复置位后仍须为已取消");
+    }
+
+    fn record(id: u64, outcome: BackgroundOutcome, state: BackgroundState) -> BackgroundRecord {
+        BackgroundRecord {
+            id: BackgroundId::new(id),
+            name: format!("task-{id}"),
+            state,
+            outcome: Some(outcome),
+            elapsed: Duration::ZERO,
+        }
+    }
+
+    #[test]
+    fn report_from_empty_records_is_succeeded() {
+        let report = BackgroundCloseReport::from_records(Vec::new());
+        assert!(report.succeeded, "无遗留任务必须视为成功");
+        assert!(report.abandoned.is_empty());
+        assert!(report.records.is_empty());
+    }
+
+    #[test]
+    fn report_from_completed_or_cancelled_is_not_abandoned() {
+        let records = vec![
+            record(1, BackgroundOutcome::Completed, BackgroundState::Joined),
+            record(2, BackgroundOutcome::Cancelled, BackgroundState::Joined),
+        ];
+        let report = BackgroundCloseReport::from_records(records);
+        assert!(report.succeeded);
+        assert!(report.abandoned.is_empty());
+        assert_eq!(report.records.len(), 2);
+    }
+
+    #[test]
+    fn report_collects_only_abandoned_ids_and_marks_unsucceeded() {
+        let records = vec![
+            record(1, BackgroundOutcome::Completed, BackgroundState::Joined),
+            record(2, BackgroundOutcome::Abandoned, BackgroundState::Abandoned),
+            record(3, BackgroundOutcome::Abandoned, BackgroundState::Abandoned),
+        ];
+        let report = BackgroundCloseReport::from_records(records);
+        assert!(!report.succeeded, "存在放弃任务时不得视为成功");
+        assert_eq!(
+            report.abandoned,
+            vec![BackgroundId::new(2), BackgroundId::new(3)]
+        );
+        assert_eq!(report.records.len(), 3);
+    }
+
+    #[test]
+    fn terminal_state_only_joined_or_abandoned() {
+        assert!(!BackgroundState::Queued.is_terminal());
+        assert!(!BackgroundState::Running.is_terminal());
+        assert!(!BackgroundState::Cancelling.is_terminal());
+        assert!(BackgroundState::Joined.is_terminal());
+        assert!(BackgroundState::Abandoned.is_terminal());
     }
 }

@@ -56,8 +56,12 @@ impl core::fmt::Debug for deskmat_core::startup::StartupOutcome
 impl core::fmt::Display for deskmat_core::plugin::SemVer
 impl core::str::traits::FromStr for deskmat_core::log::Level
 impl core::str::traits::FromStr for deskmat_core::log::Level
+impl deskmat_core::background::BackgroundCloseReport
+impl deskmat_core::background::BackgroundCloseReport
 impl deskmat_core::background::BackgroundId
 impl deskmat_core::background::BackgroundId
+impl deskmat_core::background::BackgroundState
+impl deskmat_core::background::BackgroundState
 impl deskmat_core::background::CancellationToken
 impl deskmat_core::background::CancellationToken
 impl deskmat_core::bus::CustomEvent
@@ -600,6 +604,8 @@ pub fn deskmat_core::appbar::AppBarHost::register(&mut self, deskmat_core::types
 pub fn deskmat_core::appbar::AppBarHost::set_auto_hide(&mut self, bool) -> deskmat_core::error::Result<()>
 pub fn deskmat_core::appbar::AppBarHost::set_bounds(&mut self, deskmat_core::types::Rect) -> deskmat_core::error::Result<()>
 pub fn deskmat_core::appbar::AppBarHost::unregister(&mut self) -> deskmat_core::error::Result<()>
+pub fn deskmat_core::background::BackgroundCloseReport::from_records(alloc::vec::Vec<deskmat_core::background::BackgroundRecord>) -> Self
+pub fn deskmat_core::background::BackgroundCloseReport::from_records(alloc::vec::Vec<deskmat_core::background::BackgroundRecord>) -> Self
 pub fn deskmat_core::background::BackgroundId::new(u64) -> Self
 pub fn deskmat_core::background::BackgroundId::new(u64) -> Self
 pub fn deskmat_core::background::BackgroundRegistry::active_count(&self) -> usize
@@ -607,6 +613,8 @@ pub fn deskmat_core::background::BackgroundRegistry::cancel(&mut self, deskmat_c
 pub fn deskmat_core::background::BackgroundRegistry::cancel_all(&mut self)
 pub fn deskmat_core::background::BackgroundRegistry::collect(&mut self, core::time::Duration) -> deskmat_core::background::BackgroundCloseReport
 pub fn deskmat_core::background::BackgroundRegistry::spawn(&mut self, alloc::string::String, deskmat_core::background::BackgroundJob) -> deskmat_core::error::Result<deskmat_core::background::BackgroundId>
+pub fn deskmat_core::background::BackgroundState::is_terminal(&self) -> bool
+pub fn deskmat_core::background::BackgroundState::is_terminal(&self) -> bool
 pub fn deskmat_core::background::CancellationToken::cancel(&self)
 pub fn deskmat_core::background::CancellationToken::cancel(&self)
 pub fn deskmat_core::background::CancellationToken::is_cancelled(&self) -> bool

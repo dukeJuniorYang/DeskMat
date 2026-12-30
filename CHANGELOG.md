@@ -13,6 +13,7 @@
 
 ### 新增
 
+- **core（后台回收决策下沉）**：`BackgroundCloseReport` 补纯构造函数 `from_records(records)`，由记录中 `Abandoned` 结果统一推导 `abandoned` 清单与 `succeeded` 标志；`BackgroundState` 补 `is_terminal()` 终态判定（`Joined`/`Abandoned`）。shell 真实注册表与 core 替身复用同一推导口径，不再各自实现；补空记录 / Completed/Cancelled / 仅 Abandoned / 终态判定 4 组纯函数断言。线程派生与超时强制中断仍归平台层 / F3，core 不引入线程、句柄或强断。core 155 项单测与全量 gate 通过，core API 基线 1092 符号。
 - **plugin-wasm（类型桥接真实 guest 探针）**：新增独立 fixture `tests/fixtures/guest-bridge`（独立 workspace、独立世界 `deskmat:bridge-spike`，不污染生产 `deskmat:l1` 契约）。`bridge` 为 guest 导入（宿主回传录制），`probe` 为 guest 导出（宿主触发）；真实 Rust guest 经 cargo-component / wit-bindgen 覆盖 `string` / `list<string>` / record / variant / `option<string>` / enum / flags / `result<string,string>` 八类正常往返。宿主测试态经独立 `bindgen!` 指向本 fixture 的 `wit/`，装配后调用各 `probe-*`，对照宿主录制值与返回值无损；产物缺失时测试跳过。手写 WAT 正常往返探针待后续移除，仅保留非法输入 / 越界判别值 / 陷阱探针。
 - **core / shell（主题偏好覆盖）**：core 新增 `ThemePreference`（`auto`/`light`/`dark`，含 `parse` / `as_str` / `apply_to` 纯决策与单测）；`auto` 保留系统 mode，手动 `light`/`dark` 仅覆盖 mode，accent 与高对比标记沿用系统。shell schema `theme` 枚举扩为 `auto/light/dark`（默认 `auto`）；App 装配叠加偏好得到有效主题，主题刷新按有效主题快照比对，配置 `theme` 变更后更新偏好并重刷主栏与面板。运行中系统主题变更仅在 `auto` 下回刷，手动覆盖后不跟随系统。
 - **shell（语言回退链）**：`Locale::resolve(Option<&str>)` 落地回退链 配置 `locale` → `DESKMAT_LOCALE` 环境变量 → 系统区域 → zh-CN；旧 `detect()` 委托 `resolve(None)`。schema 新增 `locale` 枚举（`auto`/`zh-CN`/`en-US`，默认 `auto`）；main 配置加载后按 `locale` 重建 Messages，中英文资源补齐 `config.locale.*` 与 `config.theme.option.auto` 文案。
@@ -74,6 +75,7 @@
 
 ### 变更
 
+- **工程化追溯对齐**：README / roadmap 台账单测计数与 API 基线同步实测值（core 155 · platform 25 + 契约 3 · wasm 60 · shell 81，API 1092）；framework-checklist F3.3 落地描述补回收报告决策下沉口径。无代码行为变更。
 - **CI（GitHub Actions 兜底 workflow 对齐全量 gate 并实跑通过）**：`.github/workflows/ci.yml`（`windows-latest`）补齐缺失的 `cargo xtask boundary` 步骤，步骤顺序与本地 `cargo xtask gate` 及 Gitee 兜底分步一致（fixtures / fmt / clippy / test / doc / deny / deps / boundary / api / features），头部注释由“六项门禁”更正为全量清单。已接入远端 `github.com/dukeJuniorYang/DeskMat`，首次实跑发现 nightly 步骤覆盖默认 toolchain 导致 rustfmt 缺失，修复为 `rustup default stable` 恢复默认、fmt/clippy/test/doc 显式 `+stable`；二次 run 全量门禁在 `windows-latest` 实跑通过。本地全量 gate 复核全绿（core 151 · platform 25 + 契约 3 · wasm 60 · shell 81，API 1084）。作为 Gitee 流水线受阻时的 Windows 全量门禁兜底。
 - **CI（Gitee 自托管 agent 接入，#28）**：本机注册 Gitee Go 自托管 runner（1.2.5，主机组 `deskmat-windows`，后台进程），`.gitee/workflows/ci.yml` 的 `windows-full-build` 阶段由注释改为启用，占位 `windows-self-hosted` 替换为 `deskmat-windows`，阶段内统一跑 `cargo xtask gate`；Linux `core-gate` 仍走公共 runner。agent 开机自启 / 服务化注册待补，待首次流水线实跑确认调度到本机与全量步骤执行。
 - **xtask（指标基线骨架）**：新增 `checks/limits.rs` 固化覆盖率 / 性能 / 体积阈值常量（core 行覆盖 ≥80%、冷启动 P90 ≤500ms、空闲常驻 ≤80MiB、release 体积 +10% 告警，口径对应 G2.1/G6.1/G6.2/H6.1）；`coverage` / `perf` / `size` 子命令由通用占位升级为独立预留检查，本地可跑退出成功，`size` 只读统计现有 release 产物大小。llvm-cov 采集、真实进程采样与体积基线快照待 R3/发布阶段接入判定，当前不阻断门禁。

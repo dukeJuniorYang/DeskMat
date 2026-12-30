@@ -327,7 +327,7 @@ E1 日志 ──> E3 结构化字段 ──> E4 性能埋点
   - 落地：core `background.rs` 立后台任务登记契约与线程归属规则；shell `ThreadBackgroundRegistry` 提供真实线程派生，配置订阅泵登记为注册表任务并通过 `UiDispatcher::post` 唤醒消息循环；真实 Win32 窗口下配置写入到插件钩子延迟观测通过（单次实测 ≤1ms）。
 - [x] **F3.3** 关闭时异步任务被清理
   - 验收：退出时无未完成的异步任务导致进程挂起
-  - 落地：core 立 `CancellationToken`、生命周期状态、带预算回收报告与 `BackgroundRegistry` 端口；shell `ThreadBackgroundRegistry` 统一 `cancel_all` + `collect(budget)`，超时任务标记 `Abandoned` 并放弃等待；App Drop 以 `BACKGROUND_COLLECT_BUDGET` 统一回收，响应取消 / 超时放弃 / 自然完成 / 幂等回收均有 shell 单测。
+  - 落地：core 立 `CancellationToken`、生命周期状态、带预算回收报告与 `BackgroundRegistry` 端口；回收报告的 `abandoned`/`succeeded` 推导由 core 纯构造函数 `BackgroundCloseReport::from_records` 统一产生，终态判定收为 `BackgroundState::is_terminal`，shell 真实注册表与 core 替身复用同一口径；shell `ThreadBackgroundRegistry` 统一 `cancel_all` + `collect(budget)`，超时任务标记 `Abandoned` 并放弃等待；App Drop 以 `BACKGROUND_COLLECT_BUDGET` 统一回收，响应取消 / 超时放弃 / 自然完成 / 幂等回收均有 shell 单测。
 
 ### F4 事件总线背压（P6）
 
