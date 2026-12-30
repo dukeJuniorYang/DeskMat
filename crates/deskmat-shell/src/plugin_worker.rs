@@ -9,7 +9,7 @@
 //! 并 join，析构兜底防止线程泄漏。
 
 use std::any::Any;
-use std::sync::mpsc::{self, Sender};
+use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread::{self, JoinHandle};
 
 use deskmat_core::bus::AppEvent;
@@ -84,42 +84,87 @@ impl PluginWorker {
 
     /// 投递激活命令并等待回传。
     pub(crate) fn activate(&self) -> Result<()> {
-        self.invoke(|reply| WorkerCommand::Activate { reply })
+        Self::wait(self.dispatch(|reply| WorkerCommand::Activate { reply })?)
     }
 
     /// 投递停用命令并等待回传。
+    #[allow(dead_code)] // 测试与单目标编排接缝；批量派发走 dispatch_*
     pub(crate) fn deactivate(&self) -> Result<()> {
-        self.invoke(|reply| WorkerCommand::Deactivate { reply })
+        Self::wait(self.dispatch(|reply| WorkerCommand::Deactivate { reply })?)
     }
 
     /// 投递类型化事件命令并等待回传。
     pub(crate) fn on_app_event(&self, event: AppEvent) -> Result<()> {
-        self.invoke(|reply| WorkerCommand::OnEvent { event, reply })
+        Self::wait(self.dispatch(|reply| WorkerCommand::OnEvent { event, reply })?)
     }
 
     /// 投递挂起命令并等待回传。
+    #[allow(dead_code)] // 测试与单目标编排接缝；批量派发走 dispatch_*
     pub(crate) fn on_suspend(&self) -> Result<()> {
-        self.invoke(|reply| WorkerCommand::OnSuspend { reply })
+        Self::wait(self.dispatch(|reply| WorkerCommand::OnSuspend { reply })?)
     }
 
     /// 投递恢复命令并等待回传。
+    #[allow(dead_code)] // 测试与单目标编排接缝；批量派发走 dispatch_*
     pub(crate) fn on_resume(&self) -> Result<()> {
-        self.invoke(|reply| WorkerCommand::OnResume { reply })
+        Self::wait(self.dispatch(|reply| WorkerCommand::OnResume { reply })?)
     }
 
     /// 投递配置变更命令并等待回传。
+    #[allow(dead_code)] // 测试与单目标编排接缝；批量派发走 dispatch_*
     pub(crate) fn on_config_changed(&self, change: ConfigChange) -> Result<()> {
-        self.invoke(|reply| WorkerCommand::OnConfigChanged { change, reply })
+        Self::wait(self.dispatch(|reply| WorkerCommand::OnConfigChanged { change, reply })?)
     }
 
     /// 投递主题切换命令并等待回传。
+    #[allow(dead_code)] // 测试与单目标编排接缝；批量派发走 dispatch_*
     pub(crate) fn on_theme_changed(&self) -> Result<()> {
-        self.invoke(|reply| WorkerCommand::OnThemeChanged { reply })
+        Self::wait(self.dispatch(|reply| WorkerCommand::OnThemeChanged { reply })?)
     }
 
     /// 投递周期任务命令并等待回传。
     pub(crate) fn on_tick(&self) -> Result<()> {
-        self.invoke(|reply| WorkerCommand::OnTick { reply })
+        Self::wait(self.dispatch(|reply| WorkerCommand::OnTick { reply })?)
+    }
+
+    /// 投递激活命令，取回回传通道（不阻塞等待）。
+    ///
+    /// 批量派发先把命令全量投出、收集各 worker 回传通道，再统一等待回传（ADR-0008 B2.2）。
+    pub(crate) fn dispatch_activate(&self) -> Result<Receiver<HookOutcome>> {
+        self.dispatch(|reply| WorkerCommand::Activate { reply })
+    }
+
+    /// 投递停用命令，取回回传通道（不阻塞等待）。
+    pub(crate) fn dispatch_deactivate(&self) -> Result<Receiver<HookOutcome>> {
+        self.dispatch(|reply| WorkerCommand::Deactivate { reply })
+    }
+
+    /// 投递类型化事件命令，取回回传通道（不阻塞等待）。
+    pub(crate) fn dispatch_on_event(&self, event: AppEvent) -> Result<Receiver<HookOutcome>> {
+        self.dispatch(|reply| WorkerCommand::OnEvent { event, reply })
+    }
+
+    /// 投递挂起命令，取回回传通道（不阻塞等待）。
+    pub(crate) fn dispatch_on_suspend(&self) -> Result<Receiver<HookOutcome>> {
+        self.dispatch(|reply| WorkerCommand::OnSuspend { reply })
+    }
+
+    /// 投递恢复命令，取回回传通道（不阻塞等待）。
+    pub(crate) fn dispatch_on_resume(&self) -> Result<Receiver<HookOutcome>> {
+        self.dispatch(|reply| WorkerCommand::OnResume { reply })
+    }
+
+    /// 投递配置变更命令，取回回传通道（不阻塞等待）。
+    pub(crate) fn dispatch_on_config_changed(
+        &self,
+        change: ConfigChange,
+    ) -> Result<Receiver<HookOutcome>> {
+        self.dispatch(|reply| WorkerCommand::OnConfigChanged { change, reply })
+    }
+
+    /// 投递主题切换命令，取回回传通道（不阻塞等待）。
+    pub(crate) fn dispatch_on_theme_changed(&self) -> Result<Receiver<HookOutcome>> {
+        self.dispatch(|reply| WorkerCommand::OnThemeChanged { reply })
     }
 
     /// 在 worker 线程内对适配器执行探查闭包并回传 owned 结果。
@@ -166,17 +211,21 @@ impl PluginWorker {
         }
     }
 
-    /// 构造命令、投递并等待一次性回传；投递失败归为无效状态，等待超时归为超时错误。
-    fn invoke<F>(&self, build: F) -> Result<()>
+    /// 投递命令，取回回传通道；投递失败归为无效状态。
+    fn dispatch<F>(&self, build: F) -> Result<Receiver<HookOutcome>>
     where
         F: FnOnce(Sender<HookOutcome>) -> WorkerCommand,
     {
-        let (reply_tx, reply_rx) = mpsc::channel::<HookOutcome>();
-        let command = build(reply_tx);
+        let (reply_tx, reply_rx) = mpsc::channel();
         self.tx
-            .send(command)
+            .send(build(reply_tx))
             .map_err(|err| Error::InvalidState(format!("插件工作线程已退出: {err}")))?;
-        reply_rx
+        Ok(reply_rx)
+    }
+
+    /// 等待回传通道结果；等待超时归为超时错误。
+    pub(crate) fn wait(receiver: Receiver<HookOutcome>) -> Result<()> {
+        receiver
             .recv_timeout(HOOK_TIMEOUT)
             .map_err(|err| Error::Timeout(format!("等待插件钩子结果超时: {err}")))?
     }

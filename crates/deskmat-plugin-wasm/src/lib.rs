@@ -1563,6 +1563,169 @@ mod tests {
         Ok(())
     }
 
+    /// 多插件并发崩溃隔离（core-module 适配器路径）：共享同一 [`WasmRuntime`] 配额端口，
+    /// 每实例经 `load` 装配独立引擎 / 链接器 / [`Store`]；scoped 线程内并发拉起多个健康 guest
+    /// 与 1 个故障 guest，故障 `activate` 收敛为插件故障，健康实例装配 / 激活不 trap，
+    /// 线程错误不传染主线程。独立 Store 隔离在并发负载下成立。
+    #[test]
+    fn concurrent_faulty_guest_does_not_pollute_healthy_instances() -> wasmtime::Result<()> {
+        let faulty_wat = r#"
+            (module
+                (memory (export "memory") 1)
+                (func $activate (export "activate") unreachable)
+                (func $deactivate (export "deactivate"))
+            )"#;
+        let healthy_wat = r#"
+            (module
+                (memory (export "memory") 1)
+                (func $activate (export "activate")
+                    (i32.const 0)
+                    (i32.const 85)
+                    (i32.store8))
+                (func $deactivate (export "deactivate"))
+            )"#;
+        let runtime = &WasmRuntime::new()?;
+        let faulty_bytes = wat::parse_str(faulty_wat)?;
+        let healthy_bytes = wat::parse_str(healthy_wat)?;
+
+        const HEALTHY_COUNT: usize = 3;
+        let (healthy_results, faulty_result) = std::thread::scope(|scope| {
+            let mut healthy_handles = Vec::with_capacity(HEALTHY_COUNT);
+            for _ in 0..HEALTHY_COUNT {
+                let healthy_bytes = &healthy_bytes;
+                let handle = scope.spawn(move || -> wasmtime::Result<deskmat_core::Result<()>> {
+                    let mut plugin = runtime.load(
+                        Manifest::new("healthy", "健康实例", "1.0.0", "icon.png"),
+                        healthy_bytes,
+                    )?;
+                    let mut ctx = FakePluginContext::new();
+                    Ok(plugin.activate(&mut ctx))
+                });
+                healthy_handles.push(handle);
+            }
+
+            let faulty_handle =
+                scope.spawn(move || -> wasmtime::Result<deskmat_core::Result<()>> {
+                    let mut plugin = runtime.load(
+                        Manifest::new("faulty", "故障实例", "1.0.0", "icon.png"),
+                        &faulty_bytes,
+                    )?;
+                    let mut ctx = FakePluginContext::new();
+                    Ok(plugin.activate(&mut ctx))
+                });
+
+            let healthy: Vec<wasmtime::Result<deskmat_core::Result<()>>> = healthy_handles
+                .into_iter()
+                .map(|handle| {
+                    handle
+                        .join()
+                        .unwrap_or_else(|_| Err(wasmtime::Error::msg("健康实例线程 join 失败")))
+                })
+                .collect();
+            let faulty = faulty_handle
+                .join()
+                .unwrap_or_else(|_| Err(wasmtime::Error::msg("故障实例线程 join 失败")));
+            (healthy, faulty)
+        });
+
+        // 故障实例：并发下仍收敛为插件故障，错误不传染主线程或健康实例。
+        let faulty_is_plugin = matches!(faulty_result, Ok(Err(CoreError::Plugin(_))));
+        assert!(
+            faulty_is_plugin,
+            "并发故障 guest 必须收敛为插件故障: {faulty_result:?}"
+        );
+
+        // 健康实例：装配与激活均成功，独立 Store 未被故障实例污染。
+        assert_eq!(healthy_results.len(), HEALTHY_COUNT);
+        for result in &healthy_results {
+            let ok = matches!(result, Ok(inner) if inner.is_ok());
+            assert!(ok, "并发下健康实例装配 / 激活不应失败: {result:?}");
+        }
+        Ok(())
+    }
+
+    /// 超时（卡死）实例与健康实例并发：死循环 guest 燃料耗尽归类为 [`CoreError::Timeout`]，
+    /// 且不影响同一运行时健康实例的装配 / 激活；独立 Store 隔离在 Timeout 场景下成立。
+    #[test]
+    fn concurrent_timeout_guest_does_not_pollute_healthy_instances() -> wasmtime::Result<()> {
+        let loop_wat = r#"
+            (module
+                (func $activate (export "activate")
+                    (loop $l
+                        (i32.const 0)
+                        (drop)
+                        (br $l))
+                )
+                (func $deactivate (export "deactivate"))
+            )"#;
+        let healthy_wat = r#"
+            (module
+                (memory (export "memory") 1)
+                (func $activate (export "activate")
+                    (i32.const 0)
+                    (i32.const 85)
+                    (i32.store8))
+                (func $deactivate (export "deactivate"))
+            )"#;
+        let runtime = &WasmRuntime::new()?;
+        let loop_bytes = wat::parse_str(loop_wat)?;
+        let healthy_bytes = wat::parse_str(healthy_wat)?;
+
+        const HEALTHY_COUNT: usize = 3;
+        let (healthy_results, loop_result) = std::thread::scope(|scope| {
+            let mut healthy_handles = Vec::with_capacity(HEALTHY_COUNT);
+            for _ in 0..HEALTHY_COUNT {
+                let healthy_bytes = &healthy_bytes;
+                let handle = scope.spawn(move || -> wasmtime::Result<deskmat_core::Result<()>> {
+                    let mut plugin = runtime.load(
+                        Manifest::new("healthy", "健康实例", "1.0.0", "icon.png"),
+                        healthy_bytes,
+                    )?;
+                    let mut ctx = FakePluginContext::new();
+                    Ok(plugin.activate(&mut ctx))
+                });
+                healthy_handles.push(handle);
+            }
+
+            let loop_handle = scope.spawn(move || -> wasmtime::Result<deskmat_core::Result<()>> {
+                let mut plugin = runtime.load(
+                    Manifest::new("loop", "死循环实例", "1.0.0", "icon.png"),
+                    &loop_bytes,
+                )?;
+                let mut ctx = FakePluginContext::new();
+                Ok(plugin.activate(&mut ctx))
+            });
+
+            let healthy: Vec<wasmtime::Result<deskmat_core::Result<()>>> = healthy_handles
+                .into_iter()
+                .map(|handle| {
+                    handle
+                        .join()
+                        .unwrap_or_else(|_| Err(wasmtime::Error::msg("健康实例线程 join 失败")))
+                })
+                .collect();
+            let timed_out = loop_handle
+                .join()
+                .unwrap_or_else(|_| Err(wasmtime::Error::msg("超时实例线程 join 失败")));
+            (healthy, timed_out)
+        });
+
+        // 死循环实例：并发下收敛为超时，错误不传染主线程或健康实例。
+        let loop_is_timeout = matches!(loop_result, Ok(Err(CoreError::Timeout(_))));
+        assert!(
+            loop_is_timeout,
+            "并发死循环 guest 必须收敛为超时: {loop_result:?}"
+        );
+
+        // 健康实例：装配与激活均成功，未被超时实例拖垮。
+        assert_eq!(healthy_results.len(), HEALTHY_COUNT);
+        for result in &healthy_results {
+            let ok = matches!(result, Ok(inner) if inner.is_ok());
+            assert!(ok, "并发下健康实例装配 / 激活不应失败: {result:?}");
+        }
+        Ok(())
+    }
+
     /// epoch 中断通路：后台线程推进 epoch 打断死循环实例，中断归类为超时而非插件故障。
     ///
     /// 燃料预算放到极大，避免 `OutOfFuel` 抢先；这里验证外部主动终止（epoch 中断）这条

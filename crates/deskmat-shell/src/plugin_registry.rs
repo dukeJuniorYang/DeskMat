@@ -5,6 +5,7 @@
 //! 接线后填充。注册表本身不派生线程，生命周期调度由上层编排。
 
 use std::path::Path;
+use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex};
 
 use deskmat_core::bus::AppEvent;
@@ -121,6 +122,49 @@ fn record_load_to_activate(
             error = %err,
             "插件加载到激活失败"
         ),
+    }
+}
+
+/// 已投递、等待回传的单条钩子命令（B2.2 批量并发派发）。
+struct PendingHook {
+    plugin_id: String,
+    hook: PluginHook,
+    receiver: Receiver<deskmat_core::Result<()>>,
+    started: std::time::Instant,
+    loaded_at: Option<std::time::Instant>,
+}
+
+/// 批量等待已投出命令的回传通道，逐条归集失败。
+///
+/// 命令已在投递阶段全量发往各独占 worker 线程并行执行；此处仅按收集顺序回收结果，
+/// 失败归集、计时观测口径与逐条串行派发保持一致。
+fn await_pending(pending: Vec<PendingHook>) -> Vec<HookFailure> {
+    let mut failures = Vec::new();
+    for item in pending {
+        let result = PluginWorker::wait(item.receiver);
+        record_hook_timing(&item.plugin_id, item.hook, item.started, &result);
+        if let Some(loaded_at) = item.loaded_at {
+            record_load_to_activate(&item.plugin_id, Some(loaded_at), &result);
+        }
+        if let Err(err) = result {
+            failures.push(HookFailure::from_error(item.plugin_id, item.hook, &err));
+        }
+    }
+    failures
+}
+
+/// 投递阶段失败的归集：记录观测并把错误记入失败清单（与等待阶段口径一致）。
+fn record_dispatch_failure(
+    failures: &mut Vec<HookFailure>,
+    plugin_id: String,
+    hook: PluginHook,
+    started: std::time::Instant,
+    err: deskmat_core::Error,
+) {
+    let result: deskmat_core::Result<()> = Err(err);
+    record_hook_timing(&plugin_id, hook, started, &result);
+    if let Err(err) = &result {
+        failures.push(HookFailure::from_error(plugin_id, hook, err));
     }
 }
 
@@ -437,23 +481,31 @@ impl PluginRegistry {
     /// [`Plugin::attach_context`] 装入适配器；worker 模型下激活钩子由独占线程内的占位
     /// 上下文执行，外部传入的 `ctx` 仅保留接口兼容。
     pub fn activate(&mut self, _ctx: &mut dyn PluginContext) -> Vec<HookFailure> {
+        let mut pending: Vec<PendingHook> = Vec::new();
         let mut failures = Vec::new();
         for entry in &mut self.entries {
             let Some(worker) = entry.worker.as_ref() else {
                 continue;
             };
-            let start = std::time::Instant::now();
-            let result = worker.activate();
-            record_hook_timing(entry.id(), PluginHook::Activate, start, &result);
-            record_load_to_activate(entry.id(), entry.loaded_at, &result);
-            if let Err(err) = result {
-                failures.push(HookFailure::from_error(
+            let started = std::time::Instant::now();
+            match worker.dispatch_activate() {
+                Ok(receiver) => pending.push(PendingHook {
+                    plugin_id: entry.id().to_string(),
+                    hook: PluginHook::Activate,
+                    receiver,
+                    started,
+                    loaded_at: entry.loaded_at,
+                }),
+                Err(err) => record_dispatch_failure(
+                    &mut failures,
                     entry.id().to_string(),
                     PluginHook::Activate,
-                    &err,
-                ));
+                    started,
+                    err,
+                ),
             }
         }
+        failures.extend(await_pending(pending));
         failures
     }
 
@@ -483,22 +535,31 @@ impl PluginRegistry {
     ///
     /// 尚未挂载适配器的条目跳过。停用顺序与激活顺序相反（后进先出），贴近生命周期编排。
     pub fn deactivate(&mut self) -> Vec<HookFailure> {
+        let mut pending: Vec<PendingHook> = Vec::new();
         let mut failures = Vec::new();
         for entry in self.entries.iter_mut().rev() {
             let Some(worker) = entry.worker.as_ref() else {
                 continue;
             };
-            let start = std::time::Instant::now();
-            let result = worker.deactivate();
-            record_hook_timing(entry.id(), PluginHook::Deactivate, start, &result);
-            if let Err(err) = result {
-                failures.push(HookFailure::from_error(
+            let started = std::time::Instant::now();
+            match worker.dispatch_deactivate() {
+                Ok(receiver) => pending.push(PendingHook {
+                    plugin_id: entry.id().to_string(),
+                    hook: PluginHook::Deactivate,
+                    receiver,
+                    started,
+                    loaded_at: None,
+                }),
+                Err(err) => record_dispatch_failure(
+                    &mut failures,
                     entry.id().to_string(),
                     PluginHook::Deactivate,
-                    &err,
-                ));
+                    started,
+                    err,
+                ),
             }
         }
+        failures.extend(await_pending(pending));
         failures
     }
 
@@ -506,14 +567,14 @@ impl PluginRegistry {
     ///
     /// 尚未挂载适配器的条目跳过。触发源为 App 电源广播（挂起）经生命周期状态机转换。
     pub fn dispatch_suspend(&mut self) -> Vec<HookFailure> {
-        self.dispatch_lifecycle_hook(PluginHook::OnSuspend, |worker| worker.on_suspend())
+        self.dispatch_lifecycle_hook(PluginHook::OnSuspend, |worker| worker.dispatch_on_suspend())
     }
 
     /// 逐个通知已挂载适配器从挂起恢复；任一钩子失败记入 [`HookFailure`]，不中断其余条目。
     ///
     /// 尚未挂载适配器的条目跳过。触发源为 App 电源广播（恢复）经生命周期状态机转换。
     pub fn dispatch_resume(&mut self) -> Vec<HookFailure> {
-        self.dispatch_lifecycle_hook(PluginHook::OnResume, |worker| worker.on_resume())
+        self.dispatch_lifecycle_hook(PluginHook::OnResume, |worker| worker.dispatch_on_resume())
     }
 
     /// 把配置变更逐个派发给已挂载适配器；任一钩子失败记入 [`HookFailure`]，不中断其余条目。
@@ -521,7 +582,7 @@ impl PluginRegistry {
     /// 尚未挂载适配器的条目跳过。触发源为配置变更订阅队列排空。
     pub fn dispatch_config_changed(&mut self, change: &ConfigChange) -> Vec<HookFailure> {
         self.dispatch_lifecycle_hook(PluginHook::OnConfigChanged, |worker| {
-            worker.on_config_changed(change.clone())
+            worker.dispatch_on_config_changed(change.clone())
         })
     }
 
@@ -530,29 +591,36 @@ impl PluginRegistry {
     /// 尚未挂载适配器的条目跳过。由 `ThemeChanged` 事件经 `dispatch_event` 联动触发。
     pub fn dispatch_theme_changed(&mut self) -> Vec<HookFailure> {
         self.dispatch_lifecycle_hook(PluginHook::OnThemeChanged, |worker| {
-            worker.on_theme_changed()
+            worker.dispatch_on_theme_changed()
         })
     }
 
-    /// 次要生命周期钩子的统一批量派发：按登记顺序调用、跳过未挂载条目、汇总失败。
+    /// 次要生命周期钩子的统一批量派发：先全量投出命令收集回传通道，再并行等待归集失败。
     fn dispatch_lifecycle_hook(
         &mut self,
         hook: PluginHook,
-        mut call: impl FnMut(&PluginWorker) -> deskmat_core::Result<()>,
+        mut call: impl FnMut(&PluginWorker) -> deskmat_core::Result<Receiver<deskmat_core::Result<()>>>,
     ) -> Vec<HookFailure> {
+        let mut pending: Vec<PendingHook> = Vec::new();
         let mut failures = Vec::new();
         for entry in &mut self.entries {
             let plugin_id = entry.id().to_string();
             let Some(worker) = entry.worker.as_ref() else {
                 continue;
             };
-            let start = std::time::Instant::now();
-            let result = call(worker);
-            record_hook_timing(&plugin_id, hook, start, &result);
-            if let Err(err) = result {
-                failures.push(HookFailure::from_error(plugin_id, hook, &err));
+            let started = std::time::Instant::now();
+            match call(worker) {
+                Ok(receiver) => pending.push(PendingHook {
+                    plugin_id,
+                    hook,
+                    receiver,
+                    started,
+                    loaded_at: None,
+                }),
+                Err(err) => record_dispatch_failure(&mut failures, plugin_id, hook, started, err),
             }
         }
+        failures.extend(await_pending(pending));
         failures
     }
 
@@ -576,17 +644,43 @@ impl PluginRegistry {
                 self.dispatch_one_tick(&target.plugin_id, &mut failures);
             }
             AppEvent::ThemeChanged => {
-                for entry in &mut self.entries {
-                    Self::dispatch_entry(entry, event, &mut failures);
-                }
+                failures.extend(self.broadcast_event(event));
                 failures.extend(self.dispatch_theme_changed());
             }
             _ => {
-                for entry in &mut self.entries {
-                    Self::dispatch_entry(entry, event, &mut failures);
-                }
+                failures.extend(self.broadcast_event(event));
             }
         }
+        failures
+    }
+
+    /// 广播类型化事件：先全量投出命令收集回传通道，再并行等待归集失败。
+    fn broadcast_event(&mut self, event: &AppEvent) -> Vec<HookFailure> {
+        let mut pending: Vec<PendingHook> = Vec::new();
+        let mut failures = Vec::new();
+        for entry in &mut self.entries {
+            let Some(worker) = entry.worker.as_ref() else {
+                continue;
+            };
+            let started = std::time::Instant::now();
+            match worker.dispatch_on_event(event.clone()) {
+                Ok(receiver) => pending.push(PendingHook {
+                    plugin_id: entry.id().to_string(),
+                    hook: PluginHook::OnEvent,
+                    receiver,
+                    started,
+                    loaded_at: None,
+                }),
+                Err(err) => record_dispatch_failure(
+                    &mut failures,
+                    entry.id().to_string(),
+                    PluginHook::OnEvent,
+                    started,
+                    err,
+                ),
+            }
+        }
+        failures.extend(await_pending(pending));
         failures
     }
 
@@ -1272,6 +1366,55 @@ mod tests {
             assert_eq!(failure.plugin_id, "weather");
             assert!(failure.error.contains("模拟激活失败"));
         }
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn batch_activate_isolates_failing_from_healthy_peers() {
+        let root = test_dir("batch-activate");
+        let mut report = LoadReport::new();
+        report.push(LoadOutcome::Loaded(manifest("alpha")));
+        report.push(LoadOutcome::Loaded(manifest("beta")));
+        report.push(LoadOutcome::Loaded(manifest("gamma")));
+        let mut registry = PluginRegistry::from_report(report, &root);
+        assert!(registry
+            .attach_adapter("alpha", Box::new(FakePlugin::new(manifest("alpha"))))
+            .is_ok());
+        assert!(registry
+            .attach_adapter(
+                "beta",
+                Box::new(FailingPlugin {
+                    manifest: manifest("beta")
+                })
+            )
+            .is_ok());
+        assert!(registry
+            .attach_adapter("gamma", Box::new(FakePlugin::new(manifest("gamma"))))
+            .is_ok());
+
+        let mut ctx = FakePluginContext::new();
+        let failures = registry.activate(&mut ctx);
+        assert_eq!(failures.len(), 1, "仅激活报错的 beta 应被归集");
+        assert_eq!(failures[0].plugin_id, "beta");
+        assert_eq!(failures[0].hook, PluginHook::Activate);
+        assert!(failures[0].error.contains("模拟激活失败"));
+
+        // 报错适配器不污染健康条目：alpha / gamma 均进入激活态。
+        let Some(alpha_active) =
+            inspect_fake(&mut registry, "alpha", |plugin| plugin.is_activated())
+        else {
+            let _ = fs::remove_dir_all(&root);
+            return;
+        };
+        let Some(gamma_active) =
+            inspect_fake(&mut registry, "gamma", |plugin| plugin.is_activated())
+        else {
+            let _ = fs::remove_dir_all(&root);
+            return;
+        };
+        assert!(alpha_active, "alpha 为健康适配器，应激活成功");
+        assert!(gamma_active, "gamma 为健康适配器，应激活成功");
 
         let _ = fs::remove_dir_all(&root);
     }
