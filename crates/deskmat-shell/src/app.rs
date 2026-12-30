@@ -43,9 +43,9 @@ use deskmat_core::theme::{Theme, ThemePreference, ThemeSource};
 use deskmat_core::types::{Edge, Rect};
 use deskmat_core::Scheduler;
 use deskmat_platform_win32::{
-    scale, system_dpi, work_area, PanelStatusKind, RegistryThemeSource, SettingsField,
-    SettingsFieldKind, SettingsPanel, SettingsPanelStrings, Win32AppBar, Win32UiDispatcher,
-    Win32Window, WindowEvent, WindowEvents,
+    scale, system_dpi, work_area, PanelStatusKind, PermissionGrant, RegistryThemeSource,
+    SettingsField, SettingsFieldKind, SettingsPanel, SettingsPanelStrings, Win32AppBar,
+    Win32UiDispatcher, Win32Window, WindowEvent, WindowEvents,
 };
 use std::sync::Arc;
 use std::time::Instant;
@@ -193,7 +193,9 @@ impl App {
         let fields = settings_fields(&schema, &messages);
         let values = settings_values(&schema, config.as_ref());
         let panel_strings = panel_strings(&messages);
-        let settings_panel = SettingsPanel::create(hwnd, &panel_strings, &fields, &values, theme)?;
+        let grants = collect_grants(&registry);
+        let settings_panel =
+            SettingsPanel::create(hwnd, &panel_strings, &fields, &values, &grants, theme)?;
 
         // 3. 对象进登记表：句柄可跨线程，对象不跨线程
         let mut host = Host::new();
@@ -403,6 +405,8 @@ impl App {
     fn open_settings_panel(&mut self) {
         let values = settings_values(&self.schema, self.config.as_ref());
         self.settings_panel.sync_values(&values);
+        let grants = collect_grants(&self.registry);
+        self.settings_panel.sync_grants(&grants);
         self.settings_panel.set_status("", PanelStatusKind::Neutral);
         self.settings_panel.show();
         tracing::info!("设置面板已打开");
@@ -472,6 +476,17 @@ impl App {
             .messages
             .format("settings.status.saved", &[("count", &count)]);
         self.refresh_settings_panel(&status, PanelStatusKind::Success);
+    }
+
+    /// 排空面板待处理的权限撤销请求：经注册表撤销后即时回到未授予状态，并刷新权限段列表。
+    fn apply_pending_revocation(&mut self) {
+        let Some((plugin_id, capability)) = self.settings_panel.take_revocation() else {
+            return;
+        };
+        self.registry.revoke_capability(&plugin_id, &capability);
+        let grants = collect_grants(&self.registry);
+        self.settings_panel.sync_grants(&grants);
+        tracing::info!(plugin = %plugin_id, capability = %capability, "已撤销插件能力授权");
     }
 
     /// 发布事件并顺带核对总线丢弃计数（F4.1）。
@@ -690,6 +705,8 @@ impl App {
                 self.dispatch_config_changes();
                 // 设置面板保存提交：写入配置存储，后续变更继续走配置泵链路。
                 self.apply_settings_submission();
+                // 面板权限撤销：即时回到未授予状态并刷新权限段。
+                self.apply_pending_revocation();
                 if !GetMessageW(&mut msg, None, 0, 0).as_bool() {
                     break;
                 }
@@ -774,6 +791,9 @@ fn panel_strings(messages: &Messages) -> SettingsPanelStrings {
         field_tooltip_suffix: messages.text("settings.field_tooltip_suffix").to_string(),
         save_tooltip: messages.text("settings.save_tooltip").to_string(),
         panel_description: messages.text("settings.panel_description").to_string(),
+        permissions_title: messages.text("settings.permissions_title").to_string(),
+        revoke_button: messages.text("settings.revoke_button").to_string(),
+        permissions_empty: messages.text("settings.permissions_empty").to_string(),
     }
 }
 
@@ -832,6 +852,24 @@ fn settings_values(schema: &ConfigSchema, config: &dyn ConfigStore) -> Vec<(Stri
                 .or_else(|| entry.default_value.clone())
                 .unwrap_or_default();
             (entry.key.clone(), value)
+        })
+        .collect()
+}
+
+/// 从注册表汇总当前已授予的能力，供设置面板权限段展示（只读视图，不触发询问）。
+fn collect_grants(registry: &PluginRegistry) -> Vec<PermissionGrant> {
+    registry
+        .loaded_manifests()
+        .into_iter()
+        .flat_map(|manifest| {
+            registry
+                .granted_capabilities(&manifest.id)
+                .into_iter()
+                .map(move |capability| PermissionGrant {
+                    plugin_id: manifest.id.clone(),
+                    plugin_name: manifest.display_name.clone(),
+                    capability,
+                })
         })
         .collect()
 }

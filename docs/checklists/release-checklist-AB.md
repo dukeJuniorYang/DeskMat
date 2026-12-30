@@ -171,8 +171,8 @@
   - 验收：插件首次调用 `clipboard.read()`，弹出授权弹窗，说明插件名、权限名、用途（本轮原生消息框标题“插件权限请求”，正文含插件名 / 能力名 / 用途；已挂载能力为 `notify` / `badge` / `progress` / `preview.actions`，`clipboard.read` 等预留能力走同一询问端口）
 - [x] **B6.3** 拒绝后行为正确
   - 验收：用户拒绝，调用返回 `PermissionDenied`，插件不崩溃；后续调用不再重复弹窗（`Denied` 粘性命中状态机，单测覆盖拒绝后不重复询问）
-- [~] **B6.4** 设置中可查看与撤销
-  - 验收：设置面板列出每个插件已授予的权限，可逐项撤销，撤销立即生效（编排端口 `granted_capabilities` / `capability_state` / `revoke_capability` 已通并单测，撤销即时回到 `Unknown`；面板动态“插件 × 能力”列表与撤销 UI 后置）
+- [x] **B6.4** 设置中可查看与撤销
+  - 验收：设置面板按“插件 × 能力”列出已授予权限，每行带撤销按钮，点击即时经注册表 `revoke_capability` 撤销并回到 `Unknown`、下次访问重判，权限段列表随即刷新（无授予项时空提示；编排端口 `granted_capabilities` / `capability_state` / `revoke_capability` 已通并单测，面板行渲染 / 撤销槽 / 刷新单测覆盖；真机并排目视随 R2 收尾）
 - [ ] **B6.5** 权限变更持久化
   - 验收：授权后重启软件，授权状态保持（本轮授权状态为内存态，不落盘；持久化 schema / 读写 / 回退后置）
 

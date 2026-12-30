@@ -26,5 +26,8 @@
   "settings.save_tooltip": "保存设置（Enter）",
   "settings.panel_description": "设置面板：Tab 或 Shift+Tab 切换控件，Enter 保存，Esc 关闭",
   "settings.status.saved": "已保存 {count} 项，已通知插件",
-  "settings.status.save_failed": "保存失败：{error}"
+  "settings.status.save_failed": "保存失败：{error}",
+  "settings.permissions_title": "已授予的权限",
+  "settings.revoke_button": "撤销",
+  "settings.permissions_empty": "暂无已授予的权限"
 }

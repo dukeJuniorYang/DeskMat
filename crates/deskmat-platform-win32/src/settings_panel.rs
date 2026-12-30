@@ -56,6 +56,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
 const PANEL_CLASS_NAME: PCWSTR = w!("DeskMatSettingsWindow");
 /// 保存按钮控件 ID。
 const ID_SAVE: u32 = 1001;
+/// 权限撤销按钮控件 ID 起始基址（每行一个，依次递增）。
+const ID_REVOKE_BASE: u32 = 2001;
 
 // 设计令牌（96 DPI 基准值，实际布局经 `PanelTokens::scale` 按 DPI 缩放）。
 //
@@ -85,6 +87,11 @@ const BUTTON_WIDTH: i32 = 90;
 const BUTTON_HEIGHT: i32 = 26;
 const STATUS_WIDTH: i32 = 400;
 const STATUS_HEIGHT: i32 = 22;
+// 权限段令牌：段标题与字段区间距、每行高度、撤销按钮宽度。
+const PERMISSION_TITLE_GAP: i32 = 12;
+const PERMISSION_ROW_HEIGHT: i32 = 30;
+const REVOKE_BUTTON_WIDTH: i32 = 70;
+const PERMISSION_TEXT_WIDTH: i32 = 300;
 
 // 字号令牌（GDI 字体高度，96 DPI 基准）。
 const FONT_HEIGHT: i32 = 15;
@@ -130,6 +137,17 @@ pub struct SettingsField {
     pub option_labels: Vec<String>,
 }
 
+/// 面板“已授予权限”段的一条视图记录（由 shell 从注册表授权状态汇总）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PermissionGrant {
+    /// 插件 id（撤销时回传给编排层，不直接展示）。
+    pub plugin_id: String,
+    /// 插件显示名（与能力名一并展示在权限行）。
+    pub plugin_name: String,
+    /// 已授予的能力名。
+    pub capability: String,
+}
+
 /// 设置面板面向用户的文案集合（由 shell 的国际化资源注入，平台层不硬编码语言）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SettingsPanelStrings {
@@ -147,6 +165,12 @@ pub struct SettingsPanelStrings {
     pub save_tooltip: String,
     /// 面板自身的读屏说明（概括 Tab / Enter / Esc 操作）。
     pub panel_description: String,
+    /// “已授予权限”段标题。
+    pub permissions_title: String,
+    /// 单项权限行的撤销按钮文字与读屏名称。
+    pub revoke_button: String,
+    /// 暂无已授予权限时的空提示文案。
+    pub permissions_empty: String,
 }
 
 /// 设置面板底部状态提示的语义类别，用于区分文字颜色。
@@ -169,7 +193,16 @@ struct PanelField {
     control: HWND,
 }
 
+/// 权限段一行：展示文本句柄 + 撤销按钮句柄，携带回传给编排层的插件 / 能力标识。
+struct PermissionRow {
+    plugin_id: String,
+    capability: String,
+    text: HWND,
+    button: HWND,
+}
+
 type PendingSubmission = Arc<Mutex<Option<Vec<(String, String)>>>>;
+type RevocationSlot = Arc<Mutex<Option<(String, String)>>>;
 
 /// 面板主题令牌与 DPI 缩放上下文。
 #[derive(Debug, Clone, Copy)]
@@ -272,6 +305,8 @@ struct PanelState {
     status_label: HWND,
     owner: HWND,
     pending: PendingSubmission,
+    /// 待处理的权限撤销请求（plugin_id, capability）。
+    revocation: RevocationSlot,
     tokens: PanelTokens,
     strings: SettingsPanelStrings,
     status_kind: PanelStatusKind,
@@ -285,12 +320,16 @@ struct PanelState {
     save_button_orig_proc: WNDPROC,
     tooltip_hwnd: HWND,
     _tooltip_texts: Vec<Box<[u16]>>,
+    permission_title: HWND,
+    permission_empty: HWND,
+    permission_rows: Vec<PermissionRow>,
 }
 
 /// 原生设置面板句柄。**只能在创建它的 UI 线程上使用。**
 pub struct SettingsPanel {
     hwnd: HWND,
     pending: PendingSubmission,
+    revocation: RevocationSlot,
 }
 
 #[allow(unsafe_code)]
@@ -308,9 +347,11 @@ impl SettingsPanel {
         strings: &SettingsPanelStrings,
         fields: &[SettingsField],
         values: &[(String, String)],
+        grants: &[PermissionGrant],
         theme: Theme,
     ) -> Result<Self> {
         let pending: PendingSubmission = Arc::new(Mutex::new(None));
+        let revocation: RevocationSlot = Arc::new(Mutex::new(None));
         // SAFETY: 静态窗口类名与 UTF-16 文本在调用期间有效；创建后所有子控件都在同一 UI 线程。
         unsafe {
             let hinstance = crate::error::map_result(GetModuleHandleW(None))?;
@@ -329,8 +370,12 @@ impl SettingsPanel {
             let dpi = dpi_for_window(owner);
             let tokens = PanelTokens::for_theme(theme, dpi);
             let outer_width = tokens.scale(OUTER_WIDTH);
-            let outer_height =
-                tokens.scale(OUTER_HEIGHT_BASE) + fields.len() as i32 * tokens.scale(ROW_HEIGHT);
+            let permission_row_count = grants.len().max(1);
+            let permission_height = tokens.scale(PERMISSION_ROW_HEIGHT)
+                + permission_row_count as i32 * tokens.scale(PERMISSION_ROW_HEIGHT);
+            let outer_height = tokens.scale(OUTER_HEIGHT_BASE)
+                + fields.len() as i32 * tokens.scale(ROW_HEIGHT)
+                + permission_height;
             let screen_width = GetSystemMetrics(SM_CXSCREEN);
             let x = (screen_width - outer_width - tokens.scale(SCREEN_RIGHT_GAP))
                 .max(tokens.scale(SCREEN_LEFT_GAP));
@@ -439,9 +484,91 @@ impl SettingsPanel {
                 panel_fields.push(panel_field);
             }
 
-            let button_y = tokens.scale(LABEL_X)
-                + fields.len() as i32 * tokens.scale(ROW_HEIGHT)
-                + tokens.scale(BUTTON_GAP);
+            // 权限段：段标题 + 已授能力行（文本 + 撤销按钮）；无已授能力时显示空提示。
+            let fields_end = tokens.scale(LABEL_X) + fields.len() as i32 * tokens.scale(ROW_HEIGHT);
+            let title_y = fields_end + tokens.scale(PERMISSION_TITLE_GAP);
+            let permission_title = create_control(
+                hinstance.into(),
+                w!("STATIC"),
+                &strings.permissions_title,
+                WS_CHILD | WS_VISIBLE,
+                (
+                    tokens.scale(LABEL_X),
+                    title_y,
+                    tokens.scale(PERMISSION_TEXT_WIDTH),
+                    tokens.scale(LABEL_HEIGHT),
+                ),
+                hwnd,
+                0,
+            )?;
+            let empty_y = title_y + tokens.scale(PERMISSION_ROW_HEIGHT);
+            let permission_empty = create_control(
+                hinstance.into(),
+                w!("STATIC"),
+                &strings.permissions_empty,
+                WS_CHILD | WS_VISIBLE,
+                (
+                    tokens.scale(LABEL_X),
+                    empty_y,
+                    tokens.scale(PERMISSION_TEXT_WIDTH),
+                    tokens.scale(LABEL_HEIGHT),
+                ),
+                hwnd,
+                0,
+            )?;
+            let mut permission_rows = Vec::with_capacity(grants.len());
+            for (index, grant) in grants.iter().enumerate() {
+                let row_y = title_y
+                    + tokens.scale(PERMISSION_ROW_HEIGHT)
+                    + index as i32 * tokens.scale(PERMISSION_ROW_HEIGHT);
+                let row_text = format!("{} · {}", grant.plugin_name, grant.capability);
+                let text = create_control(
+                    hinstance.into(),
+                    w!("STATIC"),
+                    &row_text,
+                    WS_CHILD | WS_VISIBLE,
+                    (
+                        tokens.scale(LABEL_X),
+                        row_y,
+                        tokens.scale(PERMISSION_TEXT_WIDTH),
+                        tokens.scale(LABEL_HEIGHT),
+                    ),
+                    hwnd,
+                    0,
+                )?;
+                let button_x = tokens.scale(OUTER_WIDTH)
+                    - tokens.scale(LABEL_X)
+                    - tokens.scale(REVOKE_BUTTON_WIDTH);
+                let button = create_control(
+                    hinstance.into(),
+                    w!("BUTTON"),
+                    &strings.revoke_button,
+                    WS_CHILD | WS_VISIBLE | WS_TABSTOP | WINDOW_STYLE(BS_PUSHBUTTON as u32),
+                    (
+                        button_x,
+                        row_y,
+                        tokens.scale(REVOKE_BUTTON_WIDTH),
+                        tokens.scale(BUTTON_HEIGHT),
+                    ),
+                    hwnd,
+                    ID_REVOKE_BASE + index as u32,
+                )?;
+                permission_rows.push(PermissionRow {
+                    plugin_id: grant.plugin_id.clone(),
+                    capability: grant.capability.clone(),
+                    text,
+                    button,
+                });
+            }
+            let _ = ShowWindow(
+                permission_empty,
+                if grants.is_empty() { SW_SHOW } else { SW_HIDE },
+            );
+
+            let permission_end = title_y
+                + tokens.scale(PERMISSION_ROW_HEIGHT)
+                + permission_row_count as i32 * tokens.scale(PERMISSION_ROW_HEIGHT);
+            let button_y = permission_end + tokens.scale(BUTTON_GAP);
             let save_button = create_control(
                 hinstance.into(),
                 w!("BUTTON"),
@@ -475,6 +602,12 @@ impl SettingsPanel {
             for field in &panel_fields {
                 apply_font(field.label, font);
                 apply_font(field.control, font);
+            }
+            apply_font(permission_title, font);
+            apply_font(permission_empty, font);
+            for row in &permission_rows {
+                apply_font(row.text, font);
+                apply_font(row.button, font);
             }
             apply_font(save_button, font);
             apply_font(status_label, font);
@@ -550,6 +683,15 @@ impl SettingsPanel {
                     &strings.save_tooltip,
                     &mut tooltip_texts,
                 );
+                for row in &permission_rows {
+                    add_tooltip(
+                        tooltip_hwnd,
+                        hwnd,
+                        row.button,
+                        &strings.revoke_button,
+                        &mut tooltip_texts,
+                    );
+                }
             }
             annotate_accessibility(hwnd, &strings.title, Some(&strings.panel_description), None);
             for field in &panel_fields {
@@ -567,6 +709,15 @@ impl SettingsPanel {
                 Some(&strings.save_tooltip),
                 Some("Enter"),
             );
+            for row in &permission_rows {
+                let label = format!("{}：{}", strings.revoke_button, row.capability);
+                annotate_accessibility(
+                    row.button,
+                    &label,
+                    Some(&strings.revoke_button),
+                    Some("Tab"),
+                );
+            }
 
             let save_button_orig_proc = subclass_save_button(save_button);
 
@@ -576,6 +727,7 @@ impl SettingsPanel {
                 status_label,
                 owner,
                 pending: Arc::clone(&pending),
+                revocation: Arc::clone(&revocation),
                 tokens,
                 strings: strings.clone(),
                 status_kind: PanelStatusKind::Neutral,
@@ -589,11 +741,18 @@ impl SettingsPanel {
                 save_button_orig_proc,
                 tooltip_hwnd,
                 _tooltip_texts: tooltip_texts,
+                permission_title,
+                permission_empty,
+                permission_rows,
             }));
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, state as isize);
             // 初始浮动尺寸挂圆角区域；最大化/全屏时由 WM_SIZE 复位为直角。
             apply_corner_region(hwnd, tokens.scale(CORNER_RADIUS));
-            Ok(Self { hwnd, pending })
+            Ok(Self {
+                hwnd,
+                pending,
+                revocation,
+            })
         }
     }
 
@@ -668,19 +827,33 @@ impl SettingsPanel {
                 }
                 VK_TAB => {
                     let reverse = GetKeyState(VK_SHIFT.0 as i32) < 0;
-                    let total = state_ref.fields.len() + 1;
+                    let field_count = state_ref.fields.len();
+                    let row_count = state_ref.permission_rows.len();
+                    let total = field_count + row_count + 1;
                     let mut current = state_ref
                         .fields
                         .iter()
                         .position(|field| field.control == focus);
+                    if current.is_none() {
+                        if let Some(row) = state_ref
+                            .permission_rows
+                            .iter()
+                            .position(|row| row.button == focus)
+                        {
+                            current = Some(field_count + row);
+                        }
+                    }
                     if current.is_none() && state_ref.save_button == focus {
-                        current = Some(state_ref.fields.len());
+                        current = Some(field_count + row_count);
                     }
                     if let Some(next) = next_tab_index(current, total, reverse) {
-                        let target = state_ref
-                            .fields
-                            .get(next)
-                            .map_or(state_ref.save_button, |field| field.control);
+                        let target = if next < field_count {
+                            state_ref.fields[next].control
+                        } else if next < field_count + row_count {
+                            state_ref.permission_rows[next - field_count].button
+                        } else {
+                            state_ref.save_button
+                        };
                         let _ = SetFocus(target);
                     }
                     true
@@ -723,6 +896,30 @@ impl SettingsPanel {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .take()
+    }
+
+    /// 取走最近一次权限撤销请求（`plugin_id`, `capability`）；尚未撤销时返回 `None`。
+    pub fn take_revocation(&self) -> Option<(String, String)> {
+        self.revocation
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .take()
+    }
+
+    /// 按最新已授权限列表刷新权限段（重建权限行并切换空提示可见性）。
+    ///
+    /// 由 shell 在打开面板或撤销一项权限后调用；只刷新展示，不触碰授权状态机本身。
+    /// **只在 UI 线程调用。**
+    pub fn sync_grants(&self, grants: &[PermissionGrant]) {
+        // SAFETY: 面板窗口与挂接状态在 Drop 前有效；仅在 UI 线程调用。
+        unsafe {
+            let state = GetWindowLongPtrW(self.hwnd, GWLP_USERDATA) as *mut PanelState;
+            if state.is_null() {
+                return;
+            }
+            let state = &mut *state;
+            let _ = rebuild_permission_rows(state, self.hwnd, grants);
+        }
     }
 
     /// 更新面板底部状态提示文字，并按语义类别切换成功 / 错误颜色。
@@ -883,6 +1080,20 @@ impl SettingsPanel {
                 &strings.save_tooltip,
                 &mut tooltip_buffers,
             );
+
+            // 权限段标题 / 空提示 / 撤销按钮文案随语言重注。
+            write_control_text(state.permission_title, &strings.permissions_title);
+            write_control_text(state.permission_empty, &strings.permissions_empty);
+            for row in &mut state.permission_rows {
+                write_control_text(row.button, &strings.revoke_button);
+                let label = format!("{}：{}", strings.revoke_button, row.capability);
+                annotate_accessibility(
+                    row.button,
+                    &label,
+                    Some(&strings.revoke_button),
+                    Some("Tab"),
+                );
+            }
 
             // 旧 Tooltip 缓冲随替换释放；指针已由 TTM_UPDATETIPTEXTW 指向新缓冲。
             state._tooltip_texts = tooltip_buffers;
@@ -1210,9 +1421,54 @@ unsafe fn layout_controls(state: &PanelState) {
             true,
         );
     }
-    let button_y = tokens.scale(LABEL_X)
+    let title_y = tokens.scale(LABEL_X)
         + state.fields.len() as i32 * tokens.scale(ROW_HEIGHT)
-        + tokens.scale(BUTTON_GAP);
+        + tokens.scale(PERMISSION_TITLE_GAP);
+    let _ = MoveWindow(
+        state.permission_title,
+        tokens.scale(LABEL_X),
+        title_y,
+        tokens.scale(PERMISSION_TEXT_WIDTH),
+        tokens.scale(LABEL_HEIGHT),
+        true,
+    );
+    let empty_y = title_y + tokens.scale(PERMISSION_ROW_HEIGHT);
+    let _ = MoveWindow(
+        state.permission_empty,
+        tokens.scale(LABEL_X),
+        empty_y,
+        tokens.scale(PERMISSION_TEXT_WIDTH),
+        tokens.scale(LABEL_HEIGHT),
+        true,
+    );
+    for (index, row) in state.permission_rows.iter().enumerate() {
+        let row_y = title_y
+            + tokens.scale(PERMISSION_ROW_HEIGHT)
+            + index as i32 * tokens.scale(PERMISSION_ROW_HEIGHT);
+        let _ = MoveWindow(
+            row.text,
+            tokens.scale(LABEL_X),
+            row_y,
+            tokens.scale(PERMISSION_TEXT_WIDTH),
+            tokens.scale(LABEL_HEIGHT),
+            true,
+        );
+        let button_x =
+            tokens.scale(OUTER_WIDTH) - tokens.scale(LABEL_X) - tokens.scale(REVOKE_BUTTON_WIDTH);
+        let _ = MoveWindow(
+            row.button,
+            button_x,
+            row_y,
+            tokens.scale(REVOKE_BUTTON_WIDTH),
+            tokens.scale(BUTTON_HEIGHT),
+            true,
+        );
+    }
+    let permission_row_count = state.permission_rows.len().max(1);
+    let permission_end = title_y
+        + tokens.scale(PERMISSION_ROW_HEIGHT)
+        + permission_row_count as i32 * tokens.scale(PERMISSION_ROW_HEIGHT);
+    let button_y = permission_end + tokens.scale(BUTTON_GAP);
     let _ = MoveWindow(
         state.save_button,
         tokens.scale(CONTROL_X),
@@ -1229,6 +1485,94 @@ unsafe fn layout_controls(state: &PanelState) {
         tokens.scale(STATUS_HEIGHT),
         true,
     );
+}
+
+/// 销毁旧权限行控件并按最新 grants 重建；段标题与空提示句柄复用。
+#[allow(unsafe_code)]
+unsafe fn rebuild_permission_rows(
+    state: &mut PanelState,
+    parent: HWND,
+    grants: &[PermissionGrant],
+) -> Result<()> {
+    let tokens = state.tokens;
+    for row in &state.permission_rows {
+        let _ = DestroyWindow(row.button);
+        let _ = DestroyWindow(row.text);
+    }
+    state.permission_rows.clear();
+
+    let hinstance = crate::error::map_result(GetModuleHandleW(None))?;
+    let title_y = tokens.scale(LABEL_X)
+        + state.fields.len() as i32 * tokens.scale(ROW_HEIGHT)
+        + tokens.scale(PERMISSION_TITLE_GAP);
+    let empty_y = title_y + tokens.scale(PERMISSION_ROW_HEIGHT);
+    let _ = MoveWindow(
+        state.permission_empty,
+        tokens.scale(LABEL_X),
+        empty_y,
+        tokens.scale(PERMISSION_TEXT_WIDTH),
+        tokens.scale(LABEL_HEIGHT),
+        true,
+    );
+
+    let mut rows = Vec::with_capacity(grants.len());
+    for (index, grant) in grants.iter().enumerate() {
+        let row_y = title_y
+            + tokens.scale(PERMISSION_ROW_HEIGHT)
+            + index as i32 * tokens.scale(PERMISSION_ROW_HEIGHT);
+        let row_text = format!("{} · {}", grant.plugin_name, grant.capability);
+        let text = create_control(
+            hinstance.into(),
+            w!("STATIC"),
+            &row_text,
+            WS_CHILD | WS_VISIBLE,
+            (
+                tokens.scale(LABEL_X),
+                row_y,
+                tokens.scale(PERMISSION_TEXT_WIDTH),
+                tokens.scale(LABEL_HEIGHT),
+            ),
+            parent,
+            0,
+        )?;
+        let button_x =
+            tokens.scale(OUTER_WIDTH) - tokens.scale(LABEL_X) - tokens.scale(REVOKE_BUTTON_WIDTH);
+        let button = create_control(
+            hinstance.into(),
+            w!("BUTTON"),
+            &state.strings.revoke_button,
+            WS_CHILD | WS_VISIBLE | WS_TABSTOP | WINDOW_STYLE(BS_PUSHBUTTON as u32),
+            (
+                button_x,
+                row_y,
+                tokens.scale(REVOKE_BUTTON_WIDTH),
+                tokens.scale(BUTTON_HEIGHT),
+            ),
+            parent,
+            ID_REVOKE_BASE + index as u32,
+        )?;
+        apply_font(text, state.font);
+        apply_font(button, state.font);
+        let label = format!("{}：{}", state.strings.revoke_button, grant.capability);
+        annotate_accessibility(
+            button,
+            &label,
+            Some(&state.strings.revoke_button),
+            Some("Tab"),
+        );
+        rows.push(PermissionRow {
+            plugin_id: grant.plugin_id.clone(),
+            capability: grant.capability.clone(),
+            text,
+            button,
+        });
+    }
+    state.permission_rows = rows;
+    let _ = ShowWindow(
+        state.permission_empty,
+        if grants.is_empty() { SW_SHOW } else { SW_HIDE },
+    );
+    Ok(())
 }
 
 /// `WM_DPICHANGED`：更新 DPI 令牌、重建字体并按系统建议矩形重排面板。
@@ -1382,11 +1726,24 @@ unsafe extern "system" fn panel_wndproc(
         }
         WM_COMMAND => {
             let id = (wparam.0 & 0xFFFF) as u32;
-            if id == ID_SAVE
-                && !state.is_null()
-                && (*state).save_button.0 == lparam.0 as *mut c_void
-            {
+            if state.is_null() {
+                return LRESULT(0);
+            }
+            let state_ref = &*state;
+            if id == ID_SAVE && state_ref.save_button.0 == lparam.0 as *mut c_void {
                 submit_state(state);
+            } else if id >= ID_REVOKE_BASE {
+                let index = (id - ID_REVOKE_BASE) as usize;
+                if let Some(row) = state_ref.permission_rows.get(index) {
+                    if row.button.0 == lparam.0 as *mut c_void {
+                        if let Ok(mut guard) = state_ref.revocation.lock() {
+                            *guard = Some((row.plugin_id.clone(), row.capability.clone()));
+                        }
+                        if !state_ref.owner.0.is_null() {
+                            let _ = PostMessageW(state_ref.owner, WM_NULL, WPARAM(0), LPARAM(0));
+                        }
+                    }
+                }
             }
             LRESULT(0)
         }
@@ -1562,6 +1919,9 @@ mod tests {
             save_tooltip: "保存设置（Enter）".to_string(),
             panel_description: "设置面板：Tab 或 Shift+Tab 切换控件，Enter 保存，Esc 关闭"
                 .to_string(),
+            permissions_title: "已授予的权限".to_string(),
+            revoke_button: "撤销".to_string(),
+            permissions_empty: "暂无已授予的权限".to_string(),
         }
     }
 
@@ -1598,7 +1958,8 @@ mod tests {
             ("opacity".to_string(), "0.8".to_string()),
         ];
         let strings = test_strings();
-        let panel = SettingsPanel::create(owner.hwnd(), &strings, &fields, &initial, Theme::DARK)?;
+        let panel =
+            SettingsPanel::create(owner.hwnd(), &strings, &fields, &initial, &[], Theme::DARK)?;
         assert!(!panel.hwnd().0.is_null());
 
         panel.sync_values(&[
@@ -1619,6 +1980,70 @@ mod tests {
         assert!(panel.take_submission().is_none(), "提交值应被一次性取走");
         panel.hide();
         panel.set_status("已保存", PanelStatusKind::Success);
+        Ok(())
+    }
+
+    #[test]
+    #[allow(unsafe_code)]
+    fn permission_grants_render_rows_and_revoke_via_command() -> Result<()> {
+        let _guard = crate::UI_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let owner = Win32Window::create("权限段 Owner", Rect::new(0, 0, 48, 100), &Theme::DARK)?;
+        let grants = vec![
+            PermissionGrant {
+                plugin_id: "clock".to_string(),
+                plugin_name: "时钟".to_string(),
+                capability: "notify".to_string(),
+            },
+            PermissionGrant {
+                plugin_id: "weather".to_string(),
+                plugin_name: "天气".to_string(),
+                capability: "badge".to_string(),
+            },
+        ];
+        let strings = test_strings();
+        let panel = SettingsPanel::create(owner.hwnd(), &strings, &[], &[], &grants, Theme::DARK)?;
+
+        unsafe {
+            let state = GetWindowLongPtrW(panel.hwnd(), GWLP_USERDATA) as *mut PanelState;
+            assert!(!state.is_null());
+            let state_ref = &*state;
+            assert_eq!(state_ref.permission_rows.len(), 2, "应渲染两条权限行");
+            let first = &state_ref.permission_rows[0];
+            assert_eq!(first.plugin_id, "clock");
+            assert_eq!(first.capability, "notify");
+            let text = read_control_text(first.text);
+            assert!(
+                text.contains("时钟") && text.contains("notify"),
+                "行文本应含插件名与能力: {text}"
+            );
+
+            // 模拟点击第一行撤销按钮：WM_COMMAND 低字为撤销按钮 ID，lparam 为按钮句柄。
+            SendMessageW(
+                panel.hwnd(),
+                WM_COMMAND,
+                WPARAM(ID_REVOKE_BASE as usize),
+                LPARAM(first.button.0 as isize),
+            );
+        }
+        assert_eq!(
+            panel.take_revocation(),
+            Some(("clock".to_string(), "notify".to_string())),
+            "撤销按钮应把插件 / 能力写入待撤销槽"
+        );
+        assert!(panel.take_revocation().is_none(), "撤销请求应被一次性取走");
+
+        // 刷新为空列表：权限行清空，空提示可见。
+        panel.sync_grants(&[]);
+        unsafe {
+            let state = GetWindowLongPtrW(panel.hwnd(), GWLP_USERDATA) as *mut PanelState;
+            assert!(!state.is_null());
+            let state_ref = &*state;
+            assert_eq!(state_ref.permission_rows.len(), 0, "刷新后权限行应清空");
+            let empty_text = read_control_text(state_ref.permission_empty);
+            assert!(!empty_text.is_empty(), "空提示文案应已写入");
+        }
         Ok(())
     }
 
@@ -1728,7 +2153,8 @@ mod tests {
         }];
         let initial = vec![("theme".to_string(), "light".to_string())];
         let strings = test_strings();
-        let panel = SettingsPanel::create(owner.hwnd(), &strings, &fields, &initial, Theme::DARK)?;
+        let panel =
+            SettingsPanel::create(owner.hwnd(), &strings, &fields, &initial, &[], Theme::DARK)?;
 
         let en_fields = vec![SettingsField {
             key: "theme".to_string(),
@@ -1745,6 +2171,9 @@ mod tests {
             save_tooltip: "Save settings (Enter)".to_string(),
             panel_description: "Settings panel: Tab or Shift+Tab to move between controls"
                 .to_string(),
+            permissions_title: "Authorized permissions".to_string(),
+            revoke_button: "Revoke".to_string(),
+            permissions_empty: "No permissions granted".to_string(),
         };
         panel.apply_strings(&en_strings, &en_fields);
 
@@ -1792,7 +2221,8 @@ mod tests {
         }];
         let initial = vec![("theme".to_string(), "dark".to_string())];
         let strings = test_strings();
-        let panel = SettingsPanel::create(owner.hwnd(), &strings, &fields, &initial, Theme::DARK)?;
+        let panel =
+            SettingsPanel::create(owner.hwnd(), &strings, &fields, &initial, &[], Theme::DARK)?;
 
         // 深色面板切到浅色后，面板背景与文字令牌应更新为浅色令牌，画刷一并重建。
         panel.apply_theme(&Theme::new(ThemeMode::Light, 0x0078D4))?;
@@ -1821,7 +2251,8 @@ mod tests {
         }];
         let initial = vec![("theme".to_string(), "dark".to_string())];
         let strings = test_strings();
-        let panel = SettingsPanel::create(owner.hwnd(), &strings, &fields, &initial, Theme::DARK)?;
+        let panel =
+            SettingsPanel::create(owner.hwnd(), &strings, &fields, &initial, &[], Theme::DARK)?;
 
         unsafe {
             assert!(
@@ -1877,7 +2308,8 @@ mod tests {
         }];
         let initial = vec![("theme".to_string(), "light".to_string())];
         let strings = test_strings();
-        let panel = SettingsPanel::create(owner.hwnd(), &strings, &fields, &initial, Theme::DARK)?;
+        let panel =
+            SettingsPanel::create(owner.hwnd(), &strings, &fields, &initial, &[], Theme::DARK)?;
         // SAFETY: 面板窗口句柄有效且仅在本测试线程展示窗口，不抢占前台焦点。
         unsafe {
             let _ = ShowWindow(panel.hwnd(), SW_SHOW);
@@ -1957,7 +2389,7 @@ mod tests {
             },
         ];
         let strings = test_strings();
-        let panel = SettingsPanel::create(owner.hwnd(), &strings, &fields, &[], Theme::DARK)?;
+        let panel = SettingsPanel::create(owner.hwnd(), &strings, &fields, &[], &[], Theme::DARK)?;
 
         // SAFETY: 面板窗口有效且 state 在 Drop 前由 GWLP_USERDATA 持有。
         let state = unsafe {
