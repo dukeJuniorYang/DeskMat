@@ -123,7 +123,7 @@
 | C1.1 清单 schema 版本 | `manifest_version` + `MANIFEST_SCHEMA_VERSION`，拒绝未知版本 | shell 原始 JSON DTO 解析补全 |
 | C1.2 必填字段校验 | `validate` 汇总缺失字段逐项列出 | shell 缺字段解析补全 |
 | C2.1 权限集中检查点 | `PermissionAuthorizer::authorize` 唯一端口；shell `HostPluginContext` 四个对外能力转发点（notify/badge/progress/preview.actions）均经 `allowed` 判定，无私自绕过路径 | 授权入口编排方法随 R2 UI 弹窗接入 |
-| C2.2 未授权拒绝 | 未声明 / 未授予判定 `PermissionDecision::Denied`；跨边界按 ADR-0007 best-effort 空操作，不回 guest 错误，插件不崩溃 | 真实 guest 未授权调用路径复测随运行时接线 |
+| C2.2 未授权拒绝 | 未声明 / 未授予判定 `PermissionDecision::Denied`；跨边界按 ADR-0007 best-effort 空操作，不回 guest 错误，插件不崩溃；组件路径真实 Rust guest 在拒绝模式复测：通知 / 徽标不落地、不 trap，私有存储豁免能力门仍可往返 | 授权弹窗 / 撤销联动随 R2 UI |
 | C2.3 拒绝不重复弹窗 | `PermissionState::Denied` 粘性，`deny` 后直接拒绝、不再询问 | 弹窗触发随 UI 接入 |
 | C2.4 权限可撤销 | `revoke` 立即清除状态、回到 Unknown；上下文转发器 `revoke` 委托就位 | 撤销后即时生效联动随 UI / 运行时 |
 | C3.1 钩子齐全 | `Plugin` trait 含 activate/deactivate/on_suspend/on_resume/on_config_changed/on_theme_changed；注册表已提供次要钩子批量派发与 `ThemeChanged` 事件联动；App 状态机启动进入 Running、监听 `WM_POWERBROADCAST` 在挂起/恢复转换时触发 `on_suspend`/`on_resume`；WASM 侧已转发 `on_suspend` / `on_resume` / `on_config_changed` / `on_theme_changed` 到 guest 可选导出（缺导出空操作、陷阱归 `Error::Plugin`、配置变更带 presence 位编码），WAT 与生产适配器端到端单测覆盖 | — |
@@ -135,7 +135,7 @@
 | D3.1 配置带版本号 | `VersionedConfig.version` + 文件信封 `configVersion` | 后续 v2 版本演进 |
 | D3.3 迁移失败可回退 | 工作副本迁移、失败不改原值；shell 回退空默认、不覆写原文件 | 损坏 JSON `.bak` 由 D6.2 兜底 |
 | D4.1 变更可订阅（1s SLA） | `ConfigStore::subscribe` + 同步推送；`spawn_config_pump` 登记到 `ThreadBackgroundRegistry`，10ms 轮询订阅写入 `ConfigInbox` 后经 `UiDispatcher::post` 唤醒消息循环，UI 线程排空派发 `on_config_changed`；App Drop 统一 `shutdown(BACKGROUND_COLLECT_BUDGET)` 取消 + 超时回收；shell 单测覆盖替身端到端 1 秒 SLA、真实 Win32 窗口延迟观测（实测 ≤1ms）与 256 条高频变更按序 1 秒 SLA 压测（实测约 11ms）；单实例 `--set-config key=value` 手动写入通路已在真实 `deskmat.exe` 进程冒烟（`theme=light`，日志 `waited_ms=1`、`plugins=1`，插件钩子落盘 `theme=ok`）；R2 最小原生设置面板（右键打开、按 schema 生成控件）保存复用同一写入/泵/派发链路，真实进程冒烟三项配置落盘且插件存储落盘 `ok` | — |
-| D5.1 物理隔离 | 命名空间 + `FilePluginStorage` 目录隔离 | 真实跨目录读取验证随插件运行时 |
+| D5.1 物理隔离 | 命名空间 + `FilePluginStorage` 目录隔离；API 级互不可见 + 文件系统级落位断言（clock 文件只落 `clock` 目录、跨目录无该文件） | 运行时双实例存储目录隔离端到端随插件装配链路复测 |
 | D5.2 有配额 | `check_storage_quota` 50MiB + shell 写入前统计拒绝超额 | 面板级提示待 UI |
 | D5.3 卸载清理 | `cleanup_plugin_dirs` 删 `data\<id>`/`cache\<id>`，缺目录容忍 | 卸载触发动作 / 安装源目录删除待卸载流程 |
 | D6.1 损坏不崩溃 | `load_with_recovery` 回退 + 原生 `message_box` 提示 | 设置面板级 UI 集成待界面层 |
