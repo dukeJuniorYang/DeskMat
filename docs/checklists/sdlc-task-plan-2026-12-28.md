@@ -34,7 +34,7 @@
 - `[x]` 技术约束：Rust 工作区、Windows 11 22H2+、本地配置与私有存储、WASM L1 插件；v0.1 仅 Rust 插件。
 - `[x]` MVP 与优先级：框架清单 P0~P7 分级，不可豁免项为 A1.3 插件隔离、F2 线程安全、B3.4 强杀无残留。
 - `[~]` 非功能指标成文：线程安全已收口；崩溃隔离决策就位；性能（冷启动 P90、空闲内存）、体积、兼容（系统版本）、离线、并发的可量化阈值待固化为门禁口径（挂阶段 6 / R3）。
-- `[ ]` 风险清单更新：组件模型工具链成熟度、WASM 隔离深度、自托管流水线依赖（#28 hostGroupID）作为显式风险登记与缓解。
+- `[~]` 风险清单更新：组件模型工具链成熟度、WASM 隔离深度、自托管流水线依赖（#28 已缓解：agent `deskmat-windows` 注册在线）作为显式风险登记与缓解。
 
 ## 阶段 1 · 架构设计
 
@@ -76,7 +76,7 @@
 - `[x]` 代码质量：rustfmt、`clippy -D warnings`、`missing_docs = "deny"`、`cargo doc` 无警告、公开 API 基线比对（H1.1/H1.2/H2.1）。
 - `[x]` 工程入口：`xtask` 统一 `gate`/`gate-core`/`api`/`deps`/`boundary`/`features`，子进程环境剥离；`dist`/`installer`/`sign` 为预留占位（H3.1）。
 - `[x]` 日志与配置：tracing 门面 + JSONL 落盘轮转；配置 schema 校验；测试目录与 feature 组合（no-default/all-features）门禁。
-- `[ ]` Windows 全量构建 CI：自托管 agent 注册（#28 需 `hostGroupID`），流水线实跑 API 比对、失败阻断、全量构建（H2.2/H4.1/H4.2，挂 R3）。
+- `[~]` Windows 全量构建 CI：自托管 agent（`deskmat-windows`）已注册在线、阶段已启用；待流水线首次实跑确认 API 比对、失败阻断、全量构建（H2.2/H4.1/H4.2，挂 R3）。
 - `[~]` 基线命令骨架：`coverage` / `perf` / `size` 预留命令本地可跑退出成功，阈值固化为 xtask 常量（core 覆盖 ≥80%、冷启动 P90 ≤500ms、空闲 ≤80MiB、体积 +10%）；采集工具 / 进程采样 / 体积基线快照接 CI 前不阻塞开发（G2.1/G6.1/G6.2/H6.1）。
 
 ## 阶段 5 · 迭代功能实现（垂直切片）

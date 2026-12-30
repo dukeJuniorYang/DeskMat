@@ -94,7 +94,7 @@ E1 日志 ──> E3 结构化字段 ──> E4 性能埋点
 - [x] **A5.1** 可选模块有 feature
   - 验收：托盘 / 自动更新 / 遥测各自有 cargo feature，`--no-default-features` 可编译通过（shell crate 定义 `tray`（默认开启）/ `auto-update` / `telemetry`；`src/optional/` 下对应 feature 门控模块，预留装配点；no-default、all-features、auto-update+telemetry 最小组合本地均编译通过）
 - [x] **A5.2** feature 组合有 CI 覆盖
-  - 验收：CI 中至少跑一遍最小 feature 组合（`cargo xtask features` 跑 no-default 与 all-features 构建；GitHub Windows 流水线已接入；Gitee 自托管 Windows 阶段启用后同一 xtask 子命令执行，见 #28）
+  - 验收：CI 中至少跑一遍最小 feature 组合（`cargo xtask features` 跑 no-default 与 all-features 构建；GitHub Windows 流水线已接入；Gitee 自托管 Windows 阶段 `deskmat-windows` 已启用同一 xtask 子命令执行，见 #28）
 
 ---
 
@@ -417,8 +417,8 @@ E1 日志 ──> E3 结构化字段 ──> E4 性能埋点
 ### H4 CI 门禁（P5）
 
 - [~] **H4.1** 必要步骤齐全
-  - 验收：CI 包含 fmt / clippy / test / deny / doc / public-api 六项。GitHub 侧见 `.github/workflows/ci.yml`；Gitee 侧见 `.gitee/workflows/ci.yml`（Linux 公共 runner 跑 core 范围门禁；全量构建待 Windows 自托管 agent）。待流水线实跑确认。
-  - **#28 阻塞点**：Gitee Windows 自托管 agent 尚未注册。真实 `hostGroupID` 与一次性注册令牌（labelId/token/sign/timestamp）只能在 Gitee Go 控制台网页登录后生成，headless CLI/API 无法自取；agent 仓库 `gitee.com/gitee-go/agent-all` 暂未公开。本机当前无任何 Gitee agent（PATH / 服务 / 目录均无）。解除路径：控制台新建主机组并关联本仓库 → 复制命令逐台添加到本机 → 替换 `.gitee/workflows/ci.yml` 占位 `hostGroupID` 并取消 `windows-full-build` 阶段注释。
+  - 验收：CI 包含 fmt / clippy / test / deny / doc / public-api 六项。GitHub 侧见 `.github/workflows/ci.yml`；Gitee 侧见 `.gitee/workflows/ci.yml`（Linux 公共 runner 跑 core 范围门禁；Windows 全量构建挂自托管 agent `deskmat-windows`）。待首次流水线实跑确认。
+  - **#28 状态**：Windows 自托管 agent 已在本机注册在线（runner 1.2.5，主机组 `deskmat-windows`，后台进程），`.gitee/workflows/ci.yml` 的 `windows-full-build` 阶段已启用、占位已替换；剩余待首次实跑确认调度到本机与全量步骤执行。agent 开机自启 / 服务化注册待补。
 - [~] **H4.2** 任一失败即阻断
   - 验收：上述任一项失败，CI 状态为失败（各步骤以非零退出码返回，待流水线实跑确认）
 

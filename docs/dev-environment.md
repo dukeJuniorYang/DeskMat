@@ -28,12 +28,12 @@
 | `just` | 1.60.0 | 可选，任务入口；当前仓库无 justfile，链路未使用 |
 | `cargo-nextest` | 0.9.154 | 可选，测试运行器；当前链路使用 `cargo test` |
 
-> 未安装：`cargo-insta`（快照测试）、`sccache`（编译缓存）、**Gitee Go 自托管 agent**。
+> 未安装：`cargo-insta`（快照测试）、`sccache`（编译缓存）。
 > L1 fixture 构建所需 `wasm32-wasip2` target 已经 `rustup target add wasm32-wasip2` 安装。
 > 需要时执行 `cargo install cargo-insta` / `cargo install sccache`。
-> Gitee Go agent 无离线自注册途径：主机组标识与一次性注册命令只能在 Gitee Go 控制台网页生成
-> （见 `.gitee/workflows/ci.yml` 注释块与 README「CI 分工」），当前流水线 `windows-full-build`
-> 阶段保持注释。
+> Gitee Go 自托管 agent 已在本机注册在线（runner 1.2.5，目录 `C:\Users\Administrator\gitee-go-runner`，
+> 主机组 `deskmat-windows`），`.gitee/workflows/ci.yml` 的 `windows-full-build` 阶段已启用；agent 当前
+> 为后台进程，开机自启 / 服务化注册待补。
 > 注：本机从源码编译较慢，`cargo-nextest` 约 15 分钟、`just` 约 6 分钟、`cargo-deny` 约 5 分钟。
 
 ---

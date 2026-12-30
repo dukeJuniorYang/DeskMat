@@ -140,13 +140,10 @@ cargo deny check
   core 单测、core 文档、deny、依赖白名单、分层边界、API 基线，统一经 `cargo xtask gate-core`）。
   流水线定义见 `.gitee/workflows/ci.yml`。
 - **全量工作区构建 + Win32 集成测试**：依赖 MSVC + Windows SDK，Linux runner 跑不了。
-  需要在一台 Windows 主机上注册 Gitee Go 自托管 agent，并启用当前注释掉的
-  `windows-full-build` 阶段。
-  - 启用前置（需网页登录态，headless CLI / API 无法自取）：Gitee Go 控制台「主机管理」新建
-    主机组并关联本仓库，记录主机组标识（`hostGroupID`）；Windows 主机走「命令逐台添加」，
-    在本机执行控制台生成的一次性注册命令（令牌约 9 分 20 秒过期）；再把占位 `hostGroupID`
-    替换为真实标识并取消阶段注释。agent 仓库暂未公开，无离线自注册途径。
-  - 接入后阶段内统一跑 `cargo xtask gate`，等价分步命令见该文件注释块。
+  已在本机注册 Gitee Go 自托管 agent（主机组 `deskmat-windows`，runner 1.2.5），
+  `windows-full-build` 阶段已启用，阶段内统一跑 `cargo xtask gate`，等价分步命令见该文件注释块。
+  - 接入记录：控制台「主机管理」新建主机组并关联本仓库；Windows 主机经「命令逐台添加」，
+    在本机执行一次性注册命令（令牌约 9 分 20 秒过期）完成入库；agent 为后台进程，开机自启待补。
 - GitHub Actions 版本见 `.github/workflows/ci.yml`，仅供 GitHub 使用。
 
 ## 项目约定

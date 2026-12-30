@@ -4,8 +4,8 @@
 # - 本文件是版本受控的流水线定义，导入 Gitee Go 控制台后生效；Gitee Go 不读取
 #   GitHub Actions 格式，.github/workflows/ci.yml 仅供 GitHub 使用。
 # - Gitee 公共 runner 为 Linux 环境，且本项目平台层/shell 层无 Win32 目标隔离，
-#   只能编译 core 范围的门禁；全量工作区构建与 Win32 集成测试需要 Windows 自托管 agent，
-#   见末尾“Windows 全量构建”阶段（当前未启用）。
+#   只能编译 core 范围的门禁；全量工作区构建与 Win32 集成测试调度到本机 Windows
+#   自托管 agent（主机组 deskmat-windows），见末尾“Windows 全量构建”阶段。
 # - 触发：push / PR 到 main、master、deskmat-rust 分支。
 
 version: '1.0'
@@ -77,32 +77,26 @@ stages:
             cargo xtask gate-core
 
   # 全量工作区构建与 Win32 集成测试依赖 MSVC + Windows SDK，无法在 Linux 公共 runner 上运行。
-  # 本阶段当前保持注释，启用前必须先在 Gitee Go 控制台完成以下前置（均需网页登录态，headless
-  # CLI / API 无法自取注册令牌与主机组标识；agent 仓库 gitee.com/gitee-go/agent-all 暂未公开）：
-  #
-  #   1. 登录 Gitee Go 控制台 → 企业/组织（或个人）管理后台「功能设置 → 主机管理」，新建主机组；
-  #      把本仓库 futbyte/DeskMat 关联到该主机组，记录其「主机组标识 / labelId」即 hostGroupID。
-  #   2. Windows 主机不支持文件批量导入，需在控制台「通过命令逐台添加」，复制一次性注册命令
-  #      （labelId / token / sign / timestamp，约 9 分 20 秒过期），在待接入的 Windows 本机执行；
-  #      agent 成功注册后自动入库。
-  #   3. 把下方 hostGroupID 占位 `windows-self-hosted` 替换为真实主机组标识，取消整段注释。
-  #
-  # 前置已具备：该 Windows 主机已装 MSVC Build Tools + Windows SDK、Rust stable/nightly（含
+  # 本阶段调度到 Gitee Go 自托管主机组 `deskmat-windows`（本机 Windows agent，runner 1.2.5）。
+  # 接入前置（已完成，留存备查）：控制台「主机管理」新建主机组并关联本仓库 futbyte/DeskMat；
+  # Windows 主机经「通过命令逐台添加」生成一次性注册命令（labelId/token/sign/timestamp，
+  # 约 9 分 20 秒过期），在本机执行后 agent 注册入库并心跳在线。
+  # 前置工具链：该 Windows 主机已装 MSVC Build Tools + Windows SDK、Rust stable/nightly（含
   # rustfmt / clippy 组件）、cargo-deny、cargo-public-api、cargo-component 0.21.1 与
   # wasm32-wasip2 target（见 docs/dev-environment.md），agent 步骤内可直接跑统一门禁。
   #
-  # - stage:
-  #     name: windows-full-build
-  #     displayName: Windows 全量构建（自托管 agent）
-  #     strategy: fast
-  #     trigger: auto
-  #     steps:
-  #       - step: shell@agent
-  #         name: windows-full-gate
-  #         displayName: 全量门禁（fmt/clippy/test/doc/deny/API/依赖/特性）
-  #         hostGroupID: windows-self-hosted
-  #         script: |
-  #           cargo xtask gate
+  - stage:
+      name: windows-full-build
+      displayName: Windows 全量构建（自托管 agent）
+      strategy: fast
+      trigger: auto
+      steps:
+        - step: shell@agent
+          name: windows-full-gate
+          displayName: 全量门禁（fmt/clippy/test/doc/deny/API/依赖/特性）
+          hostGroupID: deskmat-windows
+          script: |
+            cargo xtask gate
   #
   # 等价的分步命令（xtask 不可用时兜底）：
   #   cargo xtask fixtures
