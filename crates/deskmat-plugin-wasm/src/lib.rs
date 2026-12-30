@@ -12,7 +12,7 @@
 use deskmat_core::bus::AppEvent;
 use deskmat_core::config::ConfigChange;
 use deskmat_core::error::Error as CoreError;
-use deskmat_core::plugin::{Manifest, Plugin, PluginContext};
+use deskmat_core::plugin::{Manifest, Plugin, PluginContext, HOOK_TIMEOUT};
 use std::any::Any;
 use wasmtime::{
     Caller, Config, Engine, Extern, Instance, Linker, Memory, Store, StoreLimits,
@@ -47,6 +47,12 @@ pub struct RuntimeLimits {
     pub fuel_per_call: u64,
     /// 单个线性内存允许增长到的最大字节数；`None` 不限制。
     pub max_memory_bytes: Option<usize>,
+    /// 单次钩子调用的墙钟超时预算（C3.2，对齐 core [`HOOK_TIMEOUT`]）。
+    ///
+    /// 与燃料 / epoch 互补：燃料约束确定性步数，epoch 是外部主动中断通路，本字段是墙钟
+    /// 口径上限。当前强制打断由燃料耗尽与 epoch 中断收敛；按墙钟预算主动触发看门狗中断
+    /// 随 F3 调度模型接线，本字段供看门狗与超时观测对照使用。
+    pub hook_timeout: std::time::Duration,
 }
 
 impl Default for RuntimeLimits {
@@ -54,6 +60,7 @@ impl Default for RuntimeLimits {
         Self {
             fuel_per_call: FUEL_BUDGET,
             max_memory_bytes: Some(DEFAULT_MAX_MEMORY_BYTES),
+            hook_timeout: HOOK_TIMEOUT,
         }
     }
 }
@@ -1251,6 +1258,7 @@ mod tests {
         let limits = RuntimeLimits {
             fuel_per_call: FUEL_BUDGET,
             max_memory_bytes: Some(64 * 1024),
+            ..RuntimeLimits::default()
         };
         let runtime = WasmRuntime::with_limits(limits)?;
         let wat = r#"
@@ -1326,6 +1334,7 @@ mod tests {
         let limits = RuntimeLimits {
             fuel_per_call: FUEL_BUDGET,
             max_memory_bytes: Some(2 * 64 * 1024),
+            ..RuntimeLimits::default()
         };
         let runtime = WasmRuntime::with_limits(limits)?;
         let wat = r#"
@@ -1403,6 +1412,7 @@ mod tests {
         let limits = RuntimeLimits {
             fuel_per_call: FUEL_BUDGET,
             max_memory_bytes: Some(2 * 64 * 1024),
+            ..RuntimeLimits::default()
         };
         let runtime = WasmRuntime::with_limits(limits)?;
         let wat = r#"
@@ -1501,6 +1511,7 @@ mod tests {
         let limits = RuntimeLimits {
             fuel_per_call: u64::MAX,
             max_memory_bytes: Some(64 * 1024),
+            ..RuntimeLimits::default()
         };
         let runtime = Arc::new(WasmRuntime::with_limits(limits)?);
         let wat = r#"

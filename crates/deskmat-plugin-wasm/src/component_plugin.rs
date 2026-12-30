@@ -675,6 +675,7 @@ mod tests {
         let limits = RuntimeLimits {
             fuel_per_call: u64::MAX,
             max_memory_bytes: Some(2 * 1024 * 1024),
+            ..RuntimeLimits::default()
         };
         let runtime = ComponentRuntime::with_limits(limits)?;
         let mut plugin = runtime.load(
@@ -851,6 +852,86 @@ mod tests {
         );
 
         // 健康实例：装配与激活均成功，独立 Store 未被故障实例污染。
+        assert_eq!(healthy_results.len(), HEALTHY_COUNT);
+        for result in &healthy_results {
+            let ok = match result {
+                Ok(inner) => inner.is_ok(),
+                Err(_) => false,
+            };
+            assert!(ok, "并发下健康实例装配 / 激活不应失败: {result:?}");
+        }
+        Ok(())
+    }
+
+    /// 超时（卡死）实例与健康实例并发：死循环 guest 燃料耗尽归类为 [`CoreError::Timeout`]，
+    /// 且不影响同引擎健康实例的装配 / 激活；独立 Store 隔离在 Timeout 场景下成立。
+    /// 产物缺失时跳过。
+    #[test]
+    fn concurrent_timeout_guest_does_not_pollute_healthy_instances() -> wasmtime::Result<()> {
+        let healthy_path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tests/fixtures/guest-hello/target/wasm32-wasip2/debug/guest_hello.wasm"
+        );
+        let loop_path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tests/fixtures/guest-loop/target/wasm32-wasip2/debug/guest_loop.wasm"
+        );
+        if std::fs::metadata(healthy_path).is_err() || std::fs::metadata(loop_path).is_err() {
+            eprintln!("skip: healthy/loop guest fixtures not built");
+            return Ok(());
+        }
+        let healthy_bytes = std::fs::read(healthy_path)?;
+        let loop_bytes = std::fs::read(loop_path)?;
+
+        const HEALTHY_COUNT: usize = 3;
+        let runtime = &ComponentRuntime::new()?;
+
+        let (healthy_results, loop_result) = std::thread::scope(|scope| {
+            let mut healthy_handles = Vec::with_capacity(HEALTHY_COUNT);
+            for _ in 0..HEALTHY_COUNT {
+                let healthy_bytes = &healthy_bytes;
+                let handle = scope.spawn(move || -> wasmtime::Result<deskmat_core::Result<()>> {
+                    let mut plugin = runtime.load(
+                        Manifest::new("hello", "组件样例", "1.0.0", "icon.png"),
+                        healthy_bytes,
+                    )?;
+                    let mut ctx = FakePluginContext::new();
+                    Ok(plugin.activate(&mut ctx))
+                });
+                healthy_handles.push(handle);
+            }
+
+            let loop_handle = scope.spawn(move || -> wasmtime::Result<deskmat_core::Result<()>> {
+                let mut plugin = runtime.load(
+                    Manifest::new("loop", "死循环组件", "1.0.0", "icon.png"),
+                    &loop_bytes,
+                )?;
+                let mut ctx = FakePluginContext::new();
+                Ok(plugin.activate(&mut ctx))
+            });
+
+            let healthy: Vec<wasmtime::Result<deskmat_core::Result<()>>> = healthy_handles
+                .into_iter()
+                .map(|handle| {
+                    handle
+                        .join()
+                        .unwrap_or_else(|_| Err(wasmtime::Error::msg("健康实例线程 join 失败")))
+                })
+                .collect();
+            let timed_out = loop_handle
+                .join()
+                .unwrap_or_else(|_| Err(wasmtime::Error::msg("超时实例线程 join 失败")));
+            (healthy, timed_out)
+        });
+
+        // 死循环实例：并发下收敛为超时，错误不传染主线程或健康实例。
+        let loop_is_timeout = matches!(loop_result, Ok(Err(CoreError::Timeout(_))));
+        assert!(
+            loop_is_timeout,
+            "并发死循环 guest 必须收敛为超时: {loop_result:?}"
+        );
+
+        // 健康实例：装配与激活均成功，独立 Store 未被卡死实例污染。
         assert_eq!(healthy_results.len(), HEALTHY_COUNT);
         for result in &healthy_results {
             let ok = match result {

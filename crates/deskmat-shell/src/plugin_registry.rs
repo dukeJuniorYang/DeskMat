@@ -11,7 +11,7 @@ use deskmat_core::config::ConfigChange;
 use deskmat_core::permission::MemoryAuthorizer;
 use deskmat_core::plugin::{
     HookFailure, HookFailureCategory, LoadFailure, LoadReport, Manifest, Plugin, PluginContext,
-    PluginHook, StorageNamespace,
+    PluginHook, StorageNamespace, HOOK_TIMEOUT,
 };
 
 use crate::plugin_context::HostPluginContext;
@@ -59,12 +59,16 @@ fn record_hook_timing(
     start: std::time::Instant,
     result: &deskmat_core::Result<()>,
 ) {
-    let elapsed_ms = start.elapsed().as_millis() as u64;
+    let elapsed = start.elapsed();
+    let elapsed_ms = elapsed.as_millis() as u64;
+    // 墙钟预算对照（C3.2）：仅作观测标记；强制打断由燃料耗尽 / epoch 中断在运行时边界收敛。
+    let timed_out = elapsed >= HOOK_TIMEOUT;
     match result {
         Ok(()) => tracing::debug!(
             plugin = plugin_id,
             hook = hook.as_str(),
             elapsed_ms,
+            timed_out,
             "插件钩子执行完成"
         ),
         Err(err) => tracing::debug!(
@@ -72,6 +76,7 @@ fn record_hook_timing(
             hook = hook.as_str(),
             category = HookFailureCategory::from_error(err).as_str(),
             elapsed_ms,
+            timed_out,
             error = %err,
             "插件钩子执行失败"
         ),
