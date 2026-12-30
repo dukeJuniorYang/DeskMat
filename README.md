@@ -179,3 +179,5 @@ cargo deny check
 本仓库为**源码可见、保留所有权利**的专有许可，非开源软件：公开代码仅供检视，未授予使用、修改、再分发或商业利用的权利，详见根目录 [`LICENSE`](LICENSE)。
 
 版权方为 dukeJuniorYang；商业使用、托管服务或嵌入分发须取得版权方书面授权，授权联系方式：futbyte@qq.com。
+
+第三方组件的许可证归属清单见 [`NOTICE.md`](NOTICE.md)。

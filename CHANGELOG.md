@@ -9,6 +9,7 @@
 
 - 补齐仓库元文件：`LICENSE`（源码可见、保留所有权利的专有许可）、`CONTRIBUTING.md` 贡献指南（含贡献者授权条款）、`.github/SECURITY.md` 安全策略、`.github/dependabot.yml`（cargo 与 github-actions 每周依赖更新）。
 - README 显式列出 GitHub 主远端与 Gitee 镜像双端地址；CODEOWNERS owner 统一为 GitHub 可解析账号。
+- 补齐 `NOTICE.md`：由 Cargo.lock 生成第三方组件许可证归属清单，README 许可段指向该文件。
 
 ### 新增
 
