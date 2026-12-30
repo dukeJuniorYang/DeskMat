@@ -7,6 +7,8 @@
 #   只能编译 core 范围的门禁；全量工作区构建与 Win32 集成测试调度到本机 Windows
 #   自托管 agent（主机组 deskmat-windows），见末尾“Windows 全量构建”阶段。
 # - 触发：push / PR 到 main、master、deskmat-rust 分支。
+# - 结构口径：当前控制台校验器按 stages[0].steps 直接读取，阶段项用扁平结构，
+#   不要在阶段列表项外再包一层 stage: 键（旧示例的 - stage: 包裹会被判 steps 缺失）。
 
 version: '1.0'
 name: deskmat-ci
@@ -23,58 +25,57 @@ triggers:
         - '^(main|master)$'
 
 stages:
-  - stage:
-      name: core-gate
-      displayName: Core 门禁（Linux 公共 runner）
-      # 快速失败：任一门禁不过即终止，不再继续后续步骤。
-      strategy: fast
-      trigger: auto
-      steps:
-        - step: shell@agent
-          name: setup-rust
-          displayName: 配置国内镜像并安装 Rust 工具链
-          hostGroupID: gitee-go
-          script: |
-            set -euo pipefail
+  - name: core-gate
+    displayName: Core 门禁（Linux 公共 runner）
+    # 快速失败：任一门禁不过即终止，不再继续后续步骤。
+    strategy: fast
+    trigger: auto
+    steps:
+      - step: shell@agent
+        name: setup-rust
+        displayName: 配置国内镜像并安装 Rust 工具链
+        hostGroupID: gitee-go
+        script: |
+          set -euo pipefail
 
-            # 国内 crates.io 镜像（rsproxy sparse）。
-            mkdir -p "$HOME/.cargo"
-            cat > "$HOME/.cargo/config.toml" <<'TOML'
-            [source.crates-io]
-            replace-with = 'rsproxy-sparse'
+          # 国内 crates.io 镜像（rsproxy sparse）。
+          mkdir -p "$HOME/.cargo"
+          cat > "$HOME/.cargo/config.toml" <<'TOML'
+          [source.crates-io]
+          replace-with = 'rsproxy-sparse'
 
-            [source.rsproxy]
-            registry = "https://rsproxy.cn/crates.io-index"
+          [source.rsproxy]
+          registry = "https://rsproxy.cn/crates.io-index"
 
-            [source.rsproxy-sparse]
-            registry = "sparse+https://rsproxy.cn/index/"
+          [source.rsproxy-sparse]
+          registry = "sparse+https://rsproxy.cn/index/"
 
-            [net]
-            git-fetch-with-cli = true
-            TOML
+          [net]
+          git-fetch-with-cli = true
+          TOML
 
-            # 安装 rustup（若 runner 已自带则跳过）。
-            if ! command -v cargo >/dev/null 2>&1; then
-              curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
-                | sh -s -- -y --default-toolchain stable --profile minimal
-              . "$HOME/.cargo/env"
-            fi
-
-            rustup component add rustfmt clippy
-            rustup toolchain install nightly --profile minimal
-
-            # 门禁所需的 cargo 子命令。
-            cargo install cargo-public-api --locked
-            cargo install cargo-deny --locked
-
-        - step: shell@agent
-          name: core-gate-run
-          displayName: 执行 core 范围门禁
-          hostGroupID: gitee-go
-          script: |
-            set -euo pipefail
+          # 安装 rustup（若 runner 已自带则跳过）。
+          if ! command -v cargo >/dev/null 2>&1; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
+              | sh -s -- -y --default-toolchain stable --profile minimal
             . "$HOME/.cargo/env"
-            cargo xtask gate-core
+          fi
+
+          rustup component add rustfmt clippy
+          rustup toolchain install nightly --profile minimal
+
+          # 门禁所需的 cargo 子命令。
+          cargo install cargo-public-api --locked
+          cargo install cargo-deny --locked
+
+      - step: shell@agent
+        name: core-gate-run
+        displayName: 执行 core 范围门禁
+        hostGroupID: gitee-go
+        script: |
+          set -euo pipefail
+          . "$HOME/.cargo/env"
+          cargo xtask gate-core
 
   # 全量工作区构建与 Win32 集成测试依赖 MSVC + Windows SDK，无法在 Linux 公共 runner 上运行。
   # 本阶段调度到 Gitee Go 自托管主机组 `deskmat-windows`（本机 Windows agent，runner 1.2.5）。
@@ -84,19 +85,17 @@ stages:
   # 前置工具链：该 Windows 主机已装 MSVC Build Tools + Windows SDK、Rust stable/nightly（含
   # rustfmt / clippy 组件）、cargo-deny、cargo-public-api、cargo-component 0.21.1 与
   # wasm32-wasip2 target（见 docs/dev-environment.md），agent 步骤内可直接跑统一门禁。
-  #
-  - stage:
-      name: windows-full-build
-      displayName: Windows 全量构建（自托管 agent）
-      strategy: fast
-      trigger: auto
-      steps:
-        - step: shell@agent
-          name: windows-full-gate
-          displayName: 全量门禁（fmt/clippy/test/doc/deny/API/依赖/特性）
-          hostGroupID: deskmat-windows
-          script: |
-            cargo xtask gate
+  - name: windows-full-build
+    displayName: Windows 全量构建（自托管 agent）
+    strategy: fast
+    trigger: auto
+    steps:
+      - step: shell@agent
+        name: windows-full-gate
+        displayName: 全量门禁（fmt/clippy/test/doc/deny/API/依赖/特性）
+        hostGroupID: deskmat-windows
+        script: |
+          cargo xtask gate
   #
   # 等价的分步命令（xtask 不可用时兜底）：
   #   cargo xtask fixtures
