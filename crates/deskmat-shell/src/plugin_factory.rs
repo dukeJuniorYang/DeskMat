@@ -4,6 +4,9 @@
 //! 只依赖字节 → 适配器端口，不直接接触 wasmtime；生产装配在此先按字节格式判别组件模型产物，
 //! 再分别交给组件运行时或 core-module 运行时编译实例化。测试不经过本模块，改用端口替身返回
 //! 录制适配器。
+//!
+//! 本工厂只覆盖 L1 WASM（`PluginLayer::Wasm`）；L0 声明式无代码、由宿主直接渲染，L2 面板 /
+//! L3 原生进程各自预留独立 ABI，接线前不在本工厂装配。
 
 use deskmat_core::error::Error as CoreError;
 use deskmat_core::plugin::{Manifest, Plugin};

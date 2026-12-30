@@ -491,6 +491,7 @@ impl App {
                 tracing::warn!(
                     plugin = %failure.plugin_id,
                     hook = failure.hook.as_str(),
+                    category = failure.category.as_str(),
                     error = %failure.error,
                     "插件事件/生命周期钩子失败"
                 );
@@ -532,6 +533,7 @@ impl App {
                 tracing::warn!(
                     plugin = %failure.plugin_id,
                     hook = failure.hook.as_str(),
+                    category = failure.category.as_str(),
                     key = %change.key,
                     error = %failure.error,
                     waited_ms,
@@ -549,6 +551,7 @@ impl App {
             tracing::warn!(
                 plugin = %failure.plugin_id,
                 hook = failure.hook.as_str(),
+                category = failure.category.as_str(),
                 error = %failure.error,
                 "插件挂起/恢复生命周期钩子失败"
             );
@@ -585,6 +588,7 @@ impl App {
             tracing::warn!(
                 plugin = %failure.plugin_id,
                 hook = failure.hook.as_str(),
+                category = failure.category.as_str(),
                 error = %failure.error,
                 "插件激活钩子失败"
             );
@@ -662,6 +666,7 @@ impl Drop for App {
             tracing::warn!(
                 plugin = %failure.plugin_id,
                 hook = failure.hook.as_str(),
+                category = failure.category.as_str(),
                 error = %failure.error,
                 "插件停用钩子失败"
             );

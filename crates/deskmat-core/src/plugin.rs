@@ -552,10 +552,58 @@ impl PluginHook {
 /// 决策值：5 秒。计时、中断与超时后的兜底由运行时执行层实现；core 不派生线程、不做等待。
 pub const HOOK_TIMEOUT: Duration = Duration::from_secs(5);
 
+/// 钩子失败的归类（C3.3 观测维度）。
+///
+/// 把 core 统一 [`Error`] 变体收敛为有限稳定类别，供日志 / 告警按类别聚合；纯决策枚举，
+/// 不携带 wasmtime 等引擎类型。归类口径对齐 ADR-0007：方向① guest 故障归 [`Self::Plugin`]，
+/// 卡死 / 中断归 [`Self::Timeout`]。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum HookFailureCategory {
+    /// 超时：燃料耗尽 / epoch 中断，对端线程或实例卡死。
+    Timeout,
+    /// 插件自身故障：guest 陷阱 / 未捕获异常 / 越界访问。
+    Plugin,
+    /// 状态非法：上下文未装配 / 实例处于错误状态。
+    InvalidState,
+    /// 权限不足：未声明能力或被用户拒绝。
+    PermissionDenied,
+    /// 入参非法。
+    InvalidArgument,
+    /// 其余未能细分的错误类别。
+    Other,
+}
+
+impl HookFailureCategory {
+    /// 把 core 统一错误变体映射为失败类别；未单列的变体归入 [`Self::Other`]。
+    pub fn from_error(err: &Error) -> Self {
+        match err {
+            Error::Timeout(_) => Self::Timeout,
+            Error::Plugin(_) => Self::Plugin,
+            Error::InvalidState(_) => Self::InvalidState,
+            Error::PermissionDenied(_) => Self::PermissionDenied,
+            Error::InvalidArgument(_) => Self::InvalidArgument,
+            _ => Self::Other,
+        }
+    }
+
+    /// 类别的稳定小写名称（日志 / 告警字段用，不随展示文案改动）。
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Timeout => "timeout",
+            Self::Plugin => "plugin",
+            Self::InvalidState => "invalid_state",
+            Self::PermissionDenied => "permission_denied",
+            Self::InvalidArgument => "invalid_argument",
+            Self::Other => "other",
+        }
+    }
+}
+
 /// 钩子失败记录（C3.3）。
 ///
-/// 纯决策：只携带定位所需字段——插件 id、钩子名、错误内容。执行层把本记录落到结构化日志；
-/// 本结构不接触 IO 与序列化。
+/// 纯决策：只携带定位所需字段——插件 id、钩子名、失败类别、错误内容。执行层把本记录
+/// 落到结构化日志；本结构不接触 IO 与序列化。耗时观测走日志埋点，不进本结构（既有决策）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct HookFailure {
@@ -563,17 +611,31 @@ pub struct HookFailure {
     pub plugin_id: String,
     /// 出错的生命周期钩子。
     pub hook: PluginHook,
+    /// 失败归类（由 core [`Error`] 变体映射，便于日志 / 告警按类别聚合）。
+    pub category: HookFailureCategory,
     /// 错误内容（已转成可读字符串）。
     pub error: String,
 }
 
 impl HookFailure {
-    /// 构造一条钩子失败记录。
+    /// 构造一条钩子失败记录；类别默认为 [`HookFailureCategory::Other`]（向后兼容入口）。
     pub fn new(plugin_id: impl Into<String>, hook: PluginHook, error: impl Into<String>) -> Self {
         Self {
             plugin_id: plugin_id.into(),
             hook,
+            category: HookFailureCategory::Other,
             error: error.into(),
+        }
+    }
+
+    /// 由 core 统一错误构造失败记录：类别按 [`HookFailureCategory::from_error`] 映射，
+    /// 同时保留可读错误串。注册表归集点优先使用本入口以携带失败类别。
+    pub fn from_error(plugin_id: impl Into<String>, hook: PluginHook, err: &Error) -> Self {
+        Self {
+            plugin_id: plugin_id.into(),
+            hook,
+            category: HookFailureCategory::from_error(err),
+            error: err.to_string(),
         }
     }
 }
@@ -791,6 +853,44 @@ mod tests {
         assert_eq!(failure.plugin_id, "clock");
         assert_eq!(failure.hook, PluginHook::OnResume);
         assert_eq!(failure.error, "deadlock");
+    }
+
+    #[test]
+    fn hook_failure_category_maps_error_variants() {
+        let cases = [
+            (Error::Timeout("t".into()), HookFailureCategory::Timeout),
+            (Error::Plugin("p".into()), HookFailureCategory::Plugin),
+            (
+                Error::InvalidState("s".into()),
+                HookFailureCategory::InvalidState,
+            ),
+            (
+                Error::PermissionDenied("d".into()),
+                HookFailureCategory::PermissionDenied,
+            ),
+            (
+                Error::InvalidArgument("a".into()),
+                HookFailureCategory::InvalidArgument,
+            ),
+            (Error::Config("c".into()), HookFailureCategory::Other),
+        ];
+        for (err, expected) in cases {
+            assert_eq!(HookFailureCategory::from_error(&err), expected);
+        }
+    }
+
+    #[test]
+    fn hook_failure_from_error_carries_category_and_message() {
+        let failure =
+            HookFailure::from_error("clock", PluginHook::OnEvent, &Error::Plugin("trap".into()));
+        assert_eq!(failure.plugin_id, "clock");
+        assert_eq!(failure.hook, PluginHook::OnEvent);
+        assert_eq!(failure.category, HookFailureCategory::Plugin);
+        assert!(failure.error.contains("trap"));
+
+        // 向后兼容入口默认 Other 类别。
+        let legacy = HookFailure::new("clock", PluginHook::OnResume, "deadlock");
+        assert_eq!(legacy.category, HookFailureCategory::Other);
     }
 
     #[test]

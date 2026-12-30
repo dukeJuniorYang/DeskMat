@@ -10,8 +10,8 @@ use deskmat_core::bus::AppEvent;
 use deskmat_core::config::ConfigChange;
 use deskmat_core::permission::MemoryAuthorizer;
 use deskmat_core::plugin::{
-    HookFailure, LoadFailure, LoadReport, Manifest, Plugin, PluginContext, PluginHook,
-    StorageNamespace,
+    HookFailure, HookFailureCategory, LoadFailure, LoadReport, Manifest, Plugin, PluginContext,
+    PluginHook, StorageNamespace,
 };
 
 use crate::plugin_context::HostPluginContext;
@@ -21,6 +21,10 @@ use crate::plugin_storage::FilePluginStorage;
 ///
 /// 生产实现为持有复用 `WasmRuntime` 的 WASM 适配器工厂；测试替身返回录制适配器。注册表只
 /// 依赖本端口，不直接接触 wasmtime 与模块字节格式。
+///
+/// 分层归属（对应 `PluginLayer`）：本端口当前只服务 L1 WASM；L0 声明式无代码、不走适配器，
+/// 由宿主直接渲染；L2 面板 / L3 原生进程预留各自工厂 ABI（WebView2 通信、命名管道 JSON-RPC），
+/// 接线前不在本端口装配。
 pub trait PluginAdapterFactory: Send {
     /// 由清单与模块字节构造适配器；构造失败返回 core 统一错误。
     fn build(&self, manifest: &Manifest, bytes: &[u8]) -> deskmat_core::Result<Box<dyn Plugin>>;
@@ -66,6 +70,7 @@ fn record_hook_timing(
         Err(err) => tracing::debug!(
             plugin = plugin_id,
             hook = hook.as_str(),
+            category = HookFailureCategory::from_error(err).as_str(),
             elapsed_ms,
             error = %err,
             "插件钩子执行失败"
@@ -274,10 +279,10 @@ impl PluginRegistry {
             record_hook_timing(entry.id(), PluginHook::Activate, start, &result);
             record_load_to_activate(entry.id(), entry.loaded_at, &result);
             if let Err(err) = result {
-                failures.push(HookFailure::new(
+                failures.push(HookFailure::from_error(
                     entry.id().to_string(),
                     PluginHook::Activate,
-                    err.to_string(),
+                    &err,
                 ));
             }
         }
@@ -298,10 +303,10 @@ impl PluginRegistry {
         record_load_to_activate(entry.id(), entry.loaded_at, &result);
         match result {
             Ok(()) => None,
-            Err(err) => Some(HookFailure::new(
+            Err(err) => Some(HookFailure::from_error(
                 entry.id().to_string(),
                 PluginHook::Activate,
-                err.to_string(),
+                &err,
             )),
         }
     }
@@ -319,10 +324,10 @@ impl PluginRegistry {
             let result = adapter.deactivate();
             record_hook_timing(entry.id(), PluginHook::Deactivate, start, &result);
             if let Err(err) = result {
-                failures.push(HookFailure::new(
+                failures.push(HookFailure::from_error(
                     entry.id().to_string(),
                     PluginHook::Deactivate,
-                    err.to_string(),
+                    &err,
                 ));
             }
         }
@@ -377,7 +382,7 @@ impl PluginRegistry {
             let result = call(adapter.as_mut());
             record_hook_timing(&plugin_id, hook, start, &result);
             if let Err(err) = result {
-                failures.push(HookFailure::new(plugin_id, hook, err.to_string()));
+                failures.push(HookFailure::from_error(plugin_id, hook, &err));
             }
         }
         failures
@@ -435,10 +440,10 @@ impl PluginRegistry {
         let result = adapter.on_app_event(event);
         record_hook_timing(entry.id(), PluginHook::OnEvent, start, &result);
         if let Err(err) = result {
-            failures.push(HookFailure::new(
+            failures.push(HookFailure::from_error(
                 entry.id().to_string(),
                 PluginHook::OnEvent,
-                err.to_string(),
+                &err,
             ));
         }
     }

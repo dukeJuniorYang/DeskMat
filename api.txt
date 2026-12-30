@@ -14,6 +14,7 @@
 #[non_exhaustive] pub enum deskmat_core::log::FieldValue
 #[non_exhaustive] pub enum deskmat_core::log::Level
 #[non_exhaustive] pub enum deskmat_core::plugin::CompatibilityStatus
+#[non_exhaustive] pub enum deskmat_core::plugin::HookFailureCategory
 #[non_exhaustive] pub enum deskmat_core::plugin::LoadOutcome
 #[non_exhaustive] pub enum deskmat_core::plugin::PluginHook
 #[non_exhaustive] pub enum deskmat_core::plugin::PluginLayer
@@ -115,6 +116,7 @@ impl deskmat_core::permission::PermissionDecision
 impl deskmat_core::plugin::CompatibilityStatus
 impl deskmat_core::plugin::EngineRequirement
 impl deskmat_core::plugin::HookFailure
+impl deskmat_core::plugin::HookFailureCategory
 impl deskmat_core::plugin::LoadFailure
 impl deskmat_core::plugin::LoadReport
 impl deskmat_core::plugin::Manifest
@@ -427,9 +429,16 @@ pub deskmat_core::plugin::CompatibilityStatus::Compatible
 pub deskmat_core::plugin::CompatibilityStatus::HostTooOld
 pub deskmat_core::plugin::CompatibilityStatus::ManifestInvalid
 pub deskmat_core::plugin::EngineRequirement::deskmat: alloc::string::String
+pub deskmat_core::plugin::HookFailure::category: deskmat_core::plugin::HookFailureCategory
 pub deskmat_core::plugin::HookFailure::error: alloc::string::String
 pub deskmat_core::plugin::HookFailure::hook: deskmat_core::plugin::PluginHook
 pub deskmat_core::plugin::HookFailure::plugin_id: alloc::string::String
+pub deskmat_core::plugin::HookFailureCategory::InvalidArgument
+pub deskmat_core::plugin::HookFailureCategory::InvalidState
+pub deskmat_core::plugin::HookFailureCategory::Other
+pub deskmat_core::plugin::HookFailureCategory::PermissionDenied
+pub deskmat_core::plugin::HookFailureCategory::Plugin
+pub deskmat_core::plugin::HookFailureCategory::Timeout
 pub deskmat_core::plugin::LoadFailure::issues: alloc::vec::Vec<alloc::string::String>
 pub deskmat_core::plugin::LoadFailure::plugin_id: core::option::Option<alloc::string::String>
 pub deskmat_core::plugin::LoadFailure::source: alloc::string::String
@@ -818,7 +827,10 @@ pub fn deskmat_core::plugin::CompatibilityStatus::as_str(self) -> &'static str
 pub fn deskmat_core::plugin::CompatibilityStatus::reason(self) -> &'static str
 pub fn deskmat_core::plugin::CompatibilityStatus::usable(self) -> bool
 pub fn deskmat_core::plugin::EngineRequirement::new(impl core::convert::Into<alloc::string::String>) -> Self
+pub fn deskmat_core::plugin::HookFailure::from_error(impl core::convert::Into<alloc::string::String>, deskmat_core::plugin::PluginHook, &deskmat_core::error::Error) -> Self
 pub fn deskmat_core::plugin::HookFailure::new(impl core::convert::Into<alloc::string::String>, deskmat_core::plugin::PluginHook, impl core::convert::Into<alloc::string::String>) -> Self
+pub fn deskmat_core::plugin::HookFailureCategory::as_str(self) -> &'static str
+pub fn deskmat_core::plugin::HookFailureCategory::from_error(&deskmat_core::error::Error) -> Self
 pub fn deskmat_core::plugin::LoadFailure::new(impl core::convert::Into<alloc::string::String>, core::option::Option<alloc::string::String>, alloc::vec::Vec<alloc::string::String>) -> Self
 pub fn deskmat_core::plugin::LoadReport::failed_count(&self) -> usize
 pub fn deskmat_core::plugin::LoadReport::has_failures(&self) -> bool
