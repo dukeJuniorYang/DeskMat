@@ -20,6 +20,7 @@ mod plugin_factory;
 mod plugin_loader;
 mod plugin_registry;
 mod plugin_storage;
+mod scheduler;
 
 use deskmat_core::config::{ConfigStore, ValidatingConfigStore};
 use deskmat_core::crash::CrashTracker;

@@ -13,6 +13,7 @@
 
 ### 新增
 
+- **shell（周期任务调度器）**：落地 core `Scheduler` 端口的真实实现 `ThreadScheduler`——单一定时器线程 + mpsc 命令通道，register/cancel 经命令投递，到点串行触发；接入 App 生命周期（build 构造、Drop 关闭线程），预留 `scheduler_mut()` 供插件激活注册 / 停用取消接线。覆盖 core `scheduler_contract`，并补周期重复触发、取消后停止、多任务独立计数、零间隔拒绝单测。调度闭包在调度线程执行，落界面须经 `UiDispatcher` 回投 UI 线程；插件侧激活/停用联动随适配器接线。
 - **core（后台回收决策下沉）**：`BackgroundCloseReport` 补纯构造函数 `from_records(records)`，由记录中 `Abandoned` 结果统一推导 `abandoned` 清单与 `succeeded` 标志；`BackgroundState` 补 `is_terminal()` 终态判定（`Joined`/`Abandoned`）。shell 真实注册表与 core 替身复用同一推导口径，不再各自实现；补空记录 / Completed/Cancelled / 仅 Abandoned / 终态判定 4 组纯函数断言。线程派生与超时强制中断仍归平台层 / F3，core 不引入线程、句柄或强断。core 155 项单测与全量 gate 通过，core API 基线 1092 符号。
 - **plugin-wasm（类型桥接真实 guest 探针）**：新增独立 fixture `tests/fixtures/guest-bridge`（独立 workspace、独立世界 `deskmat:bridge-spike`，不污染生产 `deskmat:l1` 契约）。`bridge` 为 guest 导入（宿主回传录制），`probe` 为 guest 导出（宿主触发）；真实 Rust guest 经 cargo-component / wit-bindgen 覆盖 `string` / `list<string>` / record / variant / `option<string>` / enum / flags / `result<string,string>` 八类正常往返。宿主测试态经独立 `bindgen!` 指向本 fixture 的 `wit/`，装配后调用各 `probe-*`，对照宿主录制值与返回值无损；产物缺失时测试跳过。手写 WAT 正常往返探针待后续移除，仅保留非法输入 / 越界判别值 / 陷阱探针。
 - **core / shell（主题偏好覆盖）**：core 新增 `ThemePreference`（`auto`/`light`/`dark`，含 `parse` / `as_str` / `apply_to` 纯决策与单测）；`auto` 保留系统 mode，手动 `light`/`dark` 仅覆盖 mode，accent 与高对比标记沿用系统。shell schema `theme` 枚举扩为 `auto/light/dark`（默认 `auto`）；App 装配叠加偏好得到有效主题，主题刷新按有效主题快照比对，配置 `theme` 变更后更新偏好并重刷主栏与面板。运行中系统主题变更仅在 `auto` 下回刷，手动覆盖后不跟随系统。

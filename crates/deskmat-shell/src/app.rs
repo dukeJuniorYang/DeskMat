@@ -26,6 +26,7 @@ use crate::config_pump::{spawn_config_pump, ConfigInbox};
 use crate::i18n::{Locale, Messages};
 use crate::plugin_context::NullPluginContext;
 use crate::plugin_registry::PluginRegistry;
+use crate::scheduler::ThreadScheduler;
 use deskmat_core::appbar::AppBarHost;
 use deskmat_core::background::BACKGROUND_COLLECT_BUDGET;
 use deskmat_core::bus::{AppEvent, EventBus, EventPublisher, EventSubscriber, PluginActivated};
@@ -132,6 +133,8 @@ pub struct App {
     config_inbox: Arc<ConfigInbox>,
     /// 通用后台任务注册表；配置订阅泵登记于此，退出时统一取消与按预算回收。
     background: ThreadBackgroundRegistry,
+    /// 周期任务调度器；插件周期回调随激活注册、停用取消，退出时统一关闭线程。
+    scheduler: ThreadScheduler,
     /// 已加载 / 失败插件注册表，用于把转发意图目标映射到插件（B4.2）。
     registry: PluginRegistry,
     /// 事件总线。
@@ -230,6 +233,7 @@ impl App {
             Arc::clone(&dispatcher),
             Arc::clone(&config_inbox),
         )?;
+        let scheduler = ThreadScheduler::new()?;
 
         Ok(Self {
             host,
@@ -247,6 +251,7 @@ impl App {
             lifecycle: StateMachine::new(),
             config_inbox,
             background,
+            scheduler,
             registry,
             bus,
             subscriber,
@@ -272,6 +277,13 @@ impl App {
             self.appbar_id,
             Arc::clone(&self.dispatcher) as Arc<dyn UiDispatcher>,
         )
+    }
+
+    /// 周期任务调度器可变访问口；插件激活时经此注册周期回调、停用即取消。
+    /// 适配器与调度端口接线完成前暂不消费。
+    #[allow(dead_code)] // 插件生命周期接线后启用
+    pub fn scheduler_mut(&mut self) -> &mut ThreadScheduler {
+        &mut self.scheduler
     }
 
     /// 运行消息循环，直到收到退出消息。
@@ -657,8 +669,9 @@ impl App {
 
 impl Drop for App {
     fn drop(&mut self) {
-        // 退出编排：先统一取消后台任务并按预算回收（超时项标记 Abandoned 后放弃），
-        // 避免后台线程继续向已退出消息循环投递。
+        // 先关闭周期任务调度器，停止周期回调触发；再统一取消后台任务并按预算回收
+        // （超时项标记 Abandoned 后放弃），避免后台线程继续向已退出消息循环投递。
+        self.scheduler.shutdown();
         let _ = self.background.shutdown(BACKGROUND_COLLECT_BUDGET);
         // 再反向停用已挂载适配器，失败落告警，不阻断后续界面清理。
         let failures = self.registry.deactivate();
