@@ -13,6 +13,7 @@
 
 ### 新增
 
+- **plugin-wasm（钩子墙钟看门狗）**：每次 guest 钩子调用旁派生短期看门狗线程，按 `RuntimeLimits.hook_timeout`（对齐 core `HOOK_TIMEOUT` 5s）墙钟预算等待；到期自动推进引擎 epoch，把卡死实例在下一个检查点中断为 `Trap::Interrupt`，由 `classify_call` 归类超时。core-module 与组件模型两条运行时路径均已接入；看门狗 RAII guard 在钩子返回后取消线程并 join。补看门狗取消不触发 / 超时触发组件单测，以及死循环 guest 被看门狗自动中断归类超时的端到端用例。当前注册表串行派发，同引擎同时仅一个实例在跑；并发派发（F3）需改每实例独立引擎或按 Store 中断通路。
 - **shell（周期任务调度器）**：落地 core `Scheduler` 端口的真实实现 `ThreadScheduler`——单一定时器线程 + mpsc 命令通道，register/cancel 经命令投递，到点串行触发；接入 App 生命周期（build 构造、Drop 关闭线程），预留 `scheduler_mut()` 供插件激活注册 / 停用取消接线。覆盖 core `scheduler_contract`，并补周期重复触发、取消后停止、多任务独立计数、零间隔拒绝单测。调度闭包在调度线程执行，落界面须经 `UiDispatcher` 回投 UI 线程；插件侧激活/停用联动随适配器接线。
 - **core（后台回收决策下沉）**：`BackgroundCloseReport` 补纯构造函数 `from_records(records)`，由记录中 `Abandoned` 结果统一推导 `abandoned` 清单与 `succeeded` 标志；`BackgroundState` 补 `is_terminal()` 终态判定（`Joined`/`Abandoned`）。shell 真实注册表与 core 替身复用同一推导口径，不再各自实现；补空记录 / Completed/Cancelled / 仅 Abandoned / 终态判定 4 组纯函数断言。线程派生与超时强制中断仍归平台层 / F3，core 不引入线程、句柄或强断。core 155 项单测与全量 gate 通过，core API 基线 1092 符号。
 - **plugin-wasm（类型桥接真实 guest 探针）**：新增独立 fixture `tests/fixtures/guest-bridge`（独立 workspace、独立世界 `deskmat:bridge-spike`，不污染生产 `deskmat:l1` 契约）。`bridge` 为 guest 导入（宿主回传录制），`probe` 为 guest 导出（宿主触发）；真实 Rust guest 经 cargo-component / wit-bindgen 覆盖 `string` / `list<string>` / record / variant / `option<string>` / enum / flags / `result<string,string>` 八类正常往返。宿主测试态经独立 `bindgen!` 指向本 fixture 的 `wit/`，装配后调用各 `probe-*`，对照宿主录制值与返回值无损；产物缺失时测试跳过。手写 WAT 正常往返探针待后续移除，仅保留非法输入 / 越界判别值 / 陷阱探针。

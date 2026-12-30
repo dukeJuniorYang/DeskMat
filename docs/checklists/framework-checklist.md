@@ -177,8 +177,8 @@ E1 日志 ──> E3 结构化字段 ──> E4 性能埋点
 
 - [~] **C3.1** 钩子齐全
   - 验收：`Plugin` trait 含 `activate` / `deactivate` / `on_suspend` / `on_resume` / `on_config_changed` / `on_theme_changed`
-- [~] **C3.2** 钩子有超时
-  - 验收：任一钩子执行超过 5 秒即被中断并记录
+- [x] **C3.2** 钩子有超时
+  - 验收：任一钩子执行超过 5 秒即被中断并记录。运行时 per-call 看门狗线程按 `hook_timeout`（对齐 `HOOK_TIMEOUT` 5s）等待，到期自动推进 epoch 中断卡死实例，`Trap::Interrupt` 归类超时；registry 记录 `elapsed_ms`/`timed_out`。串行派发前提下同引擎同时仅一个实例；并发派发（F3）需改每实例独立引擎或按 Store 中断通路。
 - [~] **C3.3** 钩子失败可观测
   - 验收：钩子返回错误时，日志含插件 id、钩子名、错误内容
 

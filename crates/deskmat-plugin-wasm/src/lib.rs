@@ -14,6 +14,7 @@ use deskmat_core::config::ConfigChange;
 use deskmat_core::error::Error as CoreError;
 use deskmat_core::plugin::{Manifest, Plugin, PluginContext, HOOK_TIMEOUT};
 use std::any::Any;
+use std::sync::Arc;
 use wasmtime::{
     Caller, Config, Engine, Extern, Instance, Linker, Memory, Store, StoreLimits,
     StoreLimitsBuilder, Trap, TypedFunc,
@@ -22,6 +23,7 @@ use wasmtime::{
 mod bindings;
 mod component;
 mod component_plugin;
+mod watchdog;
 
 pub use component_plugin::{ComponentPlugin, ComponentRuntime};
 
@@ -49,9 +51,9 @@ pub struct RuntimeLimits {
     pub max_memory_bytes: Option<usize>,
     /// 单次钩子调用的墙钟超时预算（C3.2，对齐 core [`HOOK_TIMEOUT`]）。
     ///
-    /// 与燃料 / epoch 互补：燃料约束确定性步数，epoch 是外部主动中断通路，本字段是墙钟
-    /// 口径上限。当前强制打断由燃料耗尽与 epoch 中断收敛；按墙钟预算主动触发看门狗中断
-    /// 随 F3 调度模型接线，本字段供看门狗与超时观测对照使用。
+    /// 与燃料 / epoch 互补：燃料约束确定性步数，本字段是墙钟口径上限。看门狗在每次钩子
+    /// 调用旁按本预算等待，到期自动推进 epoch 中断卡死实例（见 `watchdog` 模块）；
+    /// 被中断的实例归类为超时。
     pub hook_timeout: std::time::Duration,
 }
 
@@ -601,6 +603,8 @@ impl WasmRuntime {
             on_config_changed,
             on_theme_changed,
             fuel_per_call: self.limits.fuel_per_call,
+            engine: self.engine.clone(),
+            hook_timeout: self.limits.hook_timeout,
         })
     }
 }
@@ -624,6 +628,10 @@ pub struct WasmPlugin {
     on_theme_changed: Option<TypedFunc<(), ()>>,
     /// 单次钩子调用的燃料预算（来自装配时的 [`RuntimeLimits`]）。
     fuel_per_call: u64,
+    /// 复用引擎句柄：看门狗墙钟到期时推进 epoch 中断卡死实例。
+    engine: Engine,
+    /// 单次钩子调用的墙钟预算（来自装配时的 [`RuntimeLimits`]）。
+    hook_timeout: std::time::Duration,
 }
 
 impl WasmPlugin {
@@ -728,6 +736,13 @@ impl WasmPlugin {
             .map_err(|e| CoreError::InvalidState(format!("燃料预算设置失败: {e}")))?;
         func.call(store, ()).map_err(classify_call)
     }
+
+    /// 按墙钟预算派生看门狗；返回的 guard 在钩子返回后取消看门狗线程。
+    fn watchdog(&self) -> watchdog::Watchdog {
+        let engine = self.engine.clone();
+        let interrupt: watchdog::Interrupt = Arc::new(move || engine.increment_epoch());
+        watchdog::Watchdog::arm(interrupt, self.hook_timeout)
+    }
 }
 
 impl Plugin for WasmPlugin {
@@ -738,10 +753,12 @@ impl Plugin for WasmPlugin {
     fn activate(&mut self, _ctx: &mut dyn PluginContext) -> deskmat_core::Result<()> {
         // 宿主函数经 `attach_context` 装入 Store 的 owned 转发器访问上下文；`_ctx` 为激活批次
         // 借用参数，trait 签名收敛待装配层对齐（ADR-0006 §5），骨架阶段暂不使用。
+        let _watchdog = self.watchdog();
         Self::call_with_fuel(&mut self.store, &self.activate, self.fuel_per_call)
     }
 
     fn deactivate(&mut self) -> deskmat_core::Result<()> {
+        let _watchdog = self.watchdog();
         Self::call_with_fuel(&mut self.store, &self.deactivate, self.fuel_per_call)
     }
 
@@ -753,6 +770,7 @@ impl Plugin for WasmPlugin {
         let Some(handler) = self.on_event.as_ref() else {
             return Ok(());
         };
+        let _watchdog = self.watchdog();
         let (name, payload) = event_parts(event);
         let Some(memory) = self
             .instance
@@ -791,6 +809,7 @@ impl Plugin for WasmPlugin {
 
     /// 把挂起钩子转发到 guest 可选导出 `on_suspend()`；缺导出时按空操作处理。
     fn on_suspend(&mut self) -> deskmat_core::Result<()> {
+        let _watchdog = self.watchdog();
         Self::call_optional_hook(
             &mut self.store,
             self.on_suspend.as_ref(),
@@ -800,6 +819,7 @@ impl Plugin for WasmPlugin {
 
     /// 把恢复钩子转发到 guest 可选导出 `on_resume()`；缺导出时按空操作处理。
     fn on_resume(&mut self) -> deskmat_core::Result<()> {
+        let _watchdog = self.watchdog();
         Self::call_optional_hook(&mut self.store, self.on_resume.as_ref(), self.fuel_per_call)
     }
 
@@ -813,6 +833,7 @@ impl Plugin for WasmPlugin {
         let Some(handler) = self.on_config_changed.as_ref() else {
             return Ok(());
         };
+        let _watchdog = self.watchdog();
         let Some(memory) = self
             .instance
             .get_export(&mut self.store, "memory")
@@ -869,6 +890,7 @@ impl Plugin for WasmPlugin {
 
     /// 把主题切换钩子转发到 guest 可选导出 `on_theme_changed()`；缺导出时按空操作处理。
     fn on_theme_changed(&mut self) -> deskmat_core::Result<()> {
+        let _watchdog = self.watchdog();
         Self::call_optional_hook(
             &mut self.store,
             self.on_theme_changed.as_ref(),
@@ -1545,6 +1567,46 @@ mod tests {
             "epoch 中断必须归类为超时: {result:?}"
         );
         let _ = interruptor.join();
+        Ok(())
+    }
+
+    /// 看门狗墙钟通路：钩子卡在死循环、燃料预算放到极大避免 `OutOfFuel` 抢先，看门狗按
+    /// `hook_timeout` 到期自动推进 epoch，把实例中断为 [`Trap::Interrupt`] 并归类超时。
+    ///
+    /// 与上一条手动 `interrupt_all` 用例互补：本条验证运行时内自动看门狗（C3.2）这条
+    /// 墙钟预算路径，不再由测试 / 编排手动派生中断线程。
+    #[test]
+    fn watchdog_times_out_hung_hook() -> wasmtime::Result<()> {
+        let limits = RuntimeLimits {
+            fuel_per_call: u64::MAX,
+            max_memory_bytes: Some(64 * 1024),
+            hook_timeout: Duration::from_millis(60),
+        };
+        let runtime = WasmRuntime::with_limits(limits)?;
+        let wat = r#"
+            (module
+                (import "env" "bump_host_call" (func $bump (result i32)))
+                (memory (export "memory") 1)
+                (func $activate (export "activate")
+                    (loop $l
+                        (call $bump)
+                        (drop)
+                        (br $l))
+                )
+                (func $deactivate (export "deactivate"))
+            )"#;
+        let bytes = wat::parse_str(wat)?;
+        let mut plugin = runtime.load(
+            Manifest::new("hang-wd", "看门狗卡死", "1.0.0", "icon.png"),
+            &bytes,
+        )?;
+
+        let mut ctx = FakePluginContext::new();
+        let result = plugin.activate(&mut ctx);
+        assert!(
+            matches!(result, Err(CoreError::Timeout(_))),
+            "看门狗到期中断应归类为超时: {result:?}"
+        );
         Ok(())
     }
 

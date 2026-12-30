@@ -11,6 +11,7 @@
 //! 挂载整套 WASI 实现，使链入 Rust std 的真实 Rust guest 可在生产路径实例化。
 
 use std::any::Any;
+use std::sync::Arc;
 
 use deskmat_core::bus::AppEvent;
 use deskmat_core::config::ConfigChange;
@@ -215,6 +216,8 @@ impl ComponentRuntime {
             store,
             bindings,
             fuel_per_call: self.limits.fuel_per_call,
+            engine: self.engine.clone(),
+            hook_timeout: self.limits.hook_timeout,
         })
     }
 }
@@ -233,6 +236,10 @@ pub struct ComponentPlugin {
     bindings: crate::bindings::Deskmat,
     /// 单次钩子调用的燃料预算（来自装配时的 [`RuntimeLimits`]）。
     fuel_per_call: u64,
+    /// 复用引擎句柄：看门狗墙钟到期时推进 epoch 中断卡死实例。
+    engine: Engine,
+    /// 单次钩子调用的墙钟预算（来自装配时的 [`RuntimeLimits`]）。
+    hook_timeout: std::time::Duration,
 }
 
 impl ComponentPlugin {
@@ -241,6 +248,13 @@ impl ComponentPlugin {
     /// 宿主函数只经该转发器访问权限 / 通知 / 私有存储；重复装配覆盖上一个转发器。
     pub fn attach_context(&mut self, context: Box<dyn PluginContext>) {
         self.store.data_mut().context = Some(context);
+    }
+
+    /// 按墙钟预算派生看门狗；返回的 guard 在钩子返回后取消看门狗线程。
+    fn watchdog(&self) -> crate::watchdog::Watchdog {
+        let engine = self.engine.clone();
+        let interrupt: crate::watchdog::Interrupt = Arc::new(move || engine.increment_epoch());
+        crate::watchdog::Watchdog::arm(interrupt, self.hook_timeout)
     }
 }
 
@@ -252,6 +266,7 @@ impl Plugin for ComponentPlugin {
     fn activate(&mut self, _ctx: &mut dyn PluginContext) -> deskmat_core::Result<()> {
         // 宿主函数经 `attach_context` 装入 Store 的 owned 转发器访问上下文；`_ctx` 为激活批次
         // 借用参数，trait 签名收敛见 ADR-0006 §5，骨架阶段暂不使用。
+        let _watchdog = self.watchdog();
         reset_fuel(&mut self.store, self.fuel_per_call)?;
         self.bindings
             .deskmat_l1_plugin()
@@ -260,6 +275,7 @@ impl Plugin for ComponentPlugin {
     }
 
     fn deactivate(&mut self) -> deskmat_core::Result<()> {
+        let _watchdog = self.watchdog();
         reset_fuel(&mut self.store, self.fuel_per_call)?;
         self.bindings
             .deskmat_l1_plugin()
@@ -272,6 +288,7 @@ impl Plugin for ComponentPlugin {
     }
 
     fn on_app_event(&mut self, event: &AppEvent) -> deskmat_core::Result<()> {
+        let _watchdog = self.watchdog();
         let (name, body) = component_event_parts(event);
         let guest_event = PluginEvent {
             name: name.to_string(),
@@ -285,6 +302,7 @@ impl Plugin for ComponentPlugin {
     }
 
     fn on_suspend(&mut self) -> deskmat_core::Result<()> {
+        let _watchdog = self.watchdog();
         reset_fuel(&mut self.store, self.fuel_per_call)?;
         self.bindings
             .deskmat_l1_plugin()
@@ -293,6 +311,7 @@ impl Plugin for ComponentPlugin {
     }
 
     fn on_resume(&mut self) -> deskmat_core::Result<()> {
+        let _watchdog = self.watchdog();
         reset_fuel(&mut self.store, self.fuel_per_call)?;
         self.bindings
             .deskmat_l1_plugin()
@@ -301,6 +320,7 @@ impl Plugin for ComponentPlugin {
     }
 
     fn on_config_changed(&mut self, change: &ConfigChange) -> deskmat_core::Result<()> {
+        let _watchdog = self.watchdog();
         let guest_change = GuestConfigChange {
             key: change.key.clone(),
             old: change.old_value.clone(),
@@ -314,6 +334,7 @@ impl Plugin for ComponentPlugin {
     }
 
     fn on_theme_changed(&mut self) -> deskmat_core::Result<()> {
+        let _watchdog = self.watchdog();
         reset_fuel(&mut self.store, self.fuel_per_call)?;
         self.bindings
             .deskmat_l1_plugin()
