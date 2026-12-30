@@ -16,7 +16,7 @@
 | 单测计数 | core 151 · platform lib 25 + 契约 3 · plugin-wasm 60 · shell 81 |
 | API 基线 | `api.txt` 1084 个符号，与基线一致 |
 | 依赖上限 | core 1 / platform 2 / plugin-wasm 2 / shell 4（上限 6） |
-| 流水线 | Gitee Linux runner 跑 `gate-core`；Windows 自托管 agent（`deskmat-windows`）已注册在线，`windows-full-build` 阶段已启用，待首次实跑 |
+| 流水线 | Gitee Linux runner 跑 `gate-core`；Windows 自托管 agent（`deskmat-windows`）已注册在线，`windows-full-build` 阶段已启用，待首次实跑；GitHub Actions 兜底 workflow 已对齐本地全量 gate（含 boundary），待 GitHub 远端接入后实跑 |
 
 > 说明：`[~]` 不等于卡住——多数是 **core 纯决策 / 端口 / 替身已落地**，只差运行时、UI 或 CI 接线；真正被阻塞的条目按第五节归类。
 
@@ -157,7 +157,7 @@
 | A2.3 API 基线比对 | `api.txt` 基线 + `xtask api` 本地比对 | CI 自动比对待流水线实跑确认（H2.2） |
 | H2.2 CI 比对 | `xtask api` 已纳入 `ci.yml` | 待流水线实跑 |
 | H3.1 xtask 统一入口 | `gate`/`gate-core`/`api`/`deps`/`boundary`/`features` 就位，子进程环境剥离 | `dist`/`installer`/`sign` 为预留占位，待打包阶段 |
-| H4.1 必要步骤齐全 | 六项步骤定义齐备；Gitee Linux 跑 `gate-core`，Windows 阶段挂自托管 agent `deskmat-windows` | 待首次流水线实跑确认 Windows 全量步骤在自托管主机执行 |
+| H4.1 必要步骤齐全 | 步骤定义齐备（fixtures/fmt/clippy/test/doc/deny/deps/boundary/api/features）；Gitee Linux 跑 `gate-core`，Windows 阶段挂自托管 agent `deskmat-windows`；GitHub 兜底 workflow 已同序对齐 | Gitee 待首次流水线实跑确认 Windows 全量步骤在自托管主机执行；GitHub 待远端接入推送后由 `windows-latest` 实跑 |
 | H4.2 失败即阻断 | 各步骤非零退出码返回 | 待流水线实跑确认 |
 | E6.2 可符号化 | dump 类型 `MiniDumpWithDataSegs` 含栈与数据段 | PDB 随发布包分发 + 符号化流程待发布流水线 |
 

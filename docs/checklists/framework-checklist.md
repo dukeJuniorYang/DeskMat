@@ -417,7 +417,7 @@ E1 日志 ──> E3 结构化字段 ──> E4 性能埋点
 ### H4 CI 门禁（P5）
 
 - [~] **H4.1** 必要步骤齐全
-  - 验收：CI 包含 fmt / clippy / test / deny / doc / public-api 六项。GitHub 侧见 `.github/workflows/ci.yml`；Gitee 侧见 `.gitee/workflows/ci.yml`（Linux 公共 runner 跑 core 范围门禁；Windows 全量构建挂自托管 agent `deskmat-windows`）。待首次流水线实跑确认。
+  - 验收：CI 步骤与本地全量 `cargo xtask gate` 对齐：fixtures / fmt / clippy / test / doc / deny / deps / boundary / api / features。GitHub 侧见 `.github/workflows/ci.yml`（`windows-latest`，已补 boundary 步骤，与 Gitee 兜底分步一致）；Gitee 侧见 `.gitee/workflows/ci.yml`（Linux 公共 runner 跑 core 范围门禁；Windows 全量构建挂自托管 agent `deskmat-windows`）。GitHub 远端尚未建立，Actions 待远端接入推送后实跑；Gitee 待首次流水线实跑确认。
   - **#28 状态**：Windows 自托管 agent 已在本机注册在线（runner 1.2.5，主机组 `deskmat-windows`，后台进程），`.gitee/workflows/ci.yml` 的 `windows-full-build` 阶段已启用、占位已替换；剩余待首次实跑确认调度到本机与全量步骤执行。agent 开机自启 / 服务化注册待补。
 - [~] **H4.2** 任一失败即阻断
   - 验收：上述任一项失败，CI 状态为失败（各步骤以非零退出码返回，待流水线实跑确认）

@@ -144,7 +144,10 @@ cargo deny check
   `windows-full-build` 阶段已启用，阶段内统一跑 `cargo xtask gate`，等价分步命令见该文件注释块。
   - 接入记录：控制台「主机管理」新建主机组并关联本仓库；Windows 主机经「命令逐台添加」，
     在本机执行一次性注册命令（令牌约 9 分 20 秒过期）完成入库；agent 为后台进程，开机自启待补。
-- GitHub Actions 版本见 `.github/workflows/ci.yml`，仅供 GitHub 使用。
+- GitHub Actions 版本见 `.github/workflows/ci.yml`，步骤与本地全量 `cargo xtask gate` 一一对应
+  （fixtures / fmt / clippy / test / doc / deny / deps / boundary / api / features），运行在
+  `windows-latest`；当前仓库尚未配置 GitHub 远端，Actions 待远端接入推送后实跑，作为 Gitee 流水线
+  受阻时的 Windows 全量门禁兜底。
 
 ## 项目约定
 
