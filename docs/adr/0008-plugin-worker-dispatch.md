@@ -31,7 +31,7 @@
 ### 1.2 现有装配事实
 
 - core `Plugin` trait 钩子全部 `&mut self`；`PluginContext` / `PluginStorage` 仅 `Send`。
-- 适配器（`WasmPlugin` / `ComponentPlugin`）各持独立 `Store`，引擎 / Linker 由工厂复用。
+- 适配器（`WasmPlugin` / `ComponentPlugin`）各持独立 `Store`；B2.1 后引擎 / Linker 也按实例独立装配，运行时壳只保留配额端口。
 - 上下文转发器 `HostPluginContext` 持有非 `Sync` 的 `Box<dyn PluginStorage>`，授权检查点已是
   `Arc<Mutex<..>>`，询问器 / 持久化句柄为 `Arc`。
 - 派发发生在 UI 线程排空收件箱之后；后台线程规则见 ADR-0003。
@@ -144,5 +144,5 @@ core trait 钩子由 `&mut self` 改为 `&self`，进锁拿 `&mut Store` 调用�
 
 - [x] **B1.1**：新增 `PluginWorker` 命令协议 / oneshot 回传 / 超时归类 / `Shutdown` join 与析构兜底，独立单测覆盖命令回传、断连兜底、干净退出。
 - [x] **B1.2**：注册表条目接入 worker；挂载 / 激活 / 停用 / 七类钩子派发改走 worker，对外语义与失败归集不变；测试观察路径同步改造（`inspect` 探查命令回传 owned 快照）。
-- [ ] **B2.1**：每实例独立引擎（或定向中断通路验证），消除并发 epoch 误伤；看门狗只作用于本实例。
+- [x] **B2.1**：每实例独立引擎（或定向中断通路验证），消除并发 epoch 误伤；看门狗只作用于本实例。
 - [ ] **B2.2**：批量并发投递（先全量投出再并行等待）；并发隔离单测覆盖多健康实例并行 + 故障 / 卡死实例互不污染。

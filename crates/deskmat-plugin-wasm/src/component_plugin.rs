@@ -137,13 +137,12 @@ fn component_event_parts(event: &AppEvent) -> (&str, &str) {
     }
 }
 
-/// 组件模型复用运行时：持有引擎、组件 Linker 与执行配额，把 L1 组件字节装配为 [`ComponentPlugin`]。
+/// 组件模型装配配额端口；引擎 / 链接器在每次 [`load`](Self::load) 时为单个实例独立创建。
 ///
 /// 与 [`super::WasmRuntime`] 并列；燃料 / 内存限额 / epoch 中断复用同一 [`RuntimeLimits`] 端口，
 /// 错误归类复用 [`crate::classify_call`]（OutOfFuel/Interrupt→Timeout，其余 Trap→Plugin）。
+/// 每插件独占引擎（ADR-0008 B2.1）：看门狗 epoch 只作用本实例，并发派发不误伤健康实例。
 pub struct ComponentRuntime {
-    engine: Engine,
-    linker: Linker<ComponentHostState>,
     limits: RuntimeLimits,
 }
 
@@ -155,6 +154,11 @@ impl ComponentRuntime {
 
     /// 按指定执行配额创建运行时（测试 / 后续按插件分级限额时使用）。
     pub fn with_limits(limits: RuntimeLimits) -> wasmtime::Result<Self> {
+        Ok(Self { limits })
+    }
+
+    /// 为单个实例创建独立引擎与组件 Linker，注册 bindgen host 导入与整套 WASI preview2 实现。
+    fn assemble() -> wasmtime::Result<(Engine, Linker<ComponentHostState>)> {
         let mut config = Config::default();
         // 燃料计量 + epoch 中断：燃料约束单次确定性步数，epoch 提供外部主动终止通路。
         config.consume_fuel(true);
@@ -167,35 +171,27 @@ impl ComponentRuntime {
         )?;
         // 挂载整套 WASI preview2 实现，供链入 Rust std 的真实 guest 启动链使用。
         add_to_linker_sync(&mut linker)?;
-        Ok(Self {
-            engine,
-            linker,
-            limits,
-        })
-    }
-
-    /// 打断当前引擎上所有正在执行的 guest 实例（epoch 中断）。
-    ///
-    /// 被中断的实例在下一个 epoch 检查点收到 [`Trap::Interrupt`]，由 [`crate::classify_call`]
-    /// 归类为 [`CoreError::Timeout`]。供退出编排 / 看门狗终止卡死插件使用。
-    pub fn interrupt_all(&self) {
-        self.engine.increment_epoch();
+        Ok((engine, linker))
     }
 
     /// 判别字节是否为可由本组件运行时装配的组件模型产物。
     ///
     /// 仅做组件格式识别（`Component::new` 解析），不实例化；识别失败由工厂回退到 core-module
-    /// 运行时。供并列工厂在装配前选择对应运行时。
+    /// 运行时。识别不执行 guest 代码，临时引擎不复用实例装配引擎。
     pub fn recognizes(&self, bytes: &[u8]) -> bool {
-        Component::new(&self.engine, bytes).is_ok()
+        let Ok(probe) = Engine::new(&Config::default()) else {
+            return false;
+        };
+        Component::new(&probe, bytes).is_ok()
     }
 
     /// 加载一段组件字节，编译并实例化为一个可驱动的 [`ComponentPlugin`]。
     pub fn load(&self, manifest: Manifest, bytes: &[u8]) -> wasmtime::Result<ComponentPlugin> {
-        let component = Component::new(&self.engine, bytes)?;
+        let (engine, linker) = Self::assemble()?;
+        let component = Component::new(&engine, bytes)?;
         let limits = self.limits.store_limits();
         let mut store = Store::new(
-            &self.engine,
+            &engine,
             ComponentHostState {
                 limits,
                 ..ComponentHostState::default()
@@ -203,20 +199,20 @@ impl ComponentRuntime {
         );
         // 资源限额器约束线性内存 / 表增长；限额器挂在 Store 状态上，随实例隔离。
         store.limiter(|data: &mut ComponentHostState| &mut data.limits);
-        // epoch 截止到期即陷阱；中断由 [`ComponentRuntime::interrupt_all`] 推进 epoch 触发。
+        // epoch 截止到期即陷阱；中断由本实例看门狗推进独占引擎 epoch 触发。
         store.set_epoch_deadline(1);
         store.epoch_deadline_trap();
         // 实例化（含 active data 段初始化）也消耗燃料；先注入一份预算，避免默认燃料为零。
         store
             .set_fuel(self.limits.fuel_per_call)
             .map_err(|e| CoreError::InvalidState(format!("燃料预算设置失败: {e}")))?;
-        let bindings = crate::bindings::Deskmat::instantiate(&mut store, &component, &self.linker)?;
+        let bindings = crate::bindings::Deskmat::instantiate(&mut store, &component, &linker)?;
         Ok(ComponentPlugin {
             manifest,
             store,
             bindings,
             fuel_per_call: self.limits.fuel_per_call,
-            engine: self.engine.clone(),
+            engine,
             hook_timeout: self.limits.hook_timeout,
         })
     }
@@ -236,7 +232,7 @@ pub struct ComponentPlugin {
     bindings: crate::bindings::Deskmat,
     /// 单次钩子调用的燃料预算（来自装配时的 [`RuntimeLimits`]）。
     fuel_per_call: u64,
-    /// 复用引擎句柄：看门狗墙钟到期时推进 epoch 中断卡死实例。
+    /// 独占引擎句柄：看门狗墙钟到期时推进 epoch 中断卡死实例。
     engine: Engine,
     /// 单次钩子调用的墙钟预算（来自装配时的 [`RuntimeLimits`]）。
     hook_timeout: std::time::Duration,
@@ -248,6 +244,14 @@ impl ComponentPlugin {
     /// 宿主函数只经该转发器访问权限 / 通知 / 私有存储；重复装配覆盖上一个转发器。
     pub fn attach_context(&mut self, context: Box<dyn PluginContext>) {
         self.store.data_mut().context = Some(context);
+    }
+
+    /// 推进本实例独占引擎的 epoch，打断卡在检查点的 guest（测试 / 编排终止用）。
+    ///
+    /// 引擎按实例独占，中断只作用于本插件，不波及其余实例。
+    #[allow(dead_code)] // 测试 / 后续编排终止卡死实例接缝
+    pub(crate) fn interrupt(&self) {
+        self.engine.increment_epoch();
     }
 
     /// 按墙钟预算派生看门狗；返回的 guard 在钩子返回后取消看门狗线程。
@@ -877,11 +881,11 @@ mod tests {
         Ok(())
     }
 
-    /// 多插件并发崩溃隔离（生产组件适配器路径）：共享同一 [`ComponentRuntime`]（引擎 / 链接器 / 限额），
-    /// scoped 线程内并发拉起多个健康 guest 实例与 1 个故障 guest 实例，各经 `load` 装配独立
-    /// [`Store`] / 实例；故障 `activate` 收敛为插件故障，健康实例装配与激活不 trap，线程错误不
-    /// 传染主线程。通知 / 私有存储互不串扰的细粒度断言由早期直连并发测试覆盖；本测试验证生产运行时
-    /// 下独立 Store 隔离在并发负载下成立。产物缺失时跳过。
+    /// 多插件并发崩溃隔离（生产组件适配器路径）：共享同一 [`ComponentRuntime`] 配额端口，
+    /// 每实例经 `load` 装配独立引擎 / 链接器 / [`Store`]；scoped 线程内并发拉起多个健康 guest
+    /// 实例与 1 个故障 guest 实例，故障 `activate` 收敛为插件故障，健康实例装配与激活不 trap，
+    /// 线程错误不传染主线程。通知 / 私有存储互不串扰的细粒度断言由早期直连并发测试覆盖；本测试验证
+    /// 生产运行时下独立引擎 + Store 隔离在并发负载下成立。产物缺失时跳过。
     #[test]
     fn concurrent_faulty_guest_does_not_pollute_healthy_instances() -> wasmtime::Result<()> {
         let healthy_path = concat!(

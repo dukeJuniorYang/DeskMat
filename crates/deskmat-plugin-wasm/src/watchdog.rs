@@ -6,9 +6,8 @@
 //! 正常返回后，RAII guard 取消看门狗线程并 join。
 //!
 //! 与燃料 / epoch 的分工：燃料约束确定性执行步数，看门狗覆盖墙钟口径（guest 阻塞在
-//! 宿主调用、等待等不耗燃料的停留）。当前派发在注册表串行单线程内，同一时刻同一引擎
-//! 只有一个实例在跑，推进 epoch 不会误伤其他实例；未来并发派发（F3）需改为每实例
-//! 独立引擎或按 Store 的中断通路。
+//! 宿主调用、等待等不耗燃料的停留）。引擎按插件实例独占（ADR-0008 B2.1），看门狗推进的
+//! epoch 只作用本实例，并发派发时不会误伤同一引擎上的其他健康实例。
 //!
 //! [`RuntimeLimits::hook_timeout`]: crate::RuntimeLimits::hook_timeout
 //! [`Trap::Interrupt`]: wasmtime::Trap::Interrupt

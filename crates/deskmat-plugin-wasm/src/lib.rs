@@ -481,26 +481,32 @@ const ON_TICK_EXPORT: &str = "on_tick";
 /// 配置变更 guest 导出函数类型：key/old/new 的指针-长度对加 presence 位。
 type ConfigChangedFunc = TypedFunc<(i32, i32, i32, i32, i32, i32, i32), ()>;
 
-/// 持有 wasmtime 引擎与宿主函数链接器的运行时。
+/// 持有执行配额装配端口；引擎 / 链接器在每次 [`load`](Self::load) 时为单个实例独立创建。
 ///
-/// 引擎在多个插件间复用；每个插件实例在自己的 [`Store`] 中隔离。
+/// 每插件独占引擎（ADR-0008 B2.1）：看门狗推进 epoch 只作用本实例，并发派发时不会误伤
+/// 同一引擎上的其他健康实例。实例隔离边界仍在各自 [`Store`]。
 pub struct WasmRuntime {
-    engine: Engine,
-    linker: Linker<HostState>,
     limits: RuntimeLimits,
 }
 
 impl WasmRuntime {
-    /// 创建运行时，开启燃料计量与 epoch 中断、注册宿主函数并初始化默认引擎。
+    /// 创建运行时，开启燃料计量与 epoch 中断、注册宿主函数并初始化默认配额。
     pub fn new() -> wasmtime::Result<Self> {
         Self::with_limits(RuntimeLimits::default())
     }
 
     /// 按指定执行配额创建运行时（测试 / 后续按插件分级限额时使用）。
     pub fn with_limits(limits: RuntimeLimits) -> wasmtime::Result<Self> {
+        Ok(Self { limits })
+    }
+
+    /// 为单个实例创建独立引擎与链接器并注册宿主函数。
+    ///
+    /// 引擎绑定链接器、不能跨引擎复用；每实例独立装配后，链接器在实例化完成即随局部作用域丢弃。
+    fn assemble() -> wasmtime::Result<(Engine, Linker<HostState>)> {
         let mut config = Config::default();
         config.consume_fuel(true);
-        // epoch 中断作为燃料之外的外部终止通路：后台调度可经 [`interrupt_all`] 打断卡死实例。
+        // epoch 中断作为燃料之外的外部终止通路：看门狗 / 编排可经引擎 epoch 打断卡死实例。
         config.epoch_interruption(true);
         let engine = Engine::new(&config)?;
         let mut linker: Linker<HostState> = Linker::new(&engine);
@@ -532,30 +538,18 @@ impl WasmRuntime {
         linker.func_wrap("env", "storage_remove", forward_storage_remove)?;
         linker.func_wrap("env", "storage_get", forward_storage_get)?;
 
-        Ok(Self {
-            engine,
-            linker,
-            limits,
-        })
-    }
-
-    /// 打断当前引擎上所有正在执行的 guest 实例（epoch 中断）。
-    ///
-    /// 被中断的实例在下一个 epoch 检查点收到 [`Trap::Interrupt`]，由 `classify_call`
-    /// 归类为 [`CoreError::Timeout`]。该入口供退出编排 / 看门狗终止卡死插件使用；与单次调用
-    /// 燃料预算互补：燃料保证确定性步数上限，epoch 提供外部主动终止通路。
-    pub fn interrupt_all(&self) {
-        self.engine.increment_epoch();
+        Ok((engine, linker))
     }
 
     /// 加载一段 WASM 模块字节，编译并实例化为一个可驱动的 [`WasmPlugin`]。
     ///
     /// 模块必须导出 `activate` / `deactivate` 两个无参函数；缺失或签名不符时返回错误。
     pub fn load(&self, manifest: Manifest, bytes: &[u8]) -> Result<WasmPlugin, wasmtime::Error> {
-        let module = wasmtime::Module::new(&self.engine, bytes)?;
+        let (engine, linker) = Self::assemble()?;
+        let module = wasmtime::Module::new(&engine, bytes)?;
         let limits = self.limits.store_limits();
         let mut store = Store::new(
-            &self.engine,
+            &engine,
             HostState {
                 limits,
                 ..HostState::default()
@@ -563,14 +557,14 @@ impl WasmRuntime {
         );
         // 资源限额器约束线性内存 / 表增长；限额器挂在 Store 状态上，随实例隔离。
         store.limiter(|data: &mut HostState| &mut data.limits);
-        // epoch 截止到期即陷阱；截止在加载时设定，中断由 [`interrupt_all`] 推进 epoch 触发。
+        // epoch 截止到期即陷阱；截止在加载时设定，中断由本实例看门狗推进独占引擎 epoch 触发。
         store.set_epoch_deadline(1);
         store.epoch_deadline_trap();
         // 实例化（含 active data 段初始化）也会消耗燃料；先注入一份预算，避免默认燃料为零。
         store
             .set_fuel(self.limits.fuel_per_call)
             .map_err(|e| CoreError::InvalidState(format!("燃料预算设置失败: {e}")))?;
-        let instance = self.linker.instantiate(&mut store, &module)?;
+        let instance = linker.instantiate(&mut store, &module)?;
         let activate = instance.get_typed_func::<(), ()>(&mut store, ACTIVATE_EXPORT)?;
         let deactivate = instance.get_typed_func::<(), ()>(&mut store, DEACTIVATE_EXPORT)?;
         // 事件处理为可选导出：旧模块未提供时留空，收到事件按空操作处理。
@@ -609,7 +603,7 @@ impl WasmRuntime {
             on_theme_changed,
             on_tick,
             fuel_per_call: self.limits.fuel_per_call,
-            engine: self.engine.clone(),
+            engine,
             hook_timeout: self.limits.hook_timeout,
         })
     }
@@ -636,7 +630,7 @@ pub struct WasmPlugin {
     on_tick: Option<TypedFunc<(), ()>>,
     /// 单次钩子调用的燃料预算（来自装配时的 [`RuntimeLimits`]）。
     fuel_per_call: u64,
-    /// 复用引擎句柄：看门狗墙钟到期时推进 epoch 中断卡死实例。
+    /// 独占引擎句柄：看门狗墙钟到期时推进 epoch 中断卡死实例。
     engine: Engine,
     /// 单次钩子调用的墙钟预算（来自装配时的 [`RuntimeLimits`]）。
     hook_timeout: std::time::Duration,
@@ -743,6 +737,14 @@ impl WasmPlugin {
             .set_fuel(fuel)
             .map_err(|e| CoreError::InvalidState(format!("燃料预算设置失败: {e}")))?;
         func.call(store, ()).map_err(classify_call)
+    }
+
+    /// 推进本实例独占引擎的 epoch，打断卡在检查点的 guest（测试 / 编排终止用）。
+    ///
+    /// 引擎按实例独占，中断只作用于本插件，不波及其余实例。
+    #[allow(dead_code)] // 测试 / 后续编排终止卡死实例接缝
+    pub(crate) fn interrupt(&self) {
+        self.engine.increment_epoch();
     }
 
     /// 按墙钟预算派生看门狗；返回的 guard 在钩子返回后取消看门狗线程。
@@ -1572,7 +1574,7 @@ mod tests {
             max_memory_bytes: Some(64 * 1024),
             ..RuntimeLimits::default()
         };
-        let runtime = Arc::new(WasmRuntime::with_limits(limits)?);
+        let runtime = WasmRuntime::with_limits(limits)?;
         let wat = r#"
             (module
                 (import "env" "bump_host_call" (func $bump (result i32)))
@@ -1586,19 +1588,26 @@ mod tests {
                 (func $deactivate (export "deactivate"))
             )"#;
         let bytes = wat::parse_str(wat)?;
-        let mut plugin =
-            runtime.load(Manifest::new("hang", "卡死", "1.0.0", "icon.png"), &bytes)?;
+        let plugin = Arc::new(Mutex::new(
+            runtime.load(Manifest::new("hang", "卡死", "1.0.0", "icon.png"), &bytes)?,
+        ));
 
         let interruptor = {
-            let runtime = Arc::clone(&runtime);
+            let plugin = Arc::clone(&plugin);
             std::thread::spawn(move || {
                 std::thread::sleep(Duration::from_millis(20));
-                runtime.interrupt_all();
+                plugin
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .interrupt();
             })
         };
 
         let mut ctx = FakePluginContext::new();
-        let result = plugin.activate(&mut ctx);
+        let result = plugin
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .activate(&mut ctx);
         assert!(
             matches!(result, Err(CoreError::Timeout(_))),
             "epoch 中断必须归类为超时: {result:?}"
@@ -1610,7 +1619,7 @@ mod tests {
     /// 看门狗墙钟通路：钩子卡在死循环、燃料预算放到极大避免 `OutOfFuel` 抢先，看门狗按
     /// `hook_timeout` 到期自动推进 epoch，把实例中断为 [`Trap::Interrupt`] 并归类超时。
     ///
-    /// 与上一条手动 `interrupt_all` 用例互补：本条验证运行时内自动看门狗（C3.2）这条
+    /// 与上一条手动中断用例互补：本条验证运行时内自动看门狗（C3.2）这条
     /// 墙钟预算路径，不再由测试 / 编排手动派生中断线程。
     #[test]
     fn watchdog_times_out_hung_hook() -> wasmtime::Result<()> {
