@@ -17,6 +17,17 @@ desktop.ini
 .env.local
 *.local.toml
 
+# ---- 凭证 / 密钥（禁止入库；运行时数据落在 %LOCALAPPDATA%，不在仓库内）----
+*.key
+*.pem
+*.pfx
+*.p12
+*.keystore
+id_rsa
+id_ed25519
+*.crt
+*.cer
+
 # ---- 构建产物 ----
 *.msi
 *.exe
