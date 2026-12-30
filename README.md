@@ -146,8 +146,8 @@ cargo deny check
     在本机执行一次性注册命令（令牌约 9 分 20 秒过期）完成入库；agent 为后台进程，开机自启待补。
 - GitHub Actions 版本见 `.github/workflows/ci.yml`，步骤与本地全量 `cargo xtask gate` 一一对应
   （fixtures / fmt / clippy / test / doc / deny / deps / boundary / api / features），运行在
-  `windows-latest`；当前仓库尚未配置 GitHub 远端，Actions 待远端接入推送后实跑，作为 Gitee 流水线
-  受阻时的 Windows 全量门禁兜底。
+  `windows-latest`；已接入远端 `github.com/dukeJuniorYang/DeskMat` 并实跑通过全量门禁，作为
+  Gitee 流水线受阻时的 Windows 全量门禁兜底。
 
 ## 项目约定
 
