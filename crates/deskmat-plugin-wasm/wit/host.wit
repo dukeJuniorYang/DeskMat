@@ -5,6 +5,19 @@
 /// 组件模型 canonical ABI（string / list / option / record），不再使用 core-module
 /// ABI 的线性内存指针-长度编码。
 ///
+/// 覆盖对照（core 方法 → 本接口函数）：
+/// - `PluginContext::request_capability` → `request-capability`
+/// - `PluginContext::notify` → `notify`
+/// - `PluginContext::set_badge` → `set-badge`
+/// - `PluginContext::set_progress` → `set-progress`
+/// - `PluginContext::set_preview_actions` → `set-preview-actions`
+/// - `PluginContext::storage` 访问器不单独进 WIT，经存储三函数暴露：
+///   `PluginStorage::get/set/remove` → `storage-get/storage-set/storage-remove`
+///
+/// 错误契约（ADR-0007 方案 A）：本接口不定义 `result<_, E>` 与错误枚举；能力授权走
+/// `bool`、存储未命中走 `option` `none`，投递 / 写入失败在宿主侧日志归集，不回传
+/// guest。完整错误码表推迟到 L2/L3 跨进程 IPC。
+///
 /// > 边界规则：插件只能经由本接口影响宿主，拿不到窗口句柄或直接绘制能力（架构规则 5）。
 interface host {
     /// 请求一项能力，返回是否已授予；未装配 / 未授权按 `false`（deny-by-default）。

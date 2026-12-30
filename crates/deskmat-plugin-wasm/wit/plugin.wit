@@ -2,6 +2,14 @@
 ///
 /// 与 core 侧 [`Plugin`](deskmat_core::plugin::Plugin) 适配器方法一一对应；除激活 / 停用外
 /// 均为可选导出，插件未提供时宿主按空操作处理。
+///
+/// record 与 core 数据模型的映射：
+/// - `plugin-event` 对应 core `AppEvent`：骨架期把事件名 + 负载压成两个字符串字段，
+///   事件目录固化后再收敛为枚举 / record 变体（A3.1）。
+/// - `config-change` 对应 core `ConfigChange`：`old_value` → `old`、`new_value` → `new`。
+///
+/// 错误契约（ADR-0007 方案 A）：钩子不返回 `result<_, E>`；guest 陷阱 / 超时在宿主边界
+/// 归类为 `Plugin` / `Timeout` 并归集到 `HookFailure`，不回传给 guest。
 interface plugin {
     /// 跨边界事件。
     ///
