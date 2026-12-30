@@ -26,9 +26,9 @@ fn main() -> ExitCode {
         "boundary" => to_exit(checks::boundary::check(&workspace_root())),
         "features" => to_exit(checks::features::check()),
         "fixtures" => to_exit(checks::fixtures::build(&workspace_root())),
-        "coverage" => reserved("coverage", "覆盖率采集与 ≥80% 阈值门禁（G2.1）"),
-        "perf" => reserved("perf", "冷启动 P90 与空闲内存基线（G6.1 / G6.2）"),
-        "size" => reserved("size", "构建产物体积基线（H6.1）"),
+        "coverage" => to_exit(checks::coverage::check()),
+        "perf" => to_exit(checks::perf::check()),
+        "size" => to_exit(checks::size::check(&workspace_root())),
         "dist" | "installer" | "sign" => reserved(
             &cmd,
             "发布打包产物（dist 构建 / installer 安装包 / sign 签名）",
@@ -146,9 +146,9 @@ fn print_help() {
          cargo xtask boundary    分层内部依赖方向门禁\n\
          cargo xtask features    特性组合编译门禁\n\
          cargo xtask fixtures    构建并校验 L1 guest 组件产物\n\
-         cargo xtask coverage    （预留）覆盖率采集与阈值门禁（G2.1）\n\
-         cargo xtask perf        （预留）冷启动 / 空闲内存基线（G6.1 / G6.2）\n\
-         cargo xtask size        （预留）产物体积基线（H6.1）\n\
+         cargo xtask coverage    （预留）core 行覆盖 ≥80% 覆盖率门禁（G2.1）\n\
+         cargo xtask perf        （预留）冷启动 P90 ≤500ms / 空闲 ≤80MiB 基线（G6.1 / G6.2）\n\
+         cargo xtask size        （预留）release 产物体积基线 +10% 告警（H6.1）\n\
          cargo xtask dist        （预留）发布构建产物\n\
          cargo xtask installer    （预留）生成安装包\n\
          cargo xtask sign        （预留）签名产物\n\

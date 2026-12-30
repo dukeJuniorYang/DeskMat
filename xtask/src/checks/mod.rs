@@ -2,7 +2,11 @@
 
 pub(crate) mod api;
 pub(crate) mod boundary;
+pub(crate) mod coverage;
 pub(crate) mod deps;
 pub(crate) mod features;
 pub(crate) mod fixtures;
+pub(crate) mod limits;
 pub(crate) mod manifest;
+pub(crate) mod perf;
+pub(crate) mod size;
