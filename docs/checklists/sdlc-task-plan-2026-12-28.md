@@ -22,7 +22,7 @@
 | 8 系统测试与发布 | `[ ]` | 未开工：打包、安装/升级/损坏/离线/兼容场景、强杀无残留 |
 | 9 运维与迭代 | `[~]` | 日志/崩溃记录骨架就位；崩溃收集链路、诊断导出接线与技术债清理待续 |
 
-本地门禁现状：`cargo xtask gate` 全绿（fmt / clippy / test / doc / deny / API 基线 1072 / 依赖上限 / 分层边界 / feature 组合）；单测 core 149 · platform 25 + 契约 3 · wasm 60 · shell 75。
+本地门禁现状：`cargo xtask gate` 全绿（fmt / clippy / test / doc / deny / API 基线 1084 / 依赖上限 / 分层边界 / feature 组合）；单测 core 151 · platform 25 + 契约 3 · wasm 60 · shell 81。
 
 ---
 

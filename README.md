@@ -126,7 +126,7 @@ cargo doc --no-deps --workspace
 cargo deny check
 ```
 
-- API 基线在仓库根目录 `api.txt`（808 个符号，仅覆盖 `deskmat-core`）。
+- API 基线在仓库根目录 `api.txt`（1084 个符号，仅覆盖 `deskmat-core`）。
 - 有意调整公开 API 后，用 `cargo xtask api --update` 刷新基线。
 
 > 说明：API 基线比对依赖 nightly 工具链与 `cargo-public-api`。xtask 派生子进程时会剥离 `cargo run` 注入的清单 / 包元数据与活动工具链 PATH，避免嵌套 cargo / rustdoc 落到稳定工具链；若单步仍异常，可直接在终端重跑对应 `cargo xtask` 子命令复核。
@@ -134,7 +134,8 @@ cargo deny check
 ### CI 分工
 
 - **Gitee Go 公共 runner（Linux）**：只能编译并门禁 **core 范围**（格式、core clippy、
-  core 单测、core 文档、deny、API 基线）。流水线定义见 `.gitee/workflows/ci.yml`。
+  core 单测、core 文档、deny、依赖白名单、分层边界、API 基线，统一经 `cargo xtask gate-core`）。
+  流水线定义见 `.gitee/workflows/ci.yml`。
 - **全量工作区构建 + Win32 集成测试**：依赖 MSVC + Windows SDK，Linux runner 跑不了。
   需要在一台 Windows 主机上注册 Gitee Go 自托管 agent，并启用当前注释掉的
   `windows-full-build` 阶段。

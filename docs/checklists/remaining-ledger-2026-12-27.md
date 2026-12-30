@@ -13,8 +13,8 @@
 | 未开工 `[ ]` | 20 |
 | 阻塞 `[!]` | 0 |
 | 本地门禁 | `cargo xtask gate` 全绿（fmt / clippy / test / doc / deny / API / 依赖 / 边界 / features） |
-| 单测计数 | core 149 · platform lib 25 + 契约 3 · plugin-wasm 60 · shell 75 |
-| API 基线 | `api.txt` 1072 个符号，与基线一致 |
+| 单测计数 | core 151 · platform lib 25 + 契约 3 · plugin-wasm 60 · shell 81 |
+| API 基线 | `api.txt` 1084 个符号，与基线一致 |
 | 依赖上限 | core 1 / platform 2 / plugin-wasm 2 / shell 4（上限 6） |
 | 流水线 | Gitee Linux runner 仅跑 `gate-core`；Windows 全量构建阶段注释，待自托管 agent 注册（#28） |
 

@@ -111,6 +111,7 @@ stages:
   #   cargo test --workspace
   #   cargo doc --no-deps --workspace
   #   cargo deny check
-  #   cargo xtask api
   #   cargo xtask deps
+  #   cargo xtask boundary
+  #   cargo xtask api
   #   cargo xtask features
