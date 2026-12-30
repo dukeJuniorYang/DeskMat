@@ -68,6 +68,7 @@
 
 ### 变更
 
+- **plugin-wasm（生产 WIT 契约核对与 record 校验补强）**：三方核对 core `PluginContext`/`PluginStorage` 方法 ↔ WIT `host` 函数 ↔ 组件适配器 `Host` 实现，8 个 host 导入一一对应、无未覆盖方法；`plugin-event` / `config-change` record 字段映射（`old_value`→`old`、`new_value`→`new`）核对一致。错误类型按 ADR-0007 方案 A 显式不定义 `result<_, E>` 与 WIT 错误枚举（非缺漏）。`bindings.rs` 编译期契约测试补强：两类 record 的 `Clone` 派生可用、`ConfigChange` 两个 `option<string>` 覆盖旧值存在/新值清除与旧值缺失/新值写入对称形态，按字段逐值比对（bindgen 生成 record 不派生 `PartialEq`）。WIT 注释固化 core↔WIT 覆盖对照与错误契约口径。
 - **许可证白名单**：`deny.toml` 新增放行 `BSD-3-Clause`，唯一来源为组件模型 canonical ABI latin1↔UTF-8 转换内建依赖 `encoding_rs`（`(Apache-2.0 OR MIT) AND BSD-3-Clause`，无法经子特性剔除）；纯宽松三条款、无 GPL/MPL 传染，对应 ADR-0004 §4.3。
 
 ### 废弃
