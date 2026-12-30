@@ -7,10 +7,8 @@
 //! 线程归属（ADR-0003 / ADR-0008 §4.3）：worker 为非 UI 后台线程，钩子执行与 host 回调
 //! 都在该线程内发生；落界面只能经 `UiDispatcher` 回投 UI 线程。关闭时投递 [`WorkerCommand::Shutdown`]
 //! 并 join，析构兜底防止线程泄漏。
-//!
-//! 注：B1.1 骨架阶段尚未接入注册表，本模块 API 暂未被调用；B1.2 注册表接入后移除本豁免。
-#![allow(dead_code)]
 
+use std::any::Any;
 use std::sync::mpsc::{self, Sender};
 use std::thread::{self, JoinHandle};
 
@@ -24,6 +22,9 @@ use crate::plugin_context::NullPluginContext;
 
 /// 单次钩子调用的回传结果。
 type HookOutcome = Result<()>;
+
+/// 探查闭包：在 worker 线程内访问适配器，回传装箱结果（测试 / 诊断观察用）。
+type Probe = Box<dyn FnOnce(&mut dyn Plugin) -> Box<dyn Any + Send> + Send>;
 
 /// 派发到工作线程的命令；每条可回传命令携带一个 oneshot 回传通道。
 enum WorkerCommand {
@@ -49,6 +50,11 @@ enum WorkerCommand {
     OnThemeChanged { reply: Sender<HookOutcome> },
     /// 周期任务钩子。
     OnTick { reply: Sender<HookOutcome> },
+    /// 探查命令：闭包在 worker 线程内访问适配器，回传装箱快照。
+    Inspect {
+        probe: Probe,
+        reply: Sender<Box<dyn Any + Send>>,
+    },
     /// 停止工作线程并退出循环。
     Shutdown,
 }
@@ -116,6 +122,35 @@ impl PluginWorker {
         self.invoke(|reply| WorkerCommand::OnTick { reply })
     }
 
+    /// 在 worker 线程内对适配器执行探查闭包并回传 owned 结果。
+    ///
+    /// 适配器移入 worker 后外部不可达；测试与诊断观察经此命令把闭包投递到独占线程内，
+    /// 在那里完成下转型与状态收集，再把 owned 快照回传主线程。闭包与结果都要求 `Send`。
+    ///
+    /// 测试观察接缝：仅注册表测试辅助在 `cfg(test)` 路径调用，生产构建不可达，故豁免死代码。
+    #[allow(dead_code)]
+    pub(crate) fn inspect<T, F>(&self, f: F) -> Result<T>
+    where
+        F: FnOnce(&mut dyn Plugin) -> T + Send + 'static,
+        T: Send + 'static,
+    {
+        let probe: Probe = Box::new(move |adapter| Box::new(f(adapter)));
+        let (reply_tx, reply_rx) = mpsc::channel::<Box<dyn Any + Send>>();
+        self.tx
+            .send(WorkerCommand::Inspect {
+                probe,
+                reply: reply_tx,
+            })
+            .map_err(|err| Error::InvalidState(format!("插件工作线程已退出: {err}")))?;
+        let boxed = reply_rx
+            .recv_timeout(HOOK_TIMEOUT)
+            .map_err(|err| Error::Timeout(format!("等待插件探查结果超时: {err}")))?;
+        let boxed = boxed
+            .downcast::<T>()
+            .map_err(|_| Error::InvalidState("插件探查结果类型不匹配".into()))?;
+        Ok(*boxed)
+    }
+
     /// 停止工作线程：投递关闭命令并 join；重复调用幂等。
     ///
     /// 线程已退出或 join 异常时仅记录告警，不向上抛出；未被消费的待处理命令随进程丢弃，
@@ -181,6 +216,10 @@ fn worker_loop(mut adapter: Box<dyn Plugin>, rx: mpsc::Receiver<WorkerCommand>) 
             }
             WorkerCommand::OnTick { reply } => {
                 let _ = reply.send(adapter.on_tick());
+            }
+            WorkerCommand::Inspect { probe, reply } => {
+                let outcome = probe(&mut *adapter);
+                let _ = reply.send(outcome);
             }
             WorkerCommand::Shutdown => break,
         }

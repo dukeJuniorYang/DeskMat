@@ -21,6 +21,7 @@ use deskmat_core::scheduler::{ScheduledJob, Scheduler, TaskId};
 use crate::permission_store::PermissionStore;
 use crate::plugin_context::{HostPluginContext, SharedAuthorizer};
 use crate::plugin_storage::FilePluginStorage;
+use crate::plugin_worker::PluginWorker;
 
 /// 模块字节 → 可挂载适配器 的装配端口（运行时接缝）。
 ///
@@ -45,8 +46,8 @@ struct RegistryEntry {
     /// 与上下文共享的授权检查点；上下文交出后编排层仍可经此撤销 / 查询授权状态。
     #[allow(dead_code)]
     authorizer: Option<SharedAuthorizer>,
-    /// 可驱动适配器；资产加载接线前为 `None`。
-    adapter: Option<Box<dyn Plugin>>,
+    /// 独占工作线程：挂载装配完成后持有适配器，钩子经 worker 派发（ADR-0008 方案 B）。
+    worker: Option<PluginWorker>,
     /// 挂载（工厂构造 / 实例化）起点；激活时据此核算加载→激活全链路耗时（E4.3 观测）。
     loaded_at: Option<std::time::Instant>,
     /// 该插件已注册的周期任务标识；停用 / 卸载时据此批量取消。
@@ -202,7 +203,7 @@ impl PluginRegistry {
                     storage,
                     context: Some(context),
                     authorizer: Some(authorizer),
-                    adapter: None,
+                    worker: None,
                     loaded_at: None,
                     task_ids: Vec::new(),
                 }
@@ -356,7 +357,7 @@ impl PluginRegistry {
             .ok_or_else(|| {
                 deskmat_core::error::Error::InvalidArgument(format!("未登记的插件 id: {id}"))
             })?;
-        if entry.adapter.is_some() {
+        if entry.worker.is_some() {
             return Err(deskmat_core::error::Error::InvalidState(format!(
                 "插件 {id} 适配器已挂载"
             )));
@@ -365,7 +366,7 @@ impl PluginRegistry {
         if let Some(context) = entry.context.take() {
             adapter.attach_context(context);
         }
-        entry.adapter = Some(adapter);
+        entry.worker = Some(PluginWorker::spawn(adapter)?);
         entry.loaded_at = Some(start);
         Ok(())
     }
@@ -387,7 +388,7 @@ impl PluginRegistry {
             .ok_or_else(|| {
                 deskmat_core::error::Error::InvalidArgument(format!("未登记的插件 id: {id}"))
             })?;
-        if entry.adapter.is_some() {
+        if entry.worker.is_some() {
             return Err(deskmat_core::error::Error::InvalidState(format!(
                 "插件 {id} 适配器已挂载"
             )));
@@ -397,7 +398,7 @@ impl PluginRegistry {
         if let Some(context) = entry.context.take() {
             adapter.attach_context(context);
         }
-        entry.adapter = Some(adapter);
+        entry.worker = Some(PluginWorker::spawn(adapter)?);
         entry.loaded_at = Some(start);
         Ok(())
     }
@@ -432,15 +433,17 @@ impl PluginRegistry {
 
     /// 逐个激活已挂载适配器；任一钩子失败记入 [`HookFailure`]，不中断其余条目。
     ///
-    /// 尚未挂载适配器的条目跳过。上下文装配（权限 / UI 委托）由上层提供。
-    pub fn activate(&mut self, ctx: &mut dyn PluginContext) -> Vec<HookFailure> {
+    /// 尚未挂载适配器的条目跳过。上下文装配（权限 / UI 委托）在挂载时经
+    /// [`Plugin::attach_context`] 装入适配器；worker 模型下激活钩子由独占线程内的占位
+    /// 上下文执行，外部传入的 `ctx` 仅保留接口兼容。
+    pub fn activate(&mut self, _ctx: &mut dyn PluginContext) -> Vec<HookFailure> {
         let mut failures = Vec::new();
         for entry in &mut self.entries {
-            let Some(adapter) = entry.adapter.as_mut() else {
+            let Some(worker) = entry.worker.as_ref() else {
                 continue;
             };
             let start = std::time::Instant::now();
-            let result = adapter.activate(ctx);
+            let result = worker.activate();
             record_hook_timing(entry.id(), PluginHook::Activate, start, &result);
             record_load_to_activate(entry.id(), entry.loaded_at, &result);
             if let Err(err) = result {
@@ -459,11 +462,11 @@ impl PluginRegistry {
     /// 返回 [`Some`] 仅当适配器存在且 `activate` 报错；未登记 id、未挂载适配器或激活成功
     /// 均返回 [`None`]。上下文装配（权限 / UI 委托）由上层提供。
     #[allow(dead_code)] // 运行时注册表与插件事件接线后启用
-    pub fn activate_one(&mut self, id: &str, ctx: &mut dyn PluginContext) -> Option<HookFailure> {
+    pub fn activate_one(&mut self, id: &str, _ctx: &mut dyn PluginContext) -> Option<HookFailure> {
         let entry = self.entries.iter_mut().find(|entry| entry.id() == id)?;
-        let adapter = entry.adapter.as_mut()?;
+        let worker = entry.worker.as_ref()?;
         let start = std::time::Instant::now();
-        let result = adapter.activate(ctx);
+        let result = worker.activate();
         record_hook_timing(entry.id(), PluginHook::Activate, start, &result);
         record_load_to_activate(entry.id(), entry.loaded_at, &result);
         match result {
@@ -482,11 +485,11 @@ impl PluginRegistry {
     pub fn deactivate(&mut self) -> Vec<HookFailure> {
         let mut failures = Vec::new();
         for entry in self.entries.iter_mut().rev() {
-            let Some(adapter) = entry.adapter.as_mut() else {
+            let Some(worker) = entry.worker.as_ref() else {
                 continue;
             };
             let start = std::time::Instant::now();
-            let result = adapter.deactivate();
+            let result = worker.deactivate();
             record_hook_timing(entry.id(), PluginHook::Deactivate, start, &result);
             if let Err(err) = result {
                 failures.push(HookFailure::from_error(
@@ -503,22 +506,22 @@ impl PluginRegistry {
     ///
     /// 尚未挂载适配器的条目跳过。触发源为 App 电源广播（挂起）经生命周期状态机转换。
     pub fn dispatch_suspend(&mut self) -> Vec<HookFailure> {
-        self.dispatch_lifecycle_hook(PluginHook::OnSuspend, |adapter| adapter.on_suspend())
+        self.dispatch_lifecycle_hook(PluginHook::OnSuspend, |worker| worker.on_suspend())
     }
 
     /// 逐个通知已挂载适配器从挂起恢复；任一钩子失败记入 [`HookFailure`]，不中断其余条目。
     ///
     /// 尚未挂载适配器的条目跳过。触发源为 App 电源广播（恢复）经生命周期状态机转换。
     pub fn dispatch_resume(&mut self) -> Vec<HookFailure> {
-        self.dispatch_lifecycle_hook(PluginHook::OnResume, |adapter| adapter.on_resume())
+        self.dispatch_lifecycle_hook(PluginHook::OnResume, |worker| worker.on_resume())
     }
 
     /// 把配置变更逐个派发给已挂载适配器；任一钩子失败记入 [`HookFailure`]，不中断其余条目。
     ///
     /// 尚未挂载适配器的条目跳过。触发源为配置变更订阅队列排空。
     pub fn dispatch_config_changed(&mut self, change: &ConfigChange) -> Vec<HookFailure> {
-        self.dispatch_lifecycle_hook(PluginHook::OnConfigChanged, |adapter| {
-            adapter.on_config_changed(change)
+        self.dispatch_lifecycle_hook(PluginHook::OnConfigChanged, |worker| {
+            worker.on_config_changed(change.clone())
         })
     }
 
@@ -526,8 +529,8 @@ impl PluginRegistry {
     ///
     /// 尚未挂载适配器的条目跳过。由 `ThemeChanged` 事件经 `dispatch_event` 联动触发。
     pub fn dispatch_theme_changed(&mut self) -> Vec<HookFailure> {
-        self.dispatch_lifecycle_hook(PluginHook::OnThemeChanged, |adapter| {
-            adapter.on_theme_changed()
+        self.dispatch_lifecycle_hook(PluginHook::OnThemeChanged, |worker| {
+            worker.on_theme_changed()
         })
     }
 
@@ -535,16 +538,16 @@ impl PluginRegistry {
     fn dispatch_lifecycle_hook(
         &mut self,
         hook: PluginHook,
-        mut call: impl FnMut(&mut dyn Plugin) -> deskmat_core::Result<()>,
+        mut call: impl FnMut(&PluginWorker) -> deskmat_core::Result<()>,
     ) -> Vec<HookFailure> {
         let mut failures = Vec::new();
         for entry in &mut self.entries {
             let plugin_id = entry.id().to_string();
-            let Some(adapter) = entry.adapter.as_mut() else {
+            let Some(worker) = entry.worker.as_ref() else {
                 continue;
             };
             let start = std::time::Instant::now();
-            let result = call(adapter.as_mut());
+            let result = call(worker);
             record_hook_timing(&plugin_id, hook, start, &result);
             if let Err(err) = result {
                 failures.push(HookFailure::from_error(plugin_id, hook, &err));
@@ -600,11 +603,11 @@ impl PluginRegistry {
         let Some(entry) = self.entries.iter_mut().find(|entry| entry.id() == id) else {
             return;
         };
-        let Some(adapter) = entry.adapter.as_mut() else {
+        let Some(worker) = entry.worker.as_ref() else {
             return;
         };
         let start = std::time::Instant::now();
-        let result = adapter.on_tick();
+        let result = worker.on_tick();
         record_hook_timing(entry.id(), PluginHook::OnTick, start, &result);
         if let Err(err) = result {
             failures.push(HookFailure::from_error(
@@ -621,11 +624,11 @@ impl PluginRegistry {
         event: &AppEvent,
         failures: &mut Vec<HookFailure>,
     ) {
-        let Some(adapter) = entry.adapter.as_mut() else {
+        let Some(worker) = entry.worker.as_ref() else {
             return;
         };
         let start = std::time::Instant::now();
-        let result = adapter.on_app_event(event);
+        let result = worker.on_app_event(event.clone());
         record_hook_timing(entry.id(), PluginHook::OnEvent, start, &result);
         if let Err(err) = result {
             failures.push(HookFailure::from_error(
@@ -795,33 +798,43 @@ mod tests {
         }
     }
 
-    /// 从注册表中取出指定 id 的 `FakePlugin` 以便断言记录。
-    fn fake_plugin_mut<'a>(
-        registry: &'a mut PluginRegistry,
-        id: &str,
-    ) -> Option<&'a mut FakePlugin> {
-        registry
-            .entries
-            .iter_mut()
-            .find(|entry| entry.id() == id)
-            .and_then(|entry| entry.adapter.as_mut())
-            .and_then(|adapter| adapter.as_any().downcast_mut::<FakePlugin>())
-    }
-
-    /// 在持锁期间调用闭包操作指定 id 适配器捕获到的 owned 上下文转发器，供双插件存储
-    /// 隔离断言使用；适配器未捕获上下文时返回 `None`。
-    fn with_captured_context<F, T>(registry: &mut PluginRegistry, id: &str, f: F) -> Option<T>
+    /// 经 worker 独占线程内的探查闭包读取指定 id 的 `FakePlugin` 录制状态，回传 owned 快照结果。
+    ///
+    /// 适配器移入 worker 后外部不可达；下转型与状态收集在 worker 线程内完成，闭包与结果要求 `Send`。
+    fn inspect_fake<F, T>(registry: &mut PluginRegistry, id: &str, f: F) -> Option<T>
     where
-        F: FnOnce(&mut dyn PluginContext) -> T,
+        F: FnOnce(&mut FakePlugin) -> T + Send + 'static,
+        T: Send + 'static,
     {
         let entry = registry.entries.iter_mut().find(|entry| entry.id() == id)?;
-        let adapter = entry.adapter.as_mut()?;
-        let captured = adapter.as_any().downcast_mut::<ContextCapturingPlugin>()?;
-        let Ok(mut guard) = captured.attached.lock() else {
-            return None;
-        };
-        let ctx = guard.as_mut()?;
-        Some(f(ctx.as_mut()))
+        let worker = entry.worker.as_ref()?;
+        worker
+            .inspect(|adapter| {
+                let fp = adapter.as_any().downcast_mut::<FakePlugin>()?;
+                Some(f(fp))
+            })
+            .ok()
+            .flatten()
+    }
+
+    /// 在 worker 线程内持锁调用闭包操作指定 id 适配器捕获到的 owned 上下文转发器，供双插件
+    /// 存储隔离断言使用；适配器未捕获上下文时返回 `None`。
+    fn with_captured_context<F, T>(registry: &mut PluginRegistry, id: &str, f: F) -> Option<T>
+    where
+        F: FnOnce(&mut dyn PluginContext) -> T + Send + 'static,
+        T: Send + 'static,
+    {
+        let entry = registry.entries.iter_mut().find(|entry| entry.id() == id)?;
+        let worker = entry.worker.as_ref()?;
+        worker
+            .inspect(|adapter| {
+                let captured = adapter.as_any().downcast_mut::<ContextCapturingPlugin>()?;
+                let mut guard = captured.attached.lock().ok()?;
+                let ctx = guard.as_mut()?;
+                Some(f(ctx.as_mut()))
+            })
+            .ok()
+            .flatten()
     }
 
     fn test_dir(tag: &str) -> std::path::PathBuf {
@@ -1028,33 +1041,16 @@ mod tests {
         let attach = registry.attach_adapter("clock", adapter);
         assert!(attach.is_ok());
 
-        let Some(entry) = registry.entries.iter_mut().find(|e| e.id() == "clock") else {
-            let _ = fs::remove_dir_all(&root);
-            return;
-        };
-        let Some(adapter) = entry.adapter.as_mut() else {
-            let _ = fs::remove_dir_all(&root);
-            return;
-        };
-        let Some(captured) = adapter.as_any().downcast_mut::<ContextCapturingPlugin>() else {
-            let _ = fs::remove_dir_all(&root);
-            return;
-        };
-        let Ok(mut guard) = captured.attached.lock() else {
-            let _ = fs::remove_dir_all(&root);
-            return;
-        };
-        let Some(context) = guard.as_mut() else {
-            drop(guard);
-            let _ = fs::remove_dir_all(&root);
-            return;
-        };
-
         // 经 owned 上下文的私有存储写入，应落到该插件命名空间目录；诊断存储实例可读回。
-        context.storage().set("k", "v");
-        // 清单未声明能力：未授予前按 deny-by-default 拒绝。
-        assert!(!context.request_capability("clipboard"));
-        drop(guard);
+        // 闭包在 worker 线程内持锁执行，回传未授予能力是否被拒绝。
+        let Some(denied) = with_captured_context(&mut registry, "clock", |context| {
+            context.storage().set("k", "v");
+            !context.request_capability("clipboard")
+        }) else {
+            let _ = fs::remove_dir_all(&root);
+            return;
+        };
+        assert!(denied, "清单未声明能力：未授予前按 deny-by-default 拒绝");
 
         let Some(store) = registry.storage_for("clock") else {
             let _ = fs::remove_dir_all(&root);
@@ -1096,25 +1092,15 @@ mod tests {
             .dispatch_event(&AppEvent::PluginActivated(PluginActivated::new("missing")))
             .is_empty());
 
-        let clock_events = registry
-            .entries
-            .iter_mut()
-            .find(|e| e.id() == "clock")
-            .and_then(|e| e.adapter.as_mut())
-            .and_then(|a| a.as_any().downcast_mut::<FakePlugin>())
-            .map(|clock| clock.events().to_vec());
-        let Some(clock_events) = clock_events else {
+        let Some(clock_events) =
+            inspect_fake(&mut registry, "clock", |clock| clock.events().to_vec())
+        else {
             let _ = fs::remove_dir_all(&root);
             return;
         };
-        let weather_events = registry
-            .entries
-            .iter_mut()
-            .find(|e| e.id() == "weather")
-            .and_then(|e| e.adapter.as_mut())
-            .and_then(|a| a.as_any().downcast_mut::<FakePlugin>())
-            .map(|weather| weather.events().to_vec());
-        let Some(weather_events) = weather_events else {
+        let Some(weather_events) = inspect_fake(&mut registry, "weather", |weather| {
+            weather.events().to_vec()
+        }) else {
             let _ = fs::remove_dir_all(&root);
             return;
         };
@@ -1163,16 +1149,17 @@ mod tests {
             .dispatch_event(&AppEvent::PluginTicked(PluginActivated::new("missing")))
             .is_empty());
 
-        let Some(clock) = fake_plugin_mut(&mut registry, "clock") else {
+        let Some(clock_ticks) = inspect_fake(&mut registry, "clock", |clock| clock.ticks()) else {
             let _ = fs::remove_dir_all(&root);
             return;
         };
-        assert_eq!(clock.ticks(), 1, "定向 tick 只应触发 clock");
-        let Some(weather) = fake_plugin_mut(&mut registry, "weather") else {
+        assert_eq!(clock_ticks, 1, "定向 tick 只应触发 clock");
+        let Some(weather_ticks) = inspect_fake(&mut registry, "weather", |weather| weather.ticks())
+        else {
             let _ = fs::remove_dir_all(&root);
             return;
         };
-        assert_eq!(weather.ticks(), 0, "weather 不应收到 tick");
+        assert_eq!(weather_ticks, 0, "weather 不应收到 tick");
 
         let _ = fs::remove_dir_all(&root);
     }
@@ -1239,18 +1226,14 @@ mod tests {
         assert!(failure.error.contains("模拟事件失败"));
 
         // 报错适配器不影响其余条目：clock 仍收到事件。
-        let clock = registry
-            .entries
-            .iter_mut()
-            .find(|e| e.id() == "clock")
-            .and_then(|e| e.adapter.as_mut())
-            .and_then(|a| a.as_any().downcast_mut::<FakePlugin>());
-        let Some(clock) = clock else {
+        let Some(clock_events) =
+            inspect_fake(&mut registry, "clock", |clock| clock.events().to_vec())
+        else {
             let _ = fs::remove_dir_all(&root);
             return;
         };
-        assert_eq!(clock.events().len(), 1);
-        assert!(matches!(clock.events()[0], AppEvent::Custom(_)));
+        assert_eq!(clock_events.len(), 1);
+        assert!(matches!(clock_events[0], AppEvent::Custom(_)));
 
         let _ = fs::remove_dir_all(&root);
     }
@@ -1317,7 +1300,7 @@ mod tests {
             .entries
             .iter()
             .find(|e| e.id() == "clock")
-            .and_then(|e| e.adapter.as_ref());
+            .and_then(|e| e.worker.as_ref());
         assert!(mounted.is_some(), "挂载后条目应持有适配器");
 
         let _ = fs::remove_dir_all(&root);
@@ -1342,7 +1325,7 @@ mod tests {
             .entries
             .iter()
             .find(|e| e.id() == "clock")
-            .and_then(|e| e.adapter.as_ref());
+            .and_then(|e| e.worker.as_ref());
         assert!(still_unmounted.is_none());
 
         // 首次成功挂载后，重复挂载拒绝。
@@ -1382,7 +1365,7 @@ mod tests {
             .entries
             .iter()
             .find(|e| e.id() == "clock")
-            .and_then(|e| e.adapter.as_ref());
+            .and_then(|e| e.worker.as_ref());
         assert!(unmounted.is_none(), "失败条目必须保持未挂载");
 
         // 手动追加一条失败记录（资产读取失败归集路径）。
@@ -1419,17 +1402,13 @@ mod tests {
         assert!(failures[0].error.contains("模拟停用失败"));
 
         // 停用失败不中断其余条目：clock 仍被停用一次。
-        let clock = registry
-            .entries
-            .iter_mut()
-            .find(|e| e.id() == "clock")
-            .and_then(|e| e.adapter.as_mut())
-            .and_then(|a| a.as_any().downcast_mut::<FakePlugin>());
-        let Some(clock) = clock else {
+        let Some(clock_deactivations) =
+            inspect_fake(&mut registry, "clock", |clock| clock.deactivations())
+        else {
             let _ = fs::remove_dir_all(&root);
             return;
         };
-        assert_eq!(clock.deactivations(), 1);
+        assert_eq!(clock_deactivations, 1);
 
         let _ = fs::remove_dir_all(&root);
     }
@@ -1461,22 +1440,30 @@ mod tests {
         assert!(registry.dispatch_theme_changed().is_empty());
 
         for id in ["clock", "weather"] {
-            let Some(plugin) = fake_plugin_mut(&mut registry, id) else {
+            let Some(snapshot) = inspect_fake(&mut registry, id, |p| {
+                (
+                    p.suspends(),
+                    p.resumes(),
+                    p.config_changes().to_vec(),
+                    p.theme_changes(),
+                )
+            }) else {
                 let _ = fs::remove_dir_all(&root);
                 return;
             };
-            assert_eq!(plugin.suspends(), 1, "{id} 应收到一次挂起钩子");
-            assert_eq!(plugin.resumes(), 1, "{id} 应收到一次恢复钩子");
-            assert_eq!(plugin.config_changes().len(), 1, "{id} 应收到一次配置变更");
-            assert_eq!(plugin.config_changes().first(), Some(&change));
-            assert_eq!(plugin.theme_changes(), 1, "{id} 应收到一次主题切换钩子");
+            let (suspends, resumes, config_changes, theme_changes) = snapshot;
+            assert_eq!(suspends, 1, "{id} 应收到一次挂起钩子");
+            assert_eq!(resumes, 1, "{id} 应收到一次恢复钩子");
+            assert_eq!(config_changes.len(), 1, "{id} 应收到一次配置变更");
+            assert_eq!(config_changes.first(), Some(&change));
+            assert_eq!(theme_changes, 1, "{id} 应收到一次主题切换钩子");
         }
 
         let notes = registry
             .entries
             .iter()
             .find(|entry| entry.id() == "notes")
-            .and_then(|entry| entry.adapter.as_ref());
+            .and_then(|entry| entry.worker.as_ref());
         assert!(notes.is_none(), "未挂载条目应被批量派发跳过");
 
         let _ = fs::remove_dir_all(&root);
@@ -1532,14 +1519,22 @@ mod tests {
         }
 
         // 报错适配器不中断其余条目：clock 四类钩子均收到一次。
-        let Some(clock) = fake_plugin_mut(&mut registry, "clock") else {
+        let Some(snapshot) = inspect_fake(&mut registry, "clock", |p| {
+            (
+                p.suspends(),
+                p.resumes(),
+                p.config_changes().to_vec(),
+                p.theme_changes(),
+            )
+        }) else {
             let _ = fs::remove_dir_all(&root);
             return;
         };
-        assert_eq!(clock.suspends(), 1);
-        assert_eq!(clock.resumes(), 1);
-        assert_eq!(clock.config_changes().len(), 1);
-        assert_eq!(clock.theme_changes(), 1);
+        let (suspends, resumes, config_changes, theme_changes) = snapshot;
+        assert_eq!(suspends, 1);
+        assert_eq!(resumes, 1);
+        assert_eq!(config_changes.len(), 1);
+        assert_eq!(theme_changes, 1);
 
         let _ = fs::remove_dir_all(&root);
     }
@@ -1571,12 +1566,15 @@ mod tests {
         assert!(failure.error.contains("模拟主题切换失败"));
 
         // 失败适配器不影响其余条目：clock 同时收到事件与主题钩子。
-        let Some(clock) = fake_plugin_mut(&mut registry, "clock") else {
+        let Some(snapshot) = inspect_fake(&mut registry, "clock", |p| {
+            (p.events().to_vec(), p.theme_changes())
+        }) else {
             let _ = fs::remove_dir_all(&root);
             return;
         };
-        assert_eq!(clock.events(), &[AppEvent::ThemeChanged]);
-        assert_eq!(clock.theme_changes(), 1);
+        let (events, theme_changes) = snapshot;
+        assert_eq!(events, vec![AppEvent::ThemeChanged]);
+        assert_eq!(theme_changes, 1);
 
         let _ = fs::remove_dir_all(&root);
     }
