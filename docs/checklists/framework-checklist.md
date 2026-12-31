@@ -47,7 +47,7 @@ E1 日志 ──> E3 结构化字段 ──> E4 性能埋点
 - [~] **A1.2** 不同编译版本可互通
   - 验收：用两个不同 rustc 版本（如 1.100 与 1.101）分别编译宿主与插件，插件能正常加载并激活，无崩溃（分层 ABI 已定为 WIT/JSON-RPC，避开 Rust 稳定 ABI 问题；双版本互通验证待 WASM/IPC 运行时落地后执行）
 - [~] **A1.3** 插件崩溃不影响宿主
-  - 验收：插件内 `panic!` / `abort()` / 死循环 / 内存爆掉，宿主 appbar 仍可响应点击，其余插件不受影响（隔离策略已定：L1 WASM trap 捕获、L2/L3 进程级隔离。L1 已落地燃料预算：死循环耗尽燃料归 `Timeout`、`unreachable` 等陷阱归 `Plugin`，WAT 单测覆盖；已补运行期 `memory.grow` 超限拒绝、越界访问 trap、爆内存有界截断、单实例故障不影响健康实例的 WAT 断言；真实 Rust guest abort / 栈溢出与 L2/L3 进程级隔离验证待落地）
+  - 验收：插件内 `panic!` / `abort()` / 死循环 / 内存爆掉，宿主 appbar 仍可响应点击，其余插件不受影响（隔离策略已定：L1 WASM trap 捕获、L2/L3 进程级隔离。L1 已落地：燃料预算死循环归 `Timeout`、`unreachable`/越界访问归 `Plugin`，运行期 `memory.grow` 超限拒绝、爆内存有界截断；真实 Rust guest fixture 已覆盖 panic/abort、无界递归栈溢出、原生越界读取、爆内存 grow 拒绝，并经 scoped 线程并发断言故障实例不污染健康实例。剩余：L2/L3 进程级隔离验证与真机 appbar 响应目视）
 - [x] **A1.4** 插件接口有独立版本号
   - 验收：`deskmat-plugin-api` 有独立 `MAJOR.MINOR`，与宿主版本解耦；不兼容时拒绝加载并给出可读提示（core `PLUGIN_API_VERSION` 已落地；独立 SDK crate 拆分与兼容性拒绝加载逻辑待 P4）
 - [x] **A1.5** 决策已代码化
@@ -61,8 +61,8 @@ E1 日志 ──> E3 结构化字段 ──> E4 性能埋点
   - 验收：`core` 中所有对外枚举与结构体带 `#[non_exhaustive]`，或明确注释说明为何不加
 - [x] **A2.2** 内部实现不可见
   - 验收：`cargo public-api` 输出中无 `pub` 的内部辅助类型；内部项用 `#[doc(hidden)]` 或私有模块包裹
-- [~] **A2.3** 有 API 基线文件
-  - 验收：仓库中存在 `api.txt` 基线，CI 中比对，意外新增/删除公开符号即失败（基线已存在，CI 自动比对待 H2.2）
+- [x] **A2.3** 有 API 基线文件
+  - 验收：仓库中存在 `api.txt` 基线，CI 中比对，意外新增/删除公开符号即失败（基线存在，`cargo xtask api` 已纳入 GitHub 流水线并实跑通过，见 H2.2）
 - [x] **A2.4** 文档完整
   - 验收：`cargo doc` 无警告；`missing_docs = "deny"` 生效
 
@@ -175,8 +175,8 @@ E1 日志 ──> E3 结构化字段 ──> E4 性能埋点
 
 ### C3 生命周期钩子（P4）
 
-- [~] **C3.1** 钩子齐全
-  - 验收：`Plugin` trait 含 `activate` / `deactivate` / `on_suspend` / `on_resume` / `on_config_changed` / `on_theme_changed`
+- [x] **C3.1** 钩子齐全
+  - 验收：`Plugin` trait 含 `activate` / `deactivate` / `on_suspend` / `on_resume` / `on_config_changed` / `on_theme_changed`（另含 `on_app_event` / `on_tick` 事件与周期钩子；core `Plugin` trait 签名齐备，缺省导出为空操作默认实现）
 - [x] **C3.2** 钩子有超时
   - 验收：任一钩子执行超过 5 秒即被中断并记录。运行时 per-call 看门狗线程按 `hook_timeout`（对齐 `HOOK_TIMEOUT` 5s）等待，到期自动推进 epoch 中断卡死实例，`Trap::Interrupt` 归类超时；registry 记录 `elapsed_ms`/`timed_out`。派发按 ADR-0008 actor 独占工作线程模型：每实例独立 Engine/Linker，看门狗 epoch 只断本实例，批量路径先全量投出命令再并行等待归集；共享引擎 `interrupt_all` 与旧串行 invoke 已移除。
 - [x] **C3.3** 钩子失败可观测
@@ -277,8 +277,8 @@ E1 日志 ──> E3 结构化字段 ──> E4 性能埋点
 
 ### E4 性能埋点（P6）
 
-- [~] **E4.1** 冷启动可测
-  - 验收：能输出从进程启动到 appbar 可见的耗时。进程入口计时，界面可见后启动日志携带 `duration_ms`（毫秒）。
+- [x] **E4.1** 冷启动可测
+  - 验收：能输出从进程启动到 appbar 可见的耗时。入口 `Instant::now()` 计时，appbar `.show()` 并转入 Running 后启动日志携带 `duration_ms`（毫秒）；CI 基线判定归 G6.1。
 - [ ] **E4.2** 悬停延迟可测
   - 验收：能输出从鼠标移入图标到 flyout 可见的耗时（待 flyout UI 落地）。
 - [~] **E4.3** 插件激活可测
@@ -357,7 +357,7 @@ E1 日志 ──> E3 结构化字段 ──> E4 性能埋点
 ### G1 假实现（P0）
 
 - [x] **G1.1** 每个 trait 有内存实现
-  - 验收：`core` 中每个 trait 都有对应的 `Fake*` 或 `Mock*` 实现（当前 16 个 trait 各有可复用 `Fake*`，见 `core/src/testing/fakes.rs`；`ConfigMigration` 对应 `FakeConfigMigration`，支持恒等或闭包变换）
+  - 验收：`core` 中每个 trait 都有对应的 `Fake*` 或 `Mock*` 实现（当前 18 个 trait 各有可复用 `Fake*`，见 `core/src/testing/fakes.rs`；`ConfigMigration` 对应 `FakeConfigMigration`，支持恒等或闭包变换）
 - [x] **G1.2** 可脱离 Win32 运行
   - 验收：`cargo test -p deskmat-core` 在无 Windows API 依赖下通过
 
@@ -371,7 +371,7 @@ E1 日志 ──> E3 结构化字段 ──> E4 性能埋点
 ### G3 契约测试（P5）
 
 - [~] **G3.1** 每个 trait 一套契约测试
-  - 验收：同一套契约测试能跑在真实实现与假实现上，两者行为一致（16 个 trait 均有接受 `&dyn Trait` 的契约函数，假实现全部跑通；平台真实实现目前仅复用 Surface / AppBarHost / ThemeSource 三套，其余真实实现随平台、UI、shell 落地后接入）
+  - 验收：同一套契约测试能跑在真实实现与假实现上，两者行为一致（18 个 trait 均有接受 `&dyn Trait` 的契约函数，假实现全部跑通；平台真实实现目前仅复用 Surface / AppBarHost / ThemeSource 三套，其余真实实现随平台、UI、shell 落地后接入）
 - [ ] **G3.2** 新实现自动继承
   - 验收：新增平台实现时，复用契约测试即可验证，无需重写（契约函数已按 trait 抽象；尚无常备的"实现即自动跑契约"的注册机制，留待 P5 工程化收口）
 
@@ -404,8 +404,8 @@ E1 日志 ──> E3 结构化字段 ──> E4 性能埋点
 
 - [x] **H2.1** 有基线文件
   - 验收：仓库中存在 `api.txt`（由 `cargo xtask api` 生成/比对）
-- [~] **H2.2** CI 比对
-  - 验收：公开符号意外变化时 CI 失败（`cargo xtask api` 已纳入 `ci.yml`，待流水线实跑确认）
+- [x] **H2.2** CI 比对
+  - 验收：公开符号意外变化时 CI 失败（`cargo xtask api` 已纳入 `.github/workflows/ci.yml`，GitHub Windows 流水线多次实跑全绿，意外符号变化即阻断）
 
 ### H3 xtask（P5）
 
@@ -520,15 +520,15 @@ E1 日志 ──> E3 结构化字段 ──> E4 性能埋点
 
 | 编号 | 现象 | 原因 | 处理 | 负责人 | 日期 |
 |---|---|---|---|---|---|
-| A1.2 / A1.3 | 双 rustc 版本互通、插件故障隔离尚未验证 | ADR-0001 已采纳（分层/WIT/JSON-RPC/仅 Rust/Win11）；L1 最小运行时 crate 已落地（ADR-0004），燃料预算与 trap 归类已接；上下文挂载模型定案（ADR-0006），`request_capability`、`notify`、`set_badge`、`set_progress`、`set_preview_actions`、`storage.set`、`storage.remove`、`storage.get` 已转发；core 类型化事件接缝 `on_app_event` 与注册表广播/定向派发已就位，WASM 侧事件名/负载骨架编码已转发到 guest 可选导出 `on_event`（WAT 单测）；shell 字节→适配器工厂端口、挂载接缝与 L1 模块字节读取就位，启动期 L1 装配管线已接通（读字节→实例化→挂载，失败归集不中断，组装单测）；启动批量激活、退出反向批量停用已挂编排，失败归集 HookFailure；次要钩子（挂起/恢复/配置变更/主题切换）注册表批量派发、ThemeChanged 联动、App 挂起/恢复/配置订阅调度触发点与 WASM 侧四类可选导出转发已接，失败归集对应 HookFailure；入参严格 UTF-8 与缓冲区所有权骨架已落地，剩余 WIT 类型绑定 / 完整类型编解码、真实 Rust guest abort/栈溢出更深故障注入 | epoch 中断 / 内存配额 / 运行期 grow 超限拒绝与基础故障隔离已落地后，再做双版本互通与 L2/L3 进程级隔离验证 | 待定 | 2026-12-28 |
-| E3.1 / E4.3 / C1~C7 | 插件相关日志与插件激活耗时、插件系统全部阻塞 | 插件注册表与 host function 未落地；L1 引擎骨架已就位（ABI 决策已定型） | 随插件注册表、host function 接线后回填 plugin_id 与激活耗时 | 待定 | 2026-12-27 |
+| A1.2 / A1.3 | 双 rustc 版本互通、L2/L3 进程级隔离尚未验证 | ADR-0001 分层/WIT/JSON-RPC/仅 Rust/Win11 已采纳；L1 WASM 运行时已落地：燃料预算、trap 归类、上下文挂载、事件/次要钩子转发、权限检查点、私有存储隔离、看门狗 epoch 中断与内存配额、真实 Rust guest panic/abort/栈溢出/越界/爆内存/并发隔离断言均已覆盖 | 剩余：stable 与 MSRV 双工具链互通实测、L2/L3 进程级隔离验证、真机 appbar 响应目视 | 待定 | 2026-12-31 |
+| E3.1 / E4.3 / C1~C7 | 注册表 / host function / 权限检查点已落地；剩余为清单原始 schema 解析、非法清单与不兼容插件的 appbar 显示/禁用态等 UI 层项 | 插件注册表、host function、权限检查点、钩子耗时与加载→激活耗时埋点均已落地 | 剩余随 R2 设置面板与真机 appbar 接线收尾 | 待定 | 2026-12-31 |
 | A4.1 | 组装集中未完全收口 | dispatcher/theme_source 已 trait 化；`main.rs`/`log.rs`/`crash.rs` 仍直调一次性平台函数（message_box/local_date/write_minidump） | 一次性 helper 是否端口化视后续需要；非可替换模块，不阻塞业务替身替换 | 待定 | 2026-12-27 |
 | E4.2 | 悬停延迟无法测量 | flyout 悬浮 UI 尚未实现 | 随 UI 层落地接入 | 待定 | 2026-12-26 |
 | E5.1 | 触发动作未接线 | 配置条目已枚举进快照；UI 层未接线 | 导出函数已就位；待 UI/快捷键触发接线 | 待定 | 2026-12-27 |
 | B4.2 / B4.3 | 适配器激活 / 打开插件界面、超时等待与应答未接线 | 意图已映射到插件并发布 PluginActivated 事件，未知命令记日志；平台互斥量/事件/共享段已落地，3s 预算已定义 | 激活与界面随 UI / 插件运行时；B4.3 超时等待与提示随 shell | 待定 | 2026-12-27 |
 | B5.3 | 安全模式禁用问题插件的动作未落地 | 依赖插件系统与 A1 ABI 决策 | 随插件运行时落地；计数清零与启动判定已就位 | 待定 | 2026-12-27 |
 | D5.1~D5.3 | 插件存储隔离/配额/清理 | 依赖插件系统与配置存储 | 随 P4 插件系统落地 | 待定 | 2026-12-26 |
-| D4.1 | 配置变更 1 秒时效 SLA | 订阅通道 + `ThreadBackgroundRegistry` 配置泵 + UI 收件箱派发；替身端到端 / 真实窗口（实测 ≤1ms）/ 256 条高频压测（实测约 11ms）均通过 1 秒 SLA；真实桌面进程 `--set-config theme=light` 冒烟日志 `waited_ms=1`、插件钩子落盘 `theme=ok` | — | 2026-12-28 |
+| D4.1 | 配置变更 1 秒时效 SLA（已收口） | 订阅通道 + `ThreadBackgroundRegistry` 配置泵 + UI 收件箱派发；替身端到端 / 真实窗口（实测 ≤1ms）/ 256 条高频压测（实测约 11ms）均通过 1 秒 SLA；真实桌面进程 `--set-config theme=light` 冒烟日志 `waited_ms=1`、插件钩子落盘 `theme=ok` | 已落地 | 已收口 | 2026-12-31 |
 | F4.1 | 总线丢弃事件落日志 | 有界队列与丢弃计数已就位，shell 发布后比对增量并落警告日志 | 真实慢消费者触发路径待运行时消息接入后验证 | 待定 | 2026-12-27 |
 | F6.1/F6.2 | 周期任务调度线程与插件生命周期绑定 | 已闭环：清单 `pollInterval` 声明间隔，激活注册到 `ThreadScheduler`，到点经总线定向 `PluginTicked` → 注册表派发 `on_tick`（core-module / 组件两路转发）；条目归集 `TaskId`，停用 / 退出批量取消，调度器关闭兜底 | 已落地 | 已收口 | 2026-12-30 |
 
