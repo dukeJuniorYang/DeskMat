@@ -225,6 +225,7 @@ pub deskmat_core::ConfigType::String
 pub deskmat_core::CrashRecord::detail: alloc::string::String
 pub deskmat_core::CrashRecord::state: core::option::Option<deskmat_core::lifecycle::AppState>
 pub deskmat_core::CrashRecord::timestamp: std::time::SystemTime
+pub deskmat_core::DiagnosticSnapshot::app_state: deskmat_core::lifecycle::AppState
 pub deskmat_core::DiagnosticSnapshot::app_version: alloc::string::String
 pub deskmat_core::DiagnosticSnapshot::config: alloc::vec::Vec<deskmat_core::diagnostic::ConfigEntry>
 pub deskmat_core::DiagnosticSnapshot::failed_plugins: alloc::vec::Vec<deskmat_core::diagnostic::FailedPlugin>
@@ -381,6 +382,7 @@ pub deskmat_core::crash::CrashRecord::timestamp: std::time::SystemTime
 pub deskmat_core::diagnostic::ConfigEntry::key: alloc::string::String
 pub deskmat_core::diagnostic::ConfigEntry::sensitive: bool
 pub deskmat_core::diagnostic::ConfigEntry::value: alloc::string::String
+pub deskmat_core::diagnostic::DiagnosticSnapshot::app_state: deskmat_core::lifecycle::AppState
 pub deskmat_core::diagnostic::DiagnosticSnapshot::app_version: alloc::string::String
 pub deskmat_core::diagnostic::DiagnosticSnapshot::config: alloc::vec::Vec<deskmat_core::diagnostic::ConfigEntry>
 pub deskmat_core::diagnostic::DiagnosticSnapshot::failed_plugins: alloc::vec::Vec<deskmat_core::diagnostic::FailedPlugin>
@@ -772,6 +774,8 @@ pub fn deskmat_core::dispatch::UiDispatcher::post(&self, deskmat_core::dispatch:
 pub fn deskmat_core::dispatch::UiHost::appbar_mut(&mut self, deskmat_core::dispatch::AppBarId) -> core::option::Option<&mut (dyn deskmat_core::appbar::AppBarHost + 'static)>
 pub fn deskmat_core::dispatch::UiHost::surface_mut(&mut self, deskmat_core::dispatch::SurfaceId) -> core::option::Option<&mut (dyn deskmat_core::surface::Surface + 'static)>
 pub fn deskmat_core::is_sensitive_key(&str) -> bool
+pub fn deskmat_core::lifecycle::AppState::as_str(self) -> &'static str
+pub fn deskmat_core::lifecycle::AppState::as_str(self) -> &'static str
 pub fn deskmat_core::lifecycle::AppState::can_transition(self, deskmat_core::lifecycle::AppState) -> bool
 pub fn deskmat_core::lifecycle::AppState::can_transition(self, deskmat_core::lifecycle::AppState) -> bool
 pub fn deskmat_core::lifecycle::StateMachine::default() -> Self

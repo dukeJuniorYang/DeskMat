@@ -15,6 +15,7 @@ use deskmat_core::config::ConfigStore;
 use deskmat_core::diagnostic::{
     ConfigEntry, DiagnosticSnapshot, FailedPlugin, LoadedPlugin, LogExcerpt, SystemInfo,
 };
+use deskmat_core::lifecycle::AppState;
 use serde_json::Value;
 
 use crate::archive::{write_zip_file, ZipEntry};
@@ -98,9 +99,11 @@ pub fn collect_sensitive_literals() -> Vec<String> {
 pub fn build_snapshot(
     registry: &PluginRegistry,
     config: &dyn ConfigStore,
+    app_state: AppState,
 ) -> io::Result<DiagnosticSnapshot> {
     let system = system_info();
     let mut snapshot = DiagnosticSnapshot::new(env!("CARGO_PKG_VERSION"), system);
+    snapshot.app_state = app_state;
 
     snapshot.plugins = registry
         .loaded_manifests()
@@ -139,8 +142,9 @@ pub fn build_snapshot(
 pub fn build_sanitized_snapshot(
     registry: &PluginRegistry,
     config: &dyn ConfigStore,
+    app_state: AppState,
 ) -> io::Result<DiagnosticSnapshot> {
-    let snapshot = build_snapshot(registry, config)?;
+    let snapshot = build_snapshot(registry, config, app_state)?;
     let literals = collect_sensitive_literals();
     Ok(snapshot.sanitized(&literals))
 }
@@ -198,6 +202,7 @@ fn snapshot_to_value(snapshot: &DiagnosticSnapshot) -> Value {
 
     serde_json::json!({
         "app_version": snapshot.app_version,
+        "app_state": snapshot.app_state.as_str(),
         "system": {
             "os": snapshot.system.os,
             "arch": snapshot.system.arch,
@@ -247,8 +252,9 @@ pub fn export_snapshot_zip(snapshot: &DiagnosticSnapshot, dest: &Path) -> io::Re
 pub fn export_diagnostic_zip(
     registry: &PluginRegistry,
     config: &dyn ConfigStore,
+    app_state: AppState,
 ) -> io::Result<PathBuf> {
-    let snapshot = build_sanitized_snapshot(registry, config)?;
+    let snapshot = build_sanitized_snapshot(registry, config, app_state)?;
     let dir = resolve_diag_dir()?;
     fs::create_dir_all(&dir)?;
 
@@ -290,6 +296,7 @@ mod tests {
             arch: "x86_64".to_string(),
         };
         let mut snapshot = DiagnosticSnapshot::new("0.1.0", system);
+        snapshot.app_state = AppState::Running;
         snapshot.plugins.push(LoadedPlugin {
             id: "pomodoro".to_string(),
             name: "Pomodoro".to_string(),
@@ -315,6 +322,7 @@ mod tests {
         let value = snapshot_to_value(&test_snapshot());
 
         assert_eq!(value["app_version"], "0.1.0");
+        assert_eq!(value["app_state"], "running");
         assert_eq!(value["system"]["os"], "Windows");
         assert_eq!(value["system"]["arch"], "x86_64");
         assert_eq!(value["plugins"][0]["id"], "pomodoro");

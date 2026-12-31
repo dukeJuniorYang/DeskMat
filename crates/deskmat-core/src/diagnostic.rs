@@ -4,6 +4,8 @@
 //! zip 打包、日志文件收集、系统信息读取、路径解析由组装层（shell）接入。
 //! core 不引入第三方序列化 / 压缩依赖。
 
+use crate::lifecycle::AppState;
+
 /// 脱敏后在导出物中替换敏感值所用的占位文本。
 pub const REDACTED: &str = "[redacted]";
 
@@ -134,6 +136,8 @@ pub struct LogExcerpt {
 pub struct DiagnosticSnapshot {
     /// 应用版本号。
     pub app_version: String,
+    /// 快照采集时的应用生命周期状态。
+    pub app_state: AppState,
     /// 系统信息。
     pub system: SystemInfo,
     /// 已加载插件概要。
@@ -147,10 +151,12 @@ pub struct DiagnosticSnapshot {
 }
 
 impl DiagnosticSnapshot {
-    /// 以应用版本与系统信息构造空快照，插件 / 配置 / 日志随后填入。
+    /// 以应用版本与系统信息构造空快照，插件 / 配置 / 日志随后填入；
+    /// 生命周期状态默认为 [`AppState::Starting`]，装配层可在采集时覆盖。
     pub fn new(app_version: impl Into<String>, system: SystemInfo) -> Self {
         Self {
             app_version: app_version.into(),
+            app_state: AppState::Starting,
             system,
             plugins: Vec::new(),
             failed_plugins: Vec::new(),
@@ -165,6 +171,7 @@ impl DiagnosticSnapshot {
     pub fn sanitized(&self, sensitive_literals: &[String]) -> Self {
         Self {
             app_version: self.app_version.clone(),
+            app_state: self.app_state,
             system: self.system.clone(),
             plugins: self.plugins.clone(),
             failed_plugins: self.failed_plugins.clone(),
@@ -361,6 +368,7 @@ mod tests {
             arch: "x86_64".to_string(),
         };
         let mut snapshot = DiagnosticSnapshot::new("0.1.0", system);
+        snapshot.app_state = AppState::Running;
         snapshot.plugins.push(LoadedPlugin {
             id: "pomodoro".to_string(),
             name: "Pomodoro".to_string(),
@@ -397,6 +405,7 @@ mod tests {
 
         assert_eq!(sanitized.plugins.len(), 1);
         assert_eq!(sanitized.plugins[0].id, "pomodoro");
+        assert_eq!(sanitized.app_state, AppState::Running);
 
         let log = &sanitized.logs[0].text;
         assert!(!log.contains("ghp_xyz"));

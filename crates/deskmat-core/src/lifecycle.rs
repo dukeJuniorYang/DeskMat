@@ -64,6 +64,18 @@ impl AppState {
                 | (AppState::SafeMode, AppState::ShuttingDown)
         )
     }
+
+    /// 稳定的小写蛇串标识，供诊断快照 / 日志等机器可读场景落盘。
+    pub fn as_str(self) -> &'static str {
+        match self {
+            AppState::Starting => "starting",
+            AppState::Running => "running",
+            AppState::Suspended => "suspended",
+            AppState::ShuttingDown => "shutting_down",
+            AppState::Crashed => "crashed",
+            AppState::SafeMode => "safe_mode",
+        }
+    }
 }
 
 /// 应用状态跟踪器。
@@ -206,5 +218,15 @@ mod tests {
             "启动降级进入安全模式合法"
         );
         assert_eq!(safe.state(), AppState::SafeMode);
+    }
+
+    #[test]
+    fn state_strings_are_stable_snake_case() {
+        assert_eq!(AppState::Starting.as_str(), "starting");
+        assert_eq!(AppState::Running.as_str(), "running");
+        assert_eq!(AppState::Suspended.as_str(), "suspended");
+        assert_eq!(AppState::ShuttingDown.as_str(), "shutting_down");
+        assert_eq!(AppState::Crashed.as_str(), "crashed");
+        assert_eq!(AppState::SafeMode.as_str(), "safe_mode");
     }
 }

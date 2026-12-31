@@ -13,6 +13,7 @@
 
 ### 新增
 
+- **core / shell（诊断快照纳入生命周期状态 · B1.3）**：`DiagnosticSnapshot` 补 `app_state` 字段，采集时从 `StateMachine` 取当前应用状态（Starting/Running/Suspended/ShuttingDown/Crashed/SafeMode），脱敏副本原样透传；`AppState` 补 `as_str()` 稳定小写蛇串标识，快照 JSON 落盘 `app_state` 字段。快照触发动作仍挂 R2 UI，本切片只补数据模型、装配接缝与单测，不接导出入口。
 - **shell（插件钩子独占 worker 骨架 · F3 / B1.1，ADR-0008）**：新增 `plugin_worker` 模块，按 actor 模型为单个适配器派生独占工作线程：钩子命令经 mpsc channel 投递、oneshot 通道回传结果，worker 线程独占 `&mut` 访问适配器；core `Plugin` trait 签名保持 `&mut self` 不变，适配器 / 上下文不要求 `Sync`。协议覆盖激活 / 停用 / 类型化事件 / 挂起 / 恢复 / 配置变更 / 主题切换 / 周期任务八类钩子；命令投递失败归 `InvalidState`，结果等待超时归 `Timeout`（对齐 `HOOK_TIMEOUT` 5s）；`Shutdown` 命令投递并 join，析构兜底防止线程泄漏。单测覆盖激活 / 停用与各生命周期钩子路由、guest 错误透传、关闭后调用归无效状态。B1.2 注册表接入紧随其后；B2 批量并发前需改每实例独立引擎消除 epoch 误伤。
 - **shell（注册表接入 worker · F3 / B1.2，ADR-0008）**：注册表条目由直持 `Box<dyn Plugin>` 改为持有 `Option<PluginWorker>`；两处挂载先在注册表线程完成 `attach_context` 装配，再把适配器移交独占 worker 线程。激活 / 停用 / 类型化事件 / 挂起 / 恢复 / 配置变更 / 主题切换 / 周期任务八类钩子全部改经 worker 命令派发，失败归集与计时观测口径不变。适配器移入 worker 后外部不可达：worker 补 `inspect` 探查命令，把闭包投递到独占线程内完成下转型与状态收集，再回传 owned 快照；注册表测试辅助与上下文隔离断言改经此接缝，闭包 / 结果均要求 `Send`。B1 阶段并发度 1，行为等价串行；移除骨架阶段的死代码豁免。B2 批量并发前仍需先改每实例独立引擎消除共享引擎 epoch 误伤。
 - **plugin-wasm（每实例独立引擎 · F3 / B2.1，ADR-0008）**：core-module 与组件模型两条运行时不再复用共享 Engine / Linker，运行时壳只保留 `RuntimeLimits` 配额端口；`load` 内为单个实例新建独立引擎与链接器、注册宿主函数 / bindgen 导入与 WASI，实例化后链接器随局部作用域丢弃。引擎按插件独占，看门狗推进的 epoch 只作用本实例，并发派发不再误伤健康实例；移除共享引擎级 `interrupt_all`，插件暴露 per-instance `interrupt` 作为测试 / 编排终止接缝。组件格式识别 `recognizes` 用临时探测引擎解析，不执行 guest 代码。epoch 手动中断与看门狗超时、并发崩溃隔离单测保持通过。

@@ -113,7 +113,7 @@
 |---|---|---|
 | A1.2 双版本互通 | ABI 定为 WIT/JSON-RPC，避开 Rust 稳定 ABI；口径已定：stable 与 MSRV 1.98 分编宿主/guest，按 WIT 契约版本校验，不比对 Rust 内部 ABI | 双工具链编译宿主/guest 加载激活实测待 R1/R3 环境；本轮无代码改动、无版本断言进门禁 |
 | A1.3 崩溃隔离 | 隔离策略已定（L1 WASM trap 捕获、L2/L3 进程级隔离） | 故障注入（panic/abort/死循环/爆内存）验证待运行时 |
-| B1.3 状态可查询 | `StateMachine::state()` | 诊断快照纳入状态字段 |
+| B1.3 状态可查询 | `StateMachine::state()`；诊断快照 `DiagnosticSnapshot.app_state` 已纳入状态字段并随脱敏副本透传，JSON 落盘 `app_state` | 快照导出触发动作随 R2 UI 接入 |
 | B2.3 启动耗时可见 | `StepRecord.elapsed` 记录每步耗时 | 接入日志门面输出每步耗时 |
 | B3.1 关闭有超时 | `SHUTDOWN_ACTION_TIMEOUT` 2s 预算 | 看门狗与强制中断随 F3 / shell 接线 |
 | B4.1 第二实例单实例 | 命名互斥量 + 早期抢锁 + 守卫随 App 持有 | 双开 10 次手工进程数验证 |
