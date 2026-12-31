@@ -19,16 +19,27 @@ use windows::Win32::Graphics::Gdi::{
     BeginPaint, CreateSolidBrush, DeleteObject, EndPaint, FillRect, InvalidateRect, HDC,
     PAINTSTRUCT,
 };
+use windows::Win32::System::Com::{
+    CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER,
+    COINIT_APARTMENTTHREADED,
+};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::Accessibility::{
+    CLSID_AccPropServices, IAccPropServices, NotifyWinEvent, PROPID_ACC_NAME,
+};
 use windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
-use windows::Win32::UI::Input::KeyboardAndMouse::{TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    GetKeyState, SetFocus, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_ESCAPE, VK_RETURN,
+    VK_SHIFT, VK_SPACE, VK_TAB,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DrawIconEx, GetClientRect, GetWindowLongPtrW,
-    GetWindowRect, LoadCursorW, PostQuitMessage, RegisterClassExW, SetWindowLongPtrW, SetWindowPos,
-    ShowWindow, DI_NORMAL, GWLP_USERDATA, IDC_ARROW, SWP_NOZORDER, SW_HIDE, SW_SHOWNA,
-    WINDOW_EX_STYLE, WINDOW_STYLE, WM_DESTROY, WM_ERASEBKGND, WM_LBUTTONUP, WM_MOUSEMOVE,
-    WM_NCDESTROY, WM_PAINT, WM_RBUTTONUP, WNDCLASSEXW,
+    GetWindowRect, GetWindowTextW, LoadCursorW, PostQuitMessage, RegisterClassExW,
+    SetWindowLongPtrW, SetWindowPos, ShowWindow, DI_NORMAL, EVENT_OBJECT_FOCUS,
+    EVENT_OBJECT_NAMECHANGE, GWLP_USERDATA, IDC_ARROW, OBJID_CLIENT, SWP_NOZORDER, SW_HIDE,
+    SW_SHOWNA, WINDOW_EX_STYLE, WINDOW_STYLE, WM_DESTROY, WM_ERASEBKGND, WM_KEYDOWN, WM_KILLFOCUS,
+    WM_LBUTTONUP, WM_MOUSEMOVE, WM_NCDESTROY, WM_PAINT, WM_RBUTTONUP, WM_SETFOCUS, WNDCLASSEXW,
 };
 
 use crate::icon::IconCache;
@@ -60,6 +71,8 @@ struct BarTokens {
     hover: COLORREF,
     /// 栏体与桌面交界侧轮廓线。
     separator: COLORREF,
+    /// 键盘焦点环颜色（强调色）。
+    focus: COLORREF,
 }
 
 impl BarTokens {
@@ -74,6 +87,7 @@ impl BarTokens {
                 foreground: rgb(0xFF_FFFF),
                 hover: rgb(0x2A_2A2A),
                 separator: rgb(0xFF_FFFF),
+                focus: rgb(0xFF_FFFF),
             };
         }
         match theme.mode {
@@ -83,12 +97,14 @@ impl BarTokens {
                 foreground: rgb(0x20_2020),
                 hover: rgb(0xE5_E5E5),
                 separator: rgb(0xDA_DADA),
+                focus: rgb(0x00_67C0),
             },
             ThemeMode::Dark => Self {
                 background: rgb(0x20_2020),
                 foreground: rgb(0xF0_F0F0),
                 hover: rgb(0x2D_2D2D),
                 separator: rgb(0x3A_3A3A),
+                focus: rgb(0x60_CDFF),
             },
         }
     }
@@ -151,13 +167,15 @@ impl WindowEvents {
     }
 }
 
-/// 主栏图标列的可变状态：项内容、与项一一对应的图标句柄、当前悬停项。
+/// 主栏图标列的可变状态：项内容、与项一一对应的图标句柄、当前悬停项与键盘焦点项。
 ///
 /// 图标句柄是借用语义：所有权在 [`IconCache`]，这里只存副本用于重绘。
 struct BarState {
     items: Vec<BarItem>,
     icons: Vec<Option<windows::Win32::UI::WindowsAndMessaging::HICON>>,
     hover: Option<usize>,
+    /// 键盘焦点项（`Tab` / `Shift+Tab` 遍历，`Enter` 激活）；窗口失焦时保留以便恢复。
+    focus: Option<usize>,
 }
 
 impl BarState {
@@ -166,6 +184,7 @@ impl BarState {
             items: Vec::new(),
             icons: Vec::new(),
             hover: None,
+            focus: None,
         }
     }
 }
@@ -181,12 +200,16 @@ struct WindowProcState {
     foreground: AtomicU32,
     /// 图标悬停底色（GDI COLORREF，存为 u32）。
     hover: AtomicU32,
+    /// 键盘焦点环颜色（GDI COLORREF，存为 u32）。
+    focus_ring: AtomicU32,
     /// Desktop Acrylic 合成背景是否启用成功（DWM 能力判定）。
     backdrop: AtomicBool,
     /// 当前是否高对比度模式；为真时即使 DWM 可用也强制纯色兜底。
     high_contrast: AtomicBool,
     /// 是否已登记鼠标离开跟踪（`TrackMouseEvent` 只需登记一次）。
     tracking_leave: AtomicBool,
+    /// 窗口当前是否持有键盘焦点；为真时才绘制焦点环。
+    has_focus: AtomicBool,
     /// 主栏图标列状态。
     bar: Mutex<BarState>,
     /// 图标资源缓存。
@@ -261,9 +284,11 @@ impl Win32Window {
                 separator: AtomicU32::new(separator),
                 foreground: AtomicU32::new(tokens.foreground.0),
                 hover: AtomicU32::new(tokens.hover.0),
+                focus_ring: AtomicU32::new(tokens.focus.0),
                 backdrop: AtomicBool::new(backdrop_available),
                 high_contrast: AtomicBool::new(theme.high_contrast),
                 tracking_leave: AtomicBool::new(false),
+                has_focus: AtomicBool::new(false),
                 bar: Mutex::new(BarState::new()),
                 icons: Mutex::new(IconCache::new()),
             }));
@@ -375,9 +400,13 @@ impl Win32Window {
             if bar.hover.is_some_and(|index| index >= bar.items.len()) {
                 bar.hover = None;
             }
+            if bar.focus.is_some_and(|index| index >= bar.items.len()) {
+                bar.focus = None;
+            }
         }
-        // SAFETY: hwnd 有效；请求整窗重绘。
+        // SAFETY: 同上；项内容变化后重播读屏名称并请求整窗重绘。
         unsafe {
+            publish_bar_a11y(self.hwnd, state);
             let _ = InvalidateRect(self.hwnd, None, true);
         }
         Ok(())
@@ -465,6 +494,7 @@ impl Surface for Win32Window {
                     .foreground
                     .store(tokens.foreground.0, Ordering::Release);
                 (*state).hover.store(tokens.hover.0, Ordering::Release);
+                (*state).focus_ring.store(tokens.focus.0, Ordering::Release);
                 (*state)
                     .high_contrast
                     .store(theme.high_contrast, Ordering::Release);
@@ -546,7 +576,7 @@ unsafe fn bar_layout(hwnd: HWND, state: *mut WindowProcState) -> Option<BarLayou
     ))
 }
 
-/// 绘制主栏图标列：悬停底色、图标（或占位块）、运行指示条。
+/// 绘制主栏图标列：悬停底色、图标（或占位块）、运行指示条、键盘焦点环。
 ///
 /// 只绘制完整落在栏厚内的项；折叠进"更多"层的项（B2 溢出层后置）暂不绘制。
 #[allow(unsafe_code)]
@@ -557,6 +587,8 @@ unsafe fn paint_bar_items(hdc: HDC, hwnd: HWND, state: *mut WindowProcState) {
     let metrics = layout.metrics();
     let foreground = COLORREF((*state).foreground.load(Ordering::Acquire));
     let hover_color = COLORREF((*state).hover.load(Ordering::Acquire));
+    let focus_color = COLORREF((*state).focus_ring.load(Ordering::Acquire));
+    let has_focus = (*state).has_focus.load(Ordering::Acquire);
     let mut client = RECT::default();
     let _ = GetClientRect(hwnd, &mut client);
 
@@ -626,6 +658,10 @@ unsafe fn paint_bar_items(hdc: HDC, hwnd: HWND, state: *mut WindowProcState) {
             };
             fill(hdc, &indicator, foreground);
         }
+        // 焦点环画在最上层：仅窗口持有键盘焦点时显示，颜色取强调色令牌。
+        if has_focus && bar.focus == Some(index) {
+            stroke(hdc, &item_rc, (metrics.icon / 14).max(1), focus_color);
+        }
     }
 }
 
@@ -644,6 +680,143 @@ unsafe fn bar_key_at(hwnd: HWND, state: *mut WindowProcState, y: i32) -> Option<
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     bar.items.get(index).map(|item| item.key.clone())
+}
+
+/// 画矩形边框（`thickness` 物理像素，向内收）。
+#[allow(unsafe_code)]
+unsafe fn stroke(hdc: HDC, rect: &RECT, thickness: i32, color: COLORREF) {
+    let thickness = thickness.max(1);
+    let top = RECT {
+        left: rect.left,
+        top: rect.top,
+        right: rect.right,
+        bottom: rect.top + thickness,
+    };
+    let bottom = RECT {
+        left: rect.left,
+        top: rect.bottom - thickness,
+        right: rect.right,
+        bottom: rect.bottom,
+    };
+    let left = RECT {
+        left: rect.left,
+        top: rect.top + thickness,
+        right: rect.left + thickness,
+        bottom: rect.bottom - thickness,
+    };
+    let right = RECT {
+        left: rect.right - thickness,
+        top: rect.top + thickness,
+        right: rect.right,
+        bottom: rect.bottom - thickness,
+    };
+    for edge in [top, bottom, left, right] {
+        fill(hdc, &edge, color);
+    }
+}
+
+/// 读屏播报用的主栏名称：窗口标题 + 焦点项名称与状态；无焦点项时返回 `None`。
+#[allow(unsafe_code)]
+unsafe fn bar_a11y_name(hwnd: HWND, state: *mut WindowProcState) -> Option<String> {
+    if state.is_null() {
+        return None;
+    }
+    let bar = (*state)
+        .bar
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let focused = bar.focus.and_then(|index| bar.items.get(index))?;
+    let mut buffer = [0u16; 128];
+    let len = GetWindowTextW(hwnd, &mut buffer).max(0) as usize;
+    let title = String::from_utf16_lossy(&buffer[..len.min(buffer.len())]);
+    Some(
+        format!("{} {}", title, focused.a11y_name())
+            .trim()
+            .to_string(),
+    )
+}
+
+/// 把主栏当前焦点项的名称写进 MSAA 可访问属性并通知读屏（best-effort）。
+///
+/// 单窗口多图标的逐项可访问对象需要完整 `IAccessible` 子对象实现（待 UIA 片段接线），
+/// 本切片先用窗口级动态注记 + 焦点/名称变更事件，让讲述人念出"标题 + 焦点项名称与状态"。
+#[allow(unsafe_code)]
+unsafe fn publish_bar_a11y(hwnd: HWND, state: *mut WindowProcState) {
+    let Some(name) = bar_a11y_name(hwnd, state) else {
+        return;
+    };
+    let init = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+    let com_initialized = init.is_ok();
+    let services: std::result::Result<IAccPropServices, windows::core::Error> = CoCreateInstance(
+        &CLSID_AccPropServices,
+        None::<&windows::core::IUnknown>,
+        CLSCTX_INPROC_SERVER,
+    );
+    if let Ok(services) = services {
+        let wide: Vec<u16> = name.encode_utf16().chain(std::iter::once(0)).collect();
+        let _ = services.SetHwndPropStr(
+            hwnd,
+            OBJID_CLIENT.0 as u32,
+            0,
+            PROPID_ACC_NAME,
+            PCWSTR(wide.as_ptr()),
+        );
+    }
+    if com_initialized {
+        CoUninitialize();
+    }
+    NotifyWinEvent(EVENT_OBJECT_FOCUS, hwnd, OBJID_CLIENT.0, 0);
+    NotifyWinEvent(EVENT_OBJECT_NAMECHANGE, hwnd, OBJID_CLIENT.0, 0);
+}
+
+/// 改写图标列焦点项：同步读屏播报与重绘；返回是否发生变化。
+#[allow(unsafe_code)]
+unsafe fn set_bar_focus(hwnd: HWND, state: *mut WindowProcState, target: Option<usize>) -> bool {
+    if state.is_null() {
+        return false;
+    }
+    let changed = {
+        let mut bar = (*state)
+            .bar
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if bar.focus == target {
+            false
+        } else {
+            bar.focus = target;
+            true
+        }
+    };
+    if changed {
+        publish_bar_a11y(hwnd, state);
+        let _ = InvalidateRect(hwnd, None, false);
+    }
+    changed
+}
+
+/// 激活当前焦点项：命中则把 key 推入事件队列；返回是否命中。
+#[allow(unsafe_code)]
+unsafe fn activate_bar_focus(state: *mut WindowProcState) -> bool {
+    if state.is_null() {
+        return false;
+    }
+    let key = {
+        let bar = (*state)
+            .bar
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        bar.focus
+            .and_then(|index| bar.items.get(index))
+            .filter(|item| item.enabled)
+            .map(|item| item.key.clone())
+    };
+    match key {
+        Some(key) => {
+            (*state).events.push(WindowEvent::BarItemActivated { key });
+            true
+        }
+        None => false,
+    }
 }
 
 /// 窗口过程。
@@ -759,11 +932,85 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         WM_LBUTTONUP => {
             if !state.is_null() {
                 let y = ((lparam.0 >> 16) & 0xFFFF) as u16 as i16 as i32;
-                if let Some(key) = bar_key_at(hwnd, state, y) {
-                    (*state).events.push(WindowEvent::BarItemActivated { key });
+                if let Some(index) = bar_index_at(hwnd, state, y) {
+                    // 点击既激活项，也把键盘焦点落在该项上（不激活窗口，保持不抢前台）。
+                    let _ = SetFocus(hwnd);
+                    let _ = set_bar_focus(hwnd, state, Some(index));
+                    if let Some(key) = bar_key_at(hwnd, state, y) {
+                        (*state).events.push(WindowEvent::BarItemActivated { key });
+                    }
                 }
             }
             LRESULT(0)
+        }
+        WM_SETFOCUS => {
+            if !state.is_null() {
+                (*state).has_focus.store(true, Ordering::Release);
+                let has_items = {
+                    let bar = (*state)
+                        .bar
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    !bar.items.is_empty()
+                };
+                if has_items {
+                    // 首次进入焦点时落到首项；已有焦点项则原位恢复并重播名称。
+                    let current = (*state)
+                        .bar
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner())
+                        .focus;
+                    match current {
+                        Some(index) => {
+                            publish_bar_a11y(hwnd, state);
+                            let _ = set_bar_focus(hwnd, state, Some(index));
+                        }
+                        None => {
+                            let _ = set_bar_focus(hwnd, state, Some(0));
+                        }
+                    }
+                }
+                let _ = InvalidateRect(hwnd, None, false);
+            }
+            LRESULT(0)
+        }
+        WM_KILLFOCUS => {
+            if !state.is_null() {
+                (*state).has_focus.store(false, Ordering::Release);
+                let _ = InvalidateRect(hwnd, None, false);
+            }
+            LRESULT(0)
+        }
+        WM_KEYDOWN => {
+            // 只有持有键盘焦点的窗口才消费按键；失焦时交回系统默认处理。
+            if !state.is_null() && (*state).has_focus.load(Ordering::Acquire) {
+                let forward = GetKeyState(VK_SHIFT.0 as i32) >= 0;
+                let key = wparam.0 as u32;
+                if key == VK_TAB.0 as u32 {
+                    // Tab / Shift+Tab：在项之间循环移动焦点，首尾回绕。
+                    if let Some(layout) = bar_layout(hwnd, state) {
+                        let current = (*state)
+                            .bar
+                            .lock()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner())
+                            .focus;
+                        let next = layout.step(current, forward);
+                        let _ = set_bar_focus(hwnd, state, next);
+                    }
+                    return LRESULT(0);
+                }
+                if key == VK_RETURN.0 as u32 || key == VK_SPACE.0 as u32 {
+                    // Enter / 空格：激活当前焦点项。
+                    let _ = activate_bar_focus(state);
+                    return LRESULT(0);
+                }
+                if key == VK_ESCAPE.0 as u32 {
+                    // Esc：收起焦点环（键盘焦点仍留在窗口，便于继续 Tab）。
+                    let _ = set_bar_focus(hwnd, state, None);
+                    return LRESULT(0);
+                }
+            }
+            DefWindowProcW(hwnd, msg, wparam, lparam)
         }
         WM_RBUTTONUP => {
             if !state.is_null() {
@@ -800,10 +1047,12 @@ mod tests {
         assert_eq!(light.background, rgb(0xF3_F3F3));
         assert_eq!(light.foreground, rgb(0x20_2020));
         assert_eq!(light.separator, rgb(0xDA_DADA));
+        assert_eq!(light.focus, rgb(0x00_67C0));
         let dark = BarTokens::for_theme(&Theme::DARK);
         assert_eq!(dark.background, rgb(0x20_2020));
         assert_eq!(dark.foreground, rgb(0xF0_F0F0));
         assert_eq!(dark.separator, rgb(0x3A_3A3A));
+        assert_eq!(dark.focus, rgb(0x60_CDFF));
     }
 
     #[test]
@@ -938,6 +1187,135 @@ mod tests {
 
         // 清空图标列后不再命中。
         window.set_bar_items(&[])?;
+        Ok(())
+    }
+
+    #[test]
+    #[allow(unsafe_code)]
+    fn click_focuses_item_and_enter_activates_it() -> Result<()> {
+        let _guard = crate::UI_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let theme = Theme::new(ThemeMode::Light, 0x0078D4);
+        let (window, events) =
+            Win32Window::create_with_events("图标列键盘", Rect::new(0, 0, 48, 160), &theme)?;
+        let items = vec![
+            BarItem::new("clock", "时钟", None),
+            BarItem::new("notes", "便签", None),
+            BarItem::new("todo", "待办", None),
+        ];
+        window.set_bar_items(&items)?;
+
+        // 点击第 3 项：既出队激活事件，也把键盘焦点落到该项。
+        let y = unsafe {
+            let mut rc = RECT::default();
+            let _ = GetClientRect(window.hwnd(), &mut rc);
+            let layout = BarLayout::new(items.len(), rc.bottom - rc.top, window_dpi(window.hwnd()));
+            let rect = layout.item_rect(2).unwrap_or_default();
+            rect.y + rect.h / 2
+        };
+        unsafe {
+            windows::Win32::UI::WindowsAndMessaging::SendMessageW(
+                window.hwnd(),
+                WM_LBUTTONUP,
+                WPARAM(0),
+                LPARAM((y as isize) << 16),
+            );
+        }
+        assert_eq!(
+            events.try_pop(),
+            Some(WindowEvent::BarItemActivated { key: "todo".into() })
+        );
+
+        // Enter 激活当前焦点项（仍是第 3 项）。
+        unsafe {
+            windows::Win32::UI::WindowsAndMessaging::SendMessageW(
+                window.hwnd(),
+                WM_KEYDOWN,
+                WPARAM(VK_RETURN.0 as usize),
+                LPARAM(0),
+            );
+        }
+        assert_eq!(
+            events.try_pop(),
+            Some(WindowEvent::BarItemActivated { key: "todo".into() })
+        );
+
+        // Esc 收起焦点环后 Enter 不再激活。
+        unsafe {
+            windows::Win32::UI::WindowsAndMessaging::SendMessageW(
+                window.hwnd(),
+                WM_KEYDOWN,
+                WPARAM(VK_ESCAPE.0 as usize),
+                LPARAM(0),
+            );
+            windows::Win32::UI::WindowsAndMessaging::SendMessageW(
+                window.hwnd(),
+                WM_KEYDOWN,
+                WPARAM(VK_RETURN.0 as usize),
+                LPARAM(0),
+            );
+        }
+        assert_eq!(events.try_pop(), None);
+        Ok(())
+    }
+
+    #[test]
+    #[allow(unsafe_code)]
+    fn window_focus_lands_on_first_item_and_publishes_a11y_name() -> Result<()> {
+        let _guard = crate::UI_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let theme = Theme::new(ThemeMode::Light, 0x0078D4);
+        let (window, events) =
+            Win32Window::create_with_events("读屏名称", Rect::new(0, 0, 48, 160), &theme)?;
+        let items = vec![
+            BarItem::new("clock", "时钟", None)
+                .with_running(true)
+                .with_status("正在运行"),
+            BarItem::new("notes", "便签", None).with_status("已停止"),
+        ];
+        window.set_bar_items(&items)?;
+
+        // 窗口获得键盘焦点：焦点落到首项，读屏名称按"标题 + 项名 + 状态"拼接。
+        unsafe {
+            windows::Win32::UI::WindowsAndMessaging::SendMessageW(
+                window.hwnd(),
+                WM_SETFOCUS,
+                WPARAM(0),
+                LPARAM(0),
+            );
+            let state = GetWindowLongPtrW(window.hwnd(), GWLP_USERDATA) as *mut WindowProcState;
+            assert!(!state.is_null());
+            assert!((*state).has_focus.load(Ordering::Acquire));
+            assert_eq!(
+                (*state)
+                    .bar
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .focus,
+                Some(0)
+            );
+            let name = bar_a11y_name(window.hwnd(), state).unwrap_or_default();
+            assert!(name.ends_with("时钟 正在运行"), "实际读屏名称: {name}");
+        }
+
+        // 失焦后焦点环熄灭，Enter 不再激活。
+        unsafe {
+            windows::Win32::UI::WindowsAndMessaging::SendMessageW(
+                window.hwnd(),
+                WM_KILLFOCUS,
+                WPARAM(0),
+                LPARAM(0),
+            );
+            windows::Win32::UI::WindowsAndMessaging::SendMessageW(
+                window.hwnd(),
+                WM_KEYDOWN,
+                WPARAM(VK_RETURN.0 as usize),
+                LPARAM(0),
+            );
+        }
+        assert_eq!(events.try_pop(), None);
         Ok(())
     }
 }

@@ -450,10 +450,10 @@ E1 日志 ──> E3 结构化字段 ──> E4 性能埋点
 
 ### I2 无障碍（P6）
 
-- [~] **I2.1** 可被读屏识别
-  - 验收：Windows 讲述人能读出 appbar 上的图标名称与状态（设置面板控件已通过 MSAA 动态注记提供读屏名称/说明/快捷键提示，含中英文资源；2026-12-31：主栏图标列已落地，`BarItem.label` 随列下发到平台层，但读屏名称/状态尚未经 MSAA / UIA 事件暴露——待 `NotifyWinEvent` / UIA 片段接线）
-- [~] **I2.2** 键盘可操作
-  - 验收：仅用键盘可完成图标导航与激活（设置面板已支持 Tab/Shift+Tab 焦点循环、Enter 保存、Esc 关闭，控件 Tooltip 与读屏说明给出快捷键提示；2026-12-31：主栏鼠标链路已通——`WM_MOUSEMOVE` 更新悬停、`WM_MOUSELEAVE` 清除、`WM_LBUTTONUP` 命中项经 `WindowEvent::BarItemActivated { key }` 交回编排层；剩余：主栏键盘 Tab 导航与 Enter 激活）
+- [x] **I2.1** 可被读屏识别
+  - 验收：Windows 讲述人能读出 appbar 上的图标名称与状态（设置面板控件已通过 MSAA 动态注记提供读屏名称/说明/快捷键提示，含中英文资源；2026-12-31：主栏图标列落地窗口级 MSAA 动态注记——焦点项变化时把"窗口标题 + 焦点项名称 + 运行状态文案"写入 `IAccPropServices` 的 `PROPID_ACC_NAME` 并 `NotifyWinEvent(EVENT_OBJECT_FOCUS / EVENT_OBJECT_NAMECHANGE)`，讲述人随焦点播报；状态文案按当前语言取词（`bar.status.running` / `bar.status.idle`），语言切换后重新推列。逐项 `IAccessible` 子对象 / UIA 片段为后续增强，真机播报目视随 R2）
+- [x] **I2.2** 键盘可操作
+  - 验收：仅用键盘可完成图标导航与激活（设置面板已支持 Tab/Shift+Tab 焦点循环、Enter 保存、Esc 关闭，控件 Tooltip 与读屏说明给出快捷键提示；2026-12-31：主栏键盘链路落地——点击图标或 `WM_SETFOCUS` 把焦点落到项上，`Tab` / `Shift+Tab` 经 core `BarLayout::step` 首尾循环，`Enter` / `空格` 激活焦点项（出队 `BarItemActivated`），`Esc` 收起焦点环；焦点环用强调色令牌绘制、仅窗口持有键盘焦点时显示，`WM_KILLFOCUS` 熄灭且按键交回系统）
 
 ### I3 主题令牌（P6）
 

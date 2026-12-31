@@ -223,6 +223,7 @@ pub deskmat_core::BarItem::icon: core::option::Option<alloc::string::String>
 pub deskmat_core::BarItem::key: alloc::string::String
 pub deskmat_core::BarItem::label: alloc::string::String
 pub deskmat_core::BarItem::running: bool
+pub deskmat_core::BarItem::status: alloc::string::String
 pub deskmat_core::BarMetrics::gap: i32
 pub deskmat_core::BarMetrics::icon: i32
 pub deskmat_core::BarMetrics::width: i32
@@ -370,6 +371,7 @@ pub deskmat_core::bar::BarItem::icon: core::option::Option<alloc::string::String
 pub deskmat_core::bar::BarItem::key: alloc::string::String
 pub deskmat_core::bar::BarItem::label: alloc::string::String
 pub deskmat_core::bar::BarItem::running: bool
+pub deskmat_core::bar::BarItem::status: alloc::string::String
 pub deskmat_core::bar::BarMetrics::gap: i32
 pub deskmat_core::bar::BarMetrics::icon: i32
 pub deskmat_core::bar::BarMetrics::width: i32
@@ -663,12 +665,16 @@ pub fn deskmat_core::background::CancellationToken::is_cancelled(&self) -> bool
 pub fn deskmat_core::background::CancellationToken::is_cancelled(&self) -> bool
 pub fn deskmat_core::background::CancellationToken::new() -> Self
 pub fn deskmat_core::background::CancellationToken::new() -> Self
+pub fn deskmat_core::bar::BarItem::a11y_name(&self) -> alloc::string::String
+pub fn deskmat_core::bar::BarItem::a11y_name(&self) -> alloc::string::String
 pub fn deskmat_core::bar::BarItem::new(impl core::convert::Into<alloc::string::String>, impl core::convert::Into<alloc::string::String>, core::option::Option<alloc::string::String>) -> Self
 pub fn deskmat_core::bar::BarItem::new(impl core::convert::Into<alloc::string::String>, impl core::convert::Into<alloc::string::String>, core::option::Option<alloc::string::String>) -> Self
 pub fn deskmat_core::bar::BarItem::with_enabled(self, bool) -> Self
 pub fn deskmat_core::bar::BarItem::with_enabled(self, bool) -> Self
 pub fn deskmat_core::bar::BarItem::with_running(self, bool) -> Self
 pub fn deskmat_core::bar::BarItem::with_running(self, bool) -> Self
+pub fn deskmat_core::bar::BarItem::with_status(self, impl core::convert::Into<alloc::string::String>) -> Self
+pub fn deskmat_core::bar::BarItem::with_status(self, impl core::convert::Into<alloc::string::String>) -> Self
 pub fn deskmat_core::bar::BarLayout::count(&self) -> usize
 pub fn deskmat_core::bar::BarLayout::count(&self) -> usize
 pub fn deskmat_core::bar::BarLayout::index_at(&self, i32) -> core::option::Option<usize>
@@ -681,6 +687,8 @@ pub fn deskmat_core::bar::BarLayout::new(usize, i32, u32) -> Self
 pub fn deskmat_core::bar::BarLayout::new(usize, i32, u32) -> Self
 pub fn deskmat_core::bar::BarLayout::overflow(&self) -> usize
 pub fn deskmat_core::bar::BarLayout::overflow(&self) -> usize
+pub fn deskmat_core::bar::BarLayout::step(&self, core::option::Option<usize>, bool) -> core::option::Option<usize>
+pub fn deskmat_core::bar::BarLayout::step(&self, core::option::Option<usize>, bool) -> core::option::Option<usize>
 pub fn deskmat_core::bar::BarLayout::thickness(&self) -> i32
 pub fn deskmat_core::bar::BarLayout::thickness(&self) -> i32
 pub fn deskmat_core::bar::BarMetrics::for_thickness(i32, u32) -> Self

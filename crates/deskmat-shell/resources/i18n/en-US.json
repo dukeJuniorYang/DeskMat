@@ -29,5 +29,7 @@
   "settings.status.save_failed": "Save failed: {error}",
   "settings.permissions_title": "Authorized permissions",
   "settings.revoke_button": "Revoke",
-  "settings.permissions_empty": "No permissions granted"
+  "settings.permissions_empty": "No permissions granted",
+  "bar.status.running": "Running",
+  "bar.status.idle": "Stopped"
 }

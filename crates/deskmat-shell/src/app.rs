@@ -382,14 +382,28 @@ impl App {
         }
     }
 
-    /// 把注册表当前插件列表推给主栏表面：图标列顺序 + 运行指示器（I2.1 / I2.3）。
+    /// 把注册表当前插件列表推给主栏表面：图标列顺序 + 运行指示器 + 读屏状态文案（I2.1 / I2.3）。
     ///
     /// 顺序即注册表扫描顺序；清单的相对图标路径在此解析为绝对路径，格式判断与降级
-    /// （占位块）由平台层负责。
+    /// （占位块）由平台层负责。运行状态文案按当前语言取词，语言切换后需重新推列。
     fn refresh_bar(&mut self) {
-        let items = self.registry.bar_items(&self.plugins_root);
+        let running = self.messages.text("bar.status.running");
+        let idle = self.messages.text("bar.status.idle");
+        let items: Vec<deskmat_core::bar::BarItem> = self
+            .registry
+            .bar_items(&self.plugins_root)
+            .into_iter()
+            .map(|item| {
+                let status = if item.running {
+                    running.clone()
+                } else {
+                    idle.clone()
+                };
+                item.with_status(status)
+            })
+            .collect();
         let total = items.len();
-        let running = items.iter().filter(|item| item.running).count();
+        let running_count = items.iter().filter(|item| item.running).count();
         if let Some(surface) = self.host.surface_mut(self.surface_id) {
             if let Err(err) = surface.set_bar_items(&items) {
                 tracing::warn!(error = %err, "主栏图标列刷新失败");
@@ -397,7 +411,7 @@ impl App {
         } else {
             tracing::warn!("主栏表面不存在，跳过图标列刷新");
         }
-        tracing::debug!(items = total, running, "主栏图标列已刷新");
+        tracing::debug!(items = total, running = running_count, "主栏图标列已刷新");
     }
 
     /// 比对当前系统主题与已应用快照；有变化则重算主栏令牌并重排队重绘，再派发主题变更。
@@ -461,6 +475,8 @@ impl App {
         let strings = panel_strings(&messages);
         self.settings_panel.apply_strings(&strings, &fields);
         self.messages = messages;
+        // 主栏读屏状态文案随语言更新，需重新推列（图标与顺序不变）。
+        self.refresh_bar();
     }
 
     /// 处理设置面板提交：先按 schema 整批校验，全部合法后经 `ConfigStore::set` 落盘。

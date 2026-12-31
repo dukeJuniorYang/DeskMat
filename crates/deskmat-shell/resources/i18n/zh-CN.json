@@ -29,5 +29,7 @@
   "settings.status.save_failed": "保存失败：{error}",
   "settings.permissions_title": "已授予的权限",
   "settings.revoke_button": "撤销",
-  "settings.permissions_empty": "暂无已授予的权限"
+  "settings.permissions_empty": "暂无已授予的权限",
+  "bar.status.running": "正在运行",
+  "bar.status.idle": "已停止"
 }

@@ -57,10 +57,13 @@ pub struct BarItem {
     pub running: bool,
     /// 是否可交互；加载失败 / 版本不兼容时为 `false`，平台层绘禁用态。
     pub enabled: bool,
+    /// 本地化的运行状态文案（如"正在运行"/"已停止"），由编排层按当前语言填入；
+    /// 为空时读屏名称只报 [`Self::label`]。平台层不感知语言，只做拼接。
+    pub status: String,
 }
 
 impl BarItem {
-    /// 构造一项，默认 `running = false`、`enabled = true`。
+    /// 构造一项，默认 `running = false`、`enabled = true`、无状态文案。
     pub fn new(key: impl Into<String>, label: impl Into<String>, icon: Option<String>) -> Self {
         Self {
             key: key.into(),
@@ -68,6 +71,7 @@ impl BarItem {
             icon,
             running: false,
             enabled: true,
+            status: String::new(),
         }
     }
 
@@ -81,6 +85,21 @@ impl BarItem {
     pub fn with_enabled(mut self, enabled: bool) -> Self {
         self.enabled = enabled;
         self
+    }
+
+    /// 设置本地化运行状态文案（链式）。
+    pub fn with_status(mut self, status: impl Into<String>) -> Self {
+        self.status = status.into();
+        self
+    }
+
+    /// 读屏播报用的名称：显示名，有状态文案时以空格拼接。
+    pub fn a11y_name(&self) -> String {
+        if self.status.is_empty() {
+            self.label.clone()
+        } else {
+            format!("{} {}", self.label, self.status)
+        }
     }
 }
 
@@ -164,6 +183,39 @@ impl BarLayout {
                     .is_some_and(|rect| rect.y + rect.h > self.thickness)
             })
             .count()
+    }
+
+    /// 键盘遍历命中的项下标：`Tab` 向前、`Shift+Tab` 向后，首尾循环。
+    ///
+    /// `current` 为 `None` 时从首项（向前）或末项（向后）进入；无可聚焦项返回 `None`。
+    pub fn step(&self, current: Option<usize>, forward: bool) -> Option<usize> {
+        if self.count == 0 {
+            return None;
+        }
+        let last = self.count - 1;
+        Some(match current {
+            None => {
+                if forward {
+                    0
+                } else {
+                    last
+                }
+            }
+            Some(index) if index > last => 0,
+            Some(index) => {
+                if forward {
+                    if index == last {
+                        0
+                    } else {
+                        index + 1
+                    }
+                } else if index == 0 {
+                    last
+                } else {
+                    index - 1
+                }
+            }
+        })
     }
 }
 
@@ -251,5 +303,29 @@ mod tests {
         assert_eq!(item.key, "clock");
         assert!(item.running);
         assert!(!item.enabled);
+    }
+
+    #[test]
+    fn a11y_name_appends_localized_status() {
+        let idle = BarItem::new("clock", "时钟", None);
+        assert_eq!(idle.a11y_name(), "时钟");
+        let running = idle.clone().with_status("正在运行");
+        assert_eq!(running.a11y_name(), "时钟 正在运行");
+    }
+
+    #[test]
+    fn step_wraps_in_both_directions() {
+        let layout = BarLayout::new(3, 144, 96);
+        // 无焦点时从两端进入。
+        assert_eq!(layout.step(None, true), Some(0));
+        assert_eq!(layout.step(None, false), Some(2));
+        // 首尾循环。
+        assert_eq!(layout.step(Some(0), false), Some(2));
+        assert_eq!(layout.step(Some(2), true), Some(0));
+        assert_eq!(layout.step(Some(1), true), Some(2));
+        assert_eq!(layout.step(Some(1), false), Some(0));
+        // 越界下标回到首项；空列无焦点。
+        assert_eq!(layout.step(Some(9), true), Some(0));
+        assert_eq!(BarLayout::new(0, 48, 96).step(None, true), None);
     }
 }
