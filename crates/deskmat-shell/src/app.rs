@@ -329,7 +329,7 @@ impl App {
         match intent.target {
             Some(target) => {
                 if self.registry.has_plugin(&target) {
-                    tracing::info!(plugin = %target, "转发意图命中已加载插件，发布激活事件");
+                    tracing::info!(plugin_id = %target, "转发意图命中已加载插件，发布激活事件");
                     self.publish(AppEvent::PluginActivated(PluginActivated::new(target)));
                 } else {
                     tracing::warn!(
@@ -486,7 +486,7 @@ impl App {
         self.registry.revoke_capability(&plugin_id, &capability);
         let grants = collect_grants(&self.registry);
         self.settings_panel.sync_grants(&grants);
-        tracing::info!(plugin = %plugin_id, capability = %capability, "已撤销插件能力授权");
+        tracing::info!(plugin_id = %plugin_id, capability = %capability, "已撤销插件能力授权");
     }
 
     /// 发布事件并顺带核对总线丢弃计数（F4.1）。
@@ -512,13 +512,13 @@ impl App {
     ///
     /// 事件在 UI 线程消息循环内同步排空；注册表再经 F3 actor 独占 worker 并发派发。
     /// `ThemeChanged` 会经注册表同时触发 `on_app_event` 与 `on_theme_changed`，适配器失败由
-    /// 注册表归集为 `HookFailure`，这里逐条落带 plugin / hook / category / error 的结构化告警。
+    /// 注册表归集为 `HookFailure`，这里逐条落带 plugin_id / hook / category / error 的结构化告警。
     fn dispatch_pending_events(&mut self) {
         while let Some(event) = self.subscriber.try_recv() {
             let failures = self.registry.dispatch_event(&event);
             for failure in failures {
                 tracing::warn!(
-                    plugin = %failure.plugin_id,
+                    plugin_id = %failure.plugin_id,
                     hook = failure.hook.as_str(),
                     category = failure.category.as_str(),
                     error = %failure.error,
@@ -560,7 +560,7 @@ impl App {
             }
             for failure in failures {
                 tracing::warn!(
-                    plugin = %failure.plugin_id,
+                    plugin_id = %failure.plugin_id,
                     hook = failure.hook.as_str(),
                     category = failure.category.as_str(),
                     key = %change.key,
@@ -578,7 +578,7 @@ impl App {
         let failures = apply_lifecycle_transition(&mut self.lifecycle, &mut self.registry, next)?;
         for failure in failures {
             tracing::warn!(
-                plugin = %failure.plugin_id,
+                plugin_id = %failure.plugin_id,
                 hook = failure.hook.as_str(),
                 category = failure.category.as_str(),
                 error = %failure.error,
@@ -615,7 +615,7 @@ impl App {
         let failures = self.registry.activate(&mut ctx);
         for failure in failures {
             tracing::warn!(
-                plugin = %failure.plugin_id,
+                plugin_id = %failure.plugin_id,
                 hook = failure.hook.as_str(),
                 category = failure.category.as_str(),
                 error = %failure.error,
@@ -655,7 +655,7 @@ impl App {
                 interval,
                 Box::new(job),
             ) {
-                tracing::warn!(plugin = %id, error = %err, "注册周期任务失败");
+                tracing::warn!(plugin_id = %id, error = %err, "注册周期任务失败");
             }
         }
     }
@@ -742,7 +742,7 @@ impl Drop for App {
         let failures = self.registry.deactivate();
         for failure in failures {
             tracing::warn!(
-                plugin = %failure.plugin_id,
+                plugin_id = %failure.plugin_id,
                 hook = failure.hook.as_str(),
                 category = failure.category.as_str(),
                 error = %failure.error,

@@ -178,9 +178,9 @@ E1 日志 ──> E3 结构化字段 ──> E4 性能埋点
 - [x] **C3.1** 钩子齐全
   - 验收：`Plugin` trait 含 `activate` / `deactivate` / `on_suspend` / `on_resume` / `on_config_changed` / `on_theme_changed`（另含 `on_app_event` / `on_tick` 事件与周期钩子；core `Plugin` trait 签名齐备，缺省导出为空操作默认实现）
 - [x] **C3.2** 钩子有超时
-  - 验收：任一钩子执行超过 5 秒即被中断并记录。运行时 per-call 看门狗线程按 `hook_timeout`（对齐 `HOOK_TIMEOUT` 5s）等待，到期自动推进 epoch 中断卡死实例，`Trap::Interrupt` 归类超时；registry 记录 `elapsed_ms`/`timed_out`。派发按 ADR-0008 actor 独占工作线程模型：每实例独立 Engine/Linker，看门狗 epoch 只断本实例，批量路径先全量投出命令再并行等待归集；共享引擎 `interrupt_all` 与旧串行 invoke 已移除。
+  - 验收：任一钩子执行超过 5 秒即被中断并记录。运行时 per-call 看门狗线程按 `hook_timeout`（对齐 `HOOK_TIMEOUT` 5s）等待，到期自动推进 epoch 中断卡死实例，`Trap::Interrupt` 归类超时；registry 记录 `duration_ms`/`timed_out`。派发按 ADR-0008 actor 独占工作线程模型：每实例独立 Engine/Linker，看门狗 epoch 只断本实例，批量路径先全量投出命令再并行等待归集；共享引擎 `interrupt_all` 与旧串行 invoke 已移除。
 - [x] **C3.3** 钩子失败可观测
-  - 验收：钩子返回错误时，日志含插件 id、钩子名、错误内容。告警经 `HookFailure` 归集，携 `plugin_id`/`hook`/`category`/`error`/`elapsed_ms` 结构化字段，category 由 core `Error` 归类（Timeout/Plugin/InvalidState/PermissionDenied/InvalidArgument/Other）。
+  - 验收：钩子返回错误时，日志含插件 id、钩子名、错误内容。告警经 `HookFailure` 归集，携 `plugin_id`/`hook`/`category`/`error` 结构化字段，耗时另以 `duration_ms` 入日志；category 由 core `Error` 归类（Timeout/Plugin/InvalidState/PermissionDenied/InvalidArgument/Other）。
 
 ### C6 加载失败隔离（P4）
 
@@ -273,8 +273,8 @@ E1 日志 ──> E3 结构化字段 ──> E4 性能埋点
 
 ### E3 结构化字段（P2）
 
-- [~] **E3.1** 关键字段结构化
-  - 验收：插件相关日志含 `plugin_id` 字段；性能日志含 `duration_ms` 字段（`LogField` 类型化承载文本/整数/布尔；冷启动性能日志已在启动路径携带 `duration_ms`；插件钩子日志已挂载 `plugin`/`hook`/`elapsed_ms` 字段）
+- [x] **E3.1** 关键字段结构化
+  - 验收：插件相关日志含 `plugin_id` 字段；性能日志含 `duration_ms` 字段（`LogField` 类型化承载文本/整数/布尔；冷启动性能日志已在启动路径携带 `duration_ms`；钩子与加载→激活耗时日志键已统一为 `plugin_id`/`hook`/`duration_ms`）
 - [x] **E3.2** 可查询
   - 验收：日志为 JSON 或可解析格式，能按字段过滤。shell 订阅层以换行分隔 JSON（JSONL）落盘，事件字段收纳在 `fields` 节点下，可按字段名检索过滤。
 
@@ -285,7 +285,7 @@ E1 日志 ──> E3 结构化字段 ──> E4 性能埋点
 - [ ] **E4.2** 悬停延迟可测
   - 验收：能输出从鼠标移入图标到 flyout 可见的耗时（待 flyout UI 落地）。
 - [~] **E4.3** 插件激活可测
-  - 验收：能输出每个插件从加载到激活完成的耗时。钩子执行耗时已在注册表派发层记录 `elapsed_ms`；实例化（工厂构造）→激活全链路耗时已以 `hook=load-to-activate` 记录 `elapsed_ms`；磁盘字节读取段随资产加载管线接线。
+  - 验收：能输出每个插件从加载到激活完成的耗时。钩子执行耗时已在注册表派发层记录 `duration_ms`；实例化（工厂构造）→激活全链路耗时已以 `hook=load-to-activate` 记录 `duration_ms`；磁盘字节读取段随资产加载管线接线。
 
 ### E5 诊断快照（P2）
 
@@ -524,7 +524,7 @@ E1 日志 ──> E3 结构化字段 ──> E4 性能埋点
 | 编号 | 现象 | 原因 | 处理 | 负责人 | 日期 |
 |---|---|---|---|---|---|
 | A1.2 / A1.3 | 双 rustc 版本互通、L2/L3 进程级隔离尚未验证 | ADR-0001 分层/WIT/JSON-RPC/仅 Rust/Win11 已采纳；L1 WASM 运行时已落地：燃料预算、trap 归类、上下文挂载、事件/次要钩子转发、权限检查点、私有存储隔离、看门狗 epoch 中断与内存配额、真实 Rust guest panic/abort/栈溢出/越界/爆内存/并发隔离断言均已覆盖 | 剩余：stable 与 MSRV 双工具链互通实测、L2/L3 进程级隔离验证、真机 appbar 响应目视 | 待定 | 2026-12-31 |
-| E3.1 / E4.3 / C1~C7 | 注册表 / host function / 权限检查点已落地；剩余为必填字段安装侧定位、非法清单与不兼容插件的 appbar 显示/禁用态等 UI 层项 | 插件注册表、host function、权限检查点、钩子耗时与加载→激活耗时埋点均已落地；清单 schema 版本解析（C1.1）已接通 | 剩余随 R2 设置面板与真机 appbar 接线收尾 | 待定 | 2026-12-31 |
+| E4.3 / C1~C7 | 注册表 / host function / 权限检查点已落地；剩余为必填字段安装侧定位、非法清单与不兼容插件的 appbar 显示/禁用态等 UI 层项 | 插件注册表、host function、权限检查点、钩子耗时与加载→激活耗时埋点均已落地；清单 schema 版本解析（C1.1）已接通；E3.1 日志字段名已对齐 plugin_id/duration_ms | 剩余随 R2 设置面板与真机 appbar 接线收尾 | 待定 | 2026-12-31 |
 | A4.1 | 组装集中未完全收口 | dispatcher/theme_source 已 trait 化；`main.rs`/`log.rs`/`crash.rs` 仍直调一次性平台函数（message_box/local_date/write_minidump） | 一次性 helper 是否端口化视后续需要；非可替换模块，不阻塞业务替身替换 | 待定 | 2026-12-27 |
 | E4.2 | 悬停延迟无法测量 | flyout 悬浮 UI 尚未实现 | 随 UI 层落地接入 | 待定 | 2026-12-26 |
 | E5.1 | 触发动作未接线 | 配置条目已枚举进快照；UI 层未接线 | 导出函数已就位；待 UI/快捷键触发接线 | 待定 | 2026-12-27 |

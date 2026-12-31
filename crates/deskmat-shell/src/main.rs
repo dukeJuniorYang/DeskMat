@@ -150,10 +150,10 @@ fn run(messages: &i18n::Messages) -> deskmat_core::error::Result<()> {
     // 不计入加载失败。
     for manifest in registry.loaded_manifests() {
         if manifest.kind.is_declarative() {
-            tracing::debug!(plugin = %manifest.id, "L0 声明式清单待宿主渲染预留");
+            tracing::debug!(plugin_id = %manifest.id, "L0 声明式清单待宿主渲染预留");
         } else if manifest.kind.is_reserved_ipc() {
             tracing::debug!(
-                plugin = %manifest.id,
+                plugin_id = %manifest.id,
                 layer = ?manifest.kind,
                 "L2/L3 进程 IPC 层待 ABI 接线，本次跳过装配"
             );

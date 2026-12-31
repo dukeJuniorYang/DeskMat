@@ -63,7 +63,7 @@ impl RegistryEntry {
 
 /// 记录单次适配器钩子的执行耗时到结构化日志（E3.1 观测）。
 ///
-/// 成功 / 失败均记 `debug` 并带 `elapsed_ms`；失败的上层告警仍由 app 编排层遍历
+/// 成功 / 失败均记 `debug` 并带 `duration_ms`；失败的上层告警仍由 app 编排层遍历
 /// [`HookFailure`] 输出，这里不重复告警文案。耗时仅作观测字段，不进纯决策结构。
 fn record_hook_timing(
     plugin_id: &str,
@@ -72,22 +72,22 @@ fn record_hook_timing(
     result: &deskmat_core::Result<()>,
 ) {
     let elapsed = start.elapsed();
-    let elapsed_ms = elapsed.as_millis() as u64;
+    let duration_ms = elapsed.as_millis() as u64;
     // 墙钟预算对照（C3.2）：仅作观测标记；强制打断由燃料耗尽 / epoch 中断在运行时边界收敛。
     let timed_out = elapsed >= HOOK_TIMEOUT;
     match result {
         Ok(()) => tracing::debug!(
-            plugin = plugin_id,
+            plugin_id = plugin_id,
             hook = hook.as_str(),
-            elapsed_ms,
+            duration_ms,
             timed_out,
             "插件钩子执行完成"
         ),
         Err(err) => tracing::debug!(
-            plugin = plugin_id,
+            plugin_id = plugin_id,
             hook = hook.as_str(),
             category = HookFailureCategory::from_error(err).as_str(),
-            elapsed_ms,
+            duration_ms,
             timed_out,
             error = %err,
             "插件钩子执行失败"
@@ -107,18 +107,18 @@ fn record_load_to_activate(
     let Some(loaded_at) = loaded_at else {
         return;
     };
-    let elapsed_ms = loaded_at.elapsed().as_millis() as u64;
+    let duration_ms = loaded_at.elapsed().as_millis() as u64;
     match result {
         Ok(()) => tracing::debug!(
-            plugin = plugin_id,
+            plugin_id = plugin_id,
             hook = "load-to-activate",
-            elapsed_ms,
+            duration_ms,
             "插件加载到激活完成"
         ),
         Err(err) => tracing::debug!(
-            plugin = plugin_id,
+            plugin_id = plugin_id,
             hook = "load-to-activate",
-            elapsed_ms,
+            duration_ms,
             error = %err,
             "插件加载到激活失败"
         ),
