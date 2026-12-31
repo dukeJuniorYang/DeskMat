@@ -573,9 +573,8 @@ impl PluginRegistry {
     /// 按 id 激活单个已挂载适配器（对齐 `PluginActivated` 事件的单目标语义）。
     ///
     /// 返回 [`Some`] 仅当适配器存在且 `activate` 报错；未登记 id、未挂载适配器或激活成功
-    /// 均返回 [`None`]。上下文装配（权限 / UI 委托）由上层提供。
-    #[allow(dead_code)] // 运行时注册表与插件事件接线后启用
-    pub fn activate_one(&mut self, id: &str, _ctx: &mut dyn PluginContext) -> Option<HookFailure> {
+    /// 均返回 [`None`]。上下文在挂载时经 `attach_context` 交给适配器，这里不再传。
+    pub fn activate_one(&mut self, id: &str) -> Option<HookFailure> {
         let entry = self.entries.iter_mut().find(|entry| entry.id() == id)?;
         let worker = entry.worker.as_ref()?;
         let start = std::time::Instant::now();
@@ -593,6 +592,44 @@ impl PluginRegistry {
                 &err,
             )),
         }
+    }
+
+    /// 按 id 停用单个已挂载适配器；未登记或未挂载返回 [`None`]。
+    ///
+    /// 停用钩子报错时仍把条目置为未运行态（运行指示器随之熄灭），错误经 [`HookFailure`] 返回。
+    pub fn deactivate_one(&mut self, id: &str) -> Option<HookFailure> {
+        let entry = self.entries.iter_mut().find(|entry| entry.id() == id)?;
+        let worker = entry.worker.as_ref()?;
+        let started = std::time::Instant::now();
+        let failure = match worker.dispatch_deactivate() {
+            Ok(receiver) => {
+                let result = PluginWorker::wait(receiver);
+                record_hook_timing(entry.id(), PluginHook::Deactivate, started, &result);
+                result.err().map(|err| {
+                    HookFailure::from_error(entry.id().to_string(), PluginHook::Deactivate, &err)
+                })
+            }
+            Err(err) => {
+                let mut failures = Vec::new();
+                record_dispatch_failure(
+                    &mut failures,
+                    entry.id().to_string(),
+                    PluginHook::Deactivate,
+                    started,
+                    err,
+                );
+                failures.into_iter().next()
+            }
+        };
+        entry.activated = false;
+        failure
+    }
+
+    /// 该插件的适配器是否已挂载（主栏点击是否值得尝试激活的判断依据）。
+    pub fn is_mounted(&self, id: &str) -> bool {
+        self.entries
+            .iter()
+            .any(|entry| entry.id() == id && entry.worker.is_some())
     }
 
     /// 逐个停用已挂载适配器；任一钩子失败记入 [`HookFailure`]，不中断其余条目。
@@ -1463,14 +1500,13 @@ mod tests {
         let attach_clock =
             registry.attach_adapter("clock", Box::new(FakePlugin::new(manifest("clock"))));
         assert!(attach_clock.is_ok());
-        let mut ctx = FakePluginContext::new();
 
         // 已挂载且激活成功：无失败记录。
-        assert!(registry.activate_one("clock", &mut ctx).is_none());
+        assert!(registry.activate_one("clock").is_none());
         // 未登记 id：无失败记录。
-        assert!(registry.activate_one("missing", &mut ctx).is_none());
+        assert!(registry.activate_one("missing").is_none());
         // 已登记但未挂载适配器：无失败记录。
-        assert!(registry.activate_one("weather", &mut ctx).is_none());
+        assert!(registry.activate_one("weather").is_none());
 
         let attach_weather = registry.attach_adapter(
             "weather",
@@ -1480,12 +1516,42 @@ mod tests {
         );
         assert!(attach_weather.is_ok());
 
-        let failure = registry.activate_one("weather", &mut ctx);
+        let failure = registry.activate_one("weather");
         assert!(failure.is_some());
         if let Some(failure) = failure {
             assert_eq!(failure.plugin_id, "weather");
             assert!(failure.error.contains("模拟激活失败"));
         }
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn deactivate_one_clears_only_target_running_state() {
+        let root = test_dir("deactivate-one");
+        let mut report = LoadReport::new();
+        report.push(LoadOutcome::Loaded(manifest("clock")));
+        report.push(LoadOutcome::Loaded(manifest("weather")));
+        let mut registry = PluginRegistry::from_report(report, &root);
+        assert!(registry
+            .attach_adapter("clock", Box::new(FakePlugin::new(manifest("clock"))))
+            .is_ok());
+        assert!(registry
+            .attach_adapter("weather", Box::new(FakePlugin::new(manifest("weather"))))
+            .is_ok());
+        let mut ctx = FakePluginContext::new();
+        assert!(registry.activate(&mut ctx).is_empty());
+        assert!(registry.is_activated("clock") && registry.is_activated("weather"));
+        assert!(registry.is_mounted("clock"));
+        assert!(!registry.is_mounted("missing"));
+
+        // 单目标停用：只熄灭 clock，weather 保持运行态。
+        assert!(registry.deactivate_one("clock").is_none());
+        assert!(!registry.is_activated("clock"));
+        assert!(registry.is_activated("weather"));
+        // 未登记 / 未挂载：无失败记录且不改动任何状态。
+        assert!(registry.deactivate_one("missing").is_none());
+        assert!(registry.deactivate_one("unmounted").is_none());
 
         let _ = fs::remove_dir_all(&root);
     }

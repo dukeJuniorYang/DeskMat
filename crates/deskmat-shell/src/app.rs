@@ -372,14 +372,50 @@ impl App {
         while let Some(event) = self.window_events.try_pop() {
             match event {
                 WindowEvent::SettingsRequested => self.open_settings_panel(),
-                // 最小闭环：点击图标仅记录结构化日志并打开设置面板；真正激活 / 停用插件
-                // （`registry.activate_one` / `deactivate`）待后续切片接线，避免误触真跑 guest 钩子。
-                WindowEvent::BarItemActivated { key } => {
-                    tracing::info!(plugin_id = %key, "主栏图标被点击");
-                    self.open_settings_panel();
-                }
+                // 点击 / Enter 激活：按插件当前运行态切换启停，并回推图标列让运行指示条同步。
+                WindowEvent::BarItemActivated { key } => self.toggle_plugin(&key),
             }
         }
+    }
+
+    /// 主栏点击 / 键盘激活：按插件当前运行态切换激活与停用，并回推图标列同步指示条（I2.3）。
+    ///
+    /// 只对**已挂载适配器**的条目生效（当前即 L1 WASM）；未登记或未挂载的条目只记日志，
+    /// 不触碰运行时。钩子失败不向上抛，按类别写结构化告警，界面保持注册表最新运行态。
+    fn toggle_plugin(&mut self, key: &str) {
+        if !self.registry.has_plugin(key) {
+            tracing::warn!(plugin_id = %key, "主栏图标对应的插件未登记，忽略点击");
+            return;
+        }
+        if !self.registry.is_mounted(key) {
+            tracing::debug!(
+                plugin_id = %key,
+                "插件适配器未挂载（L0 声明式 / L2L3 预留），主栏点击不触发生命周期钩子"
+            );
+            return;
+        }
+        let was_running = self.registry.is_activated(key);
+        let failure = if was_running {
+            self.registry.deactivate_one(key)
+        } else {
+            self.registry.activate_one(key)
+        };
+        match failure {
+            Some(failure) => tracing::warn!(
+                plugin_id = %failure.plugin_id,
+                hook = failure.hook.as_str(),
+                category = failure.category.as_str(),
+                error = %failure.error,
+                "主栏图标生命周期钩子失败"
+            ),
+            None => tracing::info!(
+                plugin_id = %key,
+                running = !was_running,
+                "主栏图标切换插件运行状态"
+            ),
+        }
+        // 无论钩子成败都以注册表状态为准回推：指示条始终反映条目真实运行态。
+        self.refresh_bar();
     }
 
     /// 把注册表当前插件列表推给主栏表面：图标列顺序 + 运行指示器 + 读屏状态文案（I2.1 / I2.3）。
@@ -1526,6 +1562,68 @@ mod tests {
         // 再次喂入相同主题：不应回退快照，也不重复回刷。
         app.apply_theme_snapshot(swapped);
         assert_eq!(app.current_theme, swapped);
+
+        drop(app);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// 主栏点击 / Enter 激活：按运行态切换插件启停，运行指示器数据同步；未挂载条目不触发钩子。
+    #[test]
+    fn bar_item_activation_toggles_plugin_and_keeps_unmounted_inert() {
+        let root = test_dir("bar-toggle");
+        let messages = Messages::for_locale(Locale::ZhCn);
+        let Ok(schema) = crate::config_schema::baseline_schema(&messages) else {
+            let _ = fs::remove_dir_all(&root);
+            return;
+        };
+        let path = root.join("config.json");
+        let file_store =
+            crate::config_store::FileConfigStore::open_entries(path.clone(), BTreeMap::new());
+        let config = Box::new(ValidatingConfigStore::new(schema.clone(), file_store));
+
+        let mut report = LoadReport::new();
+        report.push(LoadOutcome::Loaded(Manifest::new(
+            "clock", "时钟", "1.0.0", "icon.png",
+        )));
+        report.push(LoadOutcome::Loaded(Manifest::new(
+            "declarative",
+            "纯声明",
+            "1.0.0",
+            "icon.png",
+        )));
+        let mut registry = PluginRegistry::from_report(report, &root);
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        assert!(registry
+            .attach_adapter(
+                "clock",
+                Box::new(RecordingPlugin::new("clock", Arc::clone(&calls)))
+            )
+            .is_ok());
+
+        let Ok(mut app) = App::build(
+            Instant::now(),
+            schema,
+            config,
+            registry,
+            Box::new(FakeSingleInstanceGuard::new(InstanceLock::Acquired)),
+            messages,
+        ) else {
+            let _ = fs::remove_dir_all(&root);
+            return;
+        };
+
+        // 首次激活：进入运行态。
+        assert!(!app.registry.is_activated("clock"));
+        app.toggle_plugin("clock");
+        assert!(app.registry.is_activated("clock"));
+        // 再次点击：停用，回到未运行态。
+        app.toggle_plugin("clock");
+        assert!(!app.registry.is_activated("clock"));
+
+        // 未挂载条目（L0 声明式）与未登记 id：点击不触发生命周期、不改状态。
+        app.toggle_plugin("declarative");
+        assert!(!app.registry.is_activated("declarative"));
+        app.toggle_plugin("missing");
 
         drop(app);
         let _ = fs::remove_dir_all(&root);
