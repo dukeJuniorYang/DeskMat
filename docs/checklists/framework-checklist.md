@@ -153,12 +153,12 @@ E1 日志 ──> E3 结构化字段 ──> E4 性能埋点
 
 ### C1 清单校验（P4）
 
-- [~] **C1.1** 清单 schema 有版本
+- [x] **C1.1** 清单 schema 有版本
   - 验收：清单含 `manifestVersion` 字段，未知版本被拒绝并提示
-  - 落地：core `Manifest.manifest_version` + `MANIFEST_SCHEMA_VERSION`，`validate` 拒绝未知 schema 版本；原始 JSON schema 解析随 shell DTO 接入。
+  - 落地：core `Manifest.manifest_version` + `MANIFEST_SCHEMA_VERSION`，`validate` 拒绝未知 schema 版本；shell `manifest_from_value` 解析 JSON `manifestVersion` 传入，未知版本经 `validate` 计入失败 issues，含未知版本拒绝单测。
 - [~] **C1.2** 必填字段校验
   - 验收：缺少 `id` / `version` / `engines` 任一字段时，拒绝安装并指出缺失项
-  - 落地：core `Manifest::validate` 汇总缺失字段（id / display_name / 非法 version）， issues 逐项列出；原始缺字段解析随 shell 接入。
+  - 落地：core `Manifest::validate` 汇总缺失字段（id / display_name / 非法 version），issues 逐项列出；shell `manifest_from_value` 已解析 id / displayName / version 缺字段并计入 issues。engines 按设计可选（缺省回退当前 API 版本，不作必填）；安装侧失败定位展示归 C6.2。
 - [x] **C1.3** 兼容性检查
   - 验收：`engines.deskmat` 不匹配时拒绝加载，错误信息包含宿主版本与要求的版本范围（core `Manifest::validate` 调 `satisfied_by` 判定；shell 扫描层把不兼容清单计入 `LoadFailure`，错误串同时携带宿主版本与要求版本，含回归测试）
 
@@ -521,7 +521,7 @@ E1 日志 ──> E3 结构化字段 ──> E4 性能埋点
 | 编号 | 现象 | 原因 | 处理 | 负责人 | 日期 |
 |---|---|---|---|---|---|
 | A1.2 / A1.3 | 双 rustc 版本互通、L2/L3 进程级隔离尚未验证 | ADR-0001 分层/WIT/JSON-RPC/仅 Rust/Win11 已采纳；L1 WASM 运行时已落地：燃料预算、trap 归类、上下文挂载、事件/次要钩子转发、权限检查点、私有存储隔离、看门狗 epoch 中断与内存配额、真实 Rust guest panic/abort/栈溢出/越界/爆内存/并发隔离断言均已覆盖 | 剩余：stable 与 MSRV 双工具链互通实测、L2/L3 进程级隔离验证、真机 appbar 响应目视 | 待定 | 2026-12-31 |
-| E3.1 / E4.3 / C1~C7 | 注册表 / host function / 权限检查点已落地；剩余为清单原始 schema 解析、非法清单与不兼容插件的 appbar 显示/禁用态等 UI 层项 | 插件注册表、host function、权限检查点、钩子耗时与加载→激活耗时埋点均已落地 | 剩余随 R2 设置面板与真机 appbar 接线收尾 | 待定 | 2026-12-31 |
+| E3.1 / E4.3 / C1~C7 | 注册表 / host function / 权限检查点已落地；剩余为必填字段安装侧定位、非法清单与不兼容插件的 appbar 显示/禁用态等 UI 层项 | 插件注册表、host function、权限检查点、钩子耗时与加载→激活耗时埋点均已落地；清单 schema 版本解析（C1.1）已接通 | 剩余随 R2 设置面板与真机 appbar 接线收尾 | 待定 | 2026-12-31 |
 | A4.1 | 组装集中未完全收口 | dispatcher/theme_source 已 trait 化；`main.rs`/`log.rs`/`crash.rs` 仍直调一次性平台函数（message_box/local_date/write_minidump） | 一次性 helper 是否端口化视后续需要；非可替换模块，不阻塞业务替身替换 | 待定 | 2026-12-27 |
 | E4.2 | 悬停延迟无法测量 | flyout 悬浮 UI 尚未实现 | 随 UI 层落地接入 | 待定 | 2026-12-26 |
 | E5.1 | 触发动作未接线 | 配置条目已枚举进快照；UI 层未接线 | 导出函数已就位；待 UI/快捷键触发接线 | 待定 | 2026-12-27 |

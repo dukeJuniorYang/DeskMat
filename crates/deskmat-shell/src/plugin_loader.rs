@@ -168,6 +168,10 @@ fn manifest_from_value(value: &Value) -> (Manifest, Option<String>, Vec<String>)
         manifest = manifest.with_engines(EngineRequirement::new(deskmat));
     }
 
+    if let Some(schema_version) = str_field(value, "manifestVersion") {
+        manifest = manifest.with_manifest_version(schema_version);
+    }
+
     (manifest, id, issues)
 }
 
@@ -304,6 +308,26 @@ mod tests {
         let report = scan_plugins(&root, &host);
         assert_eq!(report.loaded_count(), 0);
         assert_eq!(report.failed_count(), 0);
+    }
+
+    #[test]
+    fn rejects_unknown_manifest_schema_version() -> std::io::Result<()> {
+        let root = test_dir("schemaver");
+        let host = current_host_version();
+        let dir = root.join("clock");
+        write_manifest(
+            &dir,
+            r#"{ "id": "clock", "displayName": "时钟", "version": "1.0.0", "manifestVersion": "99", "icon": "icon.png" }"#,
+        )?;
+
+        let report = scan_plugins(&root, &host);
+        assert_eq!(report.loaded_count(), 0);
+        assert_eq!(report.failed_count(), 1);
+        let issue = report.failed[0].issues.join(";");
+        assert!(issue.contains("schema 版本"), "issues: {issue}");
+
+        let _ = fs::remove_dir_all(&root);
+        Ok(())
     }
 
     #[test]
