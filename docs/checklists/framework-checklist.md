@@ -106,8 +106,8 @@ E1 日志 ──> E3 结构化字段 ──> E4 性能埋点
   - 验收：存在 `AppState` 枚举，含 `Starting / Running / Suspended / ShuttingDown / Crashed / SafeMode`（`core/src/lifecycle.rs`，`#[non_exhaustive]`）
 - [x] **B1.2** 非法转换被拒绝
   - 验收：`Running → Starting` 这类非法转换有明确错误，不会静默通过（`StateMachine::transition` 校验转换表，非法返回 `Error::InvalidState`；含单元测试）
-- [~] **B1.3** 状态可查询
-  - 验收：任一时刻能读取当前状态（`StateMachine::state()` 已提供）；诊断快照模型已带 `app_state` 字段并随脱敏副本透传、JSON 落盘（`AppState::as_str()` 蛇串标识），快照导出触发动作随 E5.1 接入。
+- [x] **B1.3** 状态可查询
+  - 验收：任一时刻能读取当前状态（`StateMachine::state()` 提供实时状态；诊断快照已带 `app_state` 字段并随脱敏副本透传、JSON 落盘 `AppState::as_str()` 蛇串标识，含单测断言）。快照导出的触发动作归 E5.1。
 
 ### B2 启动顺序（P1）
 
@@ -218,8 +218,8 @@ E1 日志 ──> E3 结构化字段 ──> E4 性能埋点
 
 ### D3 配置版本与迁移（P3，必须第一个版本就做）
 
-- [~] **D3.1** 配置带版本号
-  - 验收：配置文件含 `configVersion` 字段（core `VersionedConfig.version` 模型就位；shell `FileConfigStore` 写入信封含 `configVersion`/`entries`，读取后解析为 `VersionedConfig`）
+- [x] **D3.1** 配置带版本号
+  - 验收：配置文件含 `configVersion` 字段（core `VersionedConfig.version` 模型；shell `FileConfigStore` 落盘信封写 `configVersion`/`entries`，`parse_versioned` 读回版本号，往返单测断言落盘 `configVersion`）
 - [x] **D3.2** 迁移链可执行
   - 验收：构造 v1 配置，用当前版本打开后自动迁移到最新版本，用户数据不丢失（core `ConfigMigration` + `MigrationChain` 按链顺序迁移，含 v0 legacy 与高版本不降级；shell 已接 `parse_versioned` → `build_migration_chain` → 载入存储，当前 v1 空链为 no-op，未来 v2 迁移在 shell 链上注册）
 - [~] **D3.3** 迁移失败可回退
