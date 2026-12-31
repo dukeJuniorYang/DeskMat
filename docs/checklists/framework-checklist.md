@@ -425,9 +425,9 @@ E1 日志 ──> E3 结构化字段 ──> E4 性能埋点
 ### H5 依赖策略（P5）
 
 - [x] **H5.1** 依赖数量有上限
-  - 验收：`cargo tree` 的直接依赖数量在设定上限内，CI 检查（`cargo xtask deps` 统计每个 crate 第三方直接依赖，上限 6；工作区内部 path 依赖不计入；当前 core 1 / platform 2 / plugin-wasm 1 / shell 4）
+  - 验收：`cargo tree` 的直接依赖数量在设定上限内，CI 检查（`cargo xtask deps` 统计每个 crate 第三方直接依赖，上限 6；工作区内部 path 依赖不计入；当前 core 1 / platform 2 / plugin-wasm 2 / shell 4）
 - [x] **H5.2** 许可证白名单
-  - 验收：`cargo deny check` 通过，新依赖超出白名单时失败（`deny.toml` allow 列表：MIT / Apache-2.0 / Apache-2.0 WITH LLVM-exception / Unicode-3.0 / Zlib；`cargo deny check bans licenses sources` 绿；新增超白名单许可证即失败）
+  - 验收：`cargo deny check` 通过，新依赖超出白名单时失败（`deny.toml` allow 列表：MIT / Apache-2.0 / Apache-2.0 WITH LLVM-exception / Unicode-3.0 / Zlib / BSD-3-Clause；`cargo deny check bans licenses sources` 绿；新增超白名单许可证即失败）
 
 ### H6 体积监控（P5）
 
