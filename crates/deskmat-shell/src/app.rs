@@ -510,9 +510,9 @@ impl App {
 
     /// 排空订阅队列，把待处理事件转交给注册表派发（事件泵调用点）。
     ///
-    /// 目前在 UI 线程消息循环内同步排空；后台订阅泵线程与跨线程投递随 F3 调度模型接线。
+    /// 事件在 UI 线程消息循环内同步排空；注册表再经 F3 actor 独占 worker 并发派发。
     /// `ThemeChanged` 会经注册表同时触发 `on_app_event` 与 `on_theme_changed`，适配器失败由
-    /// 注册表归集为 `HookFailure`，这里逐条落告警；结构化失败日志（C3.3）待补。
+    /// 注册表归集为 `HookFailure`，这里逐条落带 plugin / hook / category / error 的结构化告警。
     fn dispatch_pending_events(&mut self) {
         while let Some(event) = self.subscriber.try_recv() {
             let failures = self.registry.dispatch_event(&event);
