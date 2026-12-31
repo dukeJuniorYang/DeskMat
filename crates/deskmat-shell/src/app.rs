@@ -396,9 +396,16 @@ impl App {
         }
         let was_running = self.registry.is_activated(key);
         let failure = if was_running {
+            // 先停周期任务再停钩子：停用后不再有 tick 投递到已停用实例。
+            self.cancel_scheduled_tasks_of(key);
             self.registry.deactivate_one(key)
         } else {
-            self.registry.activate_one(key)
+            let failure = self.registry.activate_one(key);
+            // 激活成功才恢复该插件的周期任务，失败保持不排期。
+            if failure.is_none() {
+                self.register_scheduled_tasks_of(key);
+            }
+            failure
         };
         match failure {
             Some(failure) => tracing::warn!(
@@ -712,42 +719,68 @@ impl App {
     /// [`AppEvent::PluginTicked`]，由 UI 线程排空订阅队列后交注册表派发 `on_tick`。
     /// 任务标识记入注册表条目，停用 / 退出时批量取消。
     fn register_scheduled_tasks(&mut self) {
-        let targets: Vec<(String, std::time::Duration)> = self
+        let targets: Vec<String> = self
             .registry
             .loaded_manifests()
             .iter()
-            .filter_map(|manifest| {
-                manifest
-                    .poll_interval
-                    .map(|interval| (manifest.id.clone(), interval))
-            })
+            .filter(|manifest| manifest.poll_interval.is_some())
+            .map(|manifest| manifest.id.clone())
             .collect();
 
-        for (id, interval) in targets {
-            let publisher: Arc<dyn EventPublisher> = self.bus.clone();
-            let plugin_id = id.clone();
-            let job = move || {
-                publisher.publish(AppEvent::PluginTicked(PluginActivated::new(
-                    plugin_id.clone(),
-                )));
-            };
-            if let Err(err) = self.registry.register_scheduled_task(
-                &id,
-                &mut self.scheduler,
-                interval,
-                Box::new(job),
-            ) {
-                tracing::warn!(plugin_id = %id, error = %err, "注册周期任务失败");
-            }
+        for id in targets {
+            self.register_scheduled_tasks_of(&id);
+        }
+    }
+
+    /// 为单个插件注册周期任务（单目标重新激活时调用）。
+    ///
+    /// 清单未声明 `poll_interval` 或已有登记任务时跳过，避免停启来回点击后重复计时。
+    fn register_scheduled_tasks_of(&mut self, id: &str) {
+        let interval = self
+            .registry
+            .loaded_manifests()
+            .iter()
+            .find(|manifest| manifest.id == id)
+            .and_then(|manifest| manifest.poll_interval);
+        let Some(interval) = interval else {
+            return;
+        };
+        if self.registry.has_scheduled_tasks(id) {
+            return;
+        }
+        let publisher: Arc<dyn EventPublisher> = self.bus.clone();
+        let plugin_id = id.to_string();
+        let job = move || {
+            publisher.publish(AppEvent::PluginTicked(PluginActivated::new(
+                plugin_id.clone(),
+            )));
+        };
+        if let Err(err) =
+            self.registry
+                .register_scheduled_task(id, &mut self.scheduler, interval, Box::new(job))
+        {
+            tracing::warn!(plugin_id = %id, error = %err, "注册周期任务失败");
         }
     }
 
     /// 取消全部已注册周期任务，停用 / 退出时在适配器停用前调用。
     fn cancel_scheduled_tasks(&mut self) {
         for task_id in self.registry.take_scheduled_tasks() {
-            if let Err(err) = self.scheduler.cancel(task_id) {
-                tracing::warn!(task = %task_id.0, error = %err, "取消周期任务失败");
-            }
+            self.cancel_task(task_id);
+        }
+    }
+
+    /// 取消单个插件的周期任务（单目标停用时在停用钩子前调用）。
+    fn cancel_scheduled_tasks_of(&mut self, id: &str) {
+        for task_id in self.registry.take_scheduled_tasks_of(id) {
+            self.cancel_task(task_id);
+        }
+    }
+
+    /// 取消一个周期任务；失败只告警，不阻断停用链路。
+    fn cancel_task(&mut self, task_id: deskmat_core::scheduler::TaskId) {
+        if let Err(err) = self.scheduler.cancel(task_id) {
+            tracing::warn!(task = %task_id.0, error = %err, "取消周期任务失败");
         }
     }
 
@@ -987,6 +1020,19 @@ mod tests {
     use std::sync::Mutex;
     use std::time::{Duration, SystemTime};
     use windows::Win32::UI::WindowsAndMessaging::{PeekMessageW, PM_REMOVE, QS_ALLINPUT};
+
+    /// 等待调度线程把「未取消任务数」记账到期望值（最多约 1 秒）。
+    ///
+    /// 注册 / 取消都是向调度线程投递命令后返回，计数异步更新，测试需轮询而非直接断言。
+    fn wait_active(app: &App, want: usize) -> bool {
+        for _ in 0..100 {
+            if app.scheduler.active_count() == want {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        false
+    }
 
     /// 记录挂起 / 恢复 / 配置变更钩子调用的测试适配器。
     struct RecordingPlugin {
@@ -1582,9 +1628,10 @@ mod tests {
         let config = Box::new(ValidatingConfigStore::new(schema.clone(), file_store));
 
         let mut report = LoadReport::new();
-        report.push(LoadOutcome::Loaded(Manifest::new(
-            "clock", "时钟", "1.0.0", "icon.png",
-        )));
+        report.push(LoadOutcome::Loaded(
+            Manifest::new("clock", "时钟", "1.0.0", "icon.png")
+                .with_poll_interval(Some(std::time::Duration::from_millis(600))),
+        ));
         report.push(LoadOutcome::Loaded(Manifest::new(
             "declarative",
             "纯声明",
@@ -1611,14 +1658,29 @@ mod tests {
             let _ = fs::remove_dir_all(&root);
             return;
         };
+        // 对齐 run() 启动顺序：先激活，再为声明了周期间隔的插件排期。
+        app.activate_plugins();
+        app.register_scheduled_tasks();
+        assert!(
+            wait_active(&app, 1),
+            "声明周期的插件应排上一条任务（调度线程异步记账）"
+        );
 
-        // 首次激活：进入运行态。
+        // 首次停用：运行态熄灭，且该插件的周期任务一并取消。
+        assert!(app.registry.is_activated("clock"));
+        app.toggle_plugin("clock");
         assert!(!app.registry.is_activated("clock"));
+        assert!(wait_active(&app, 0), "停用必须同时取消该插件的周期任务");
+
+        // 再次点击：重新激活并恢复周期任务，不应残留重复计时。
         app.toggle_plugin("clock");
         assert!(app.registry.is_activated("clock"));
-        // 再次点击：停用，回到未运行态。
+        assert!(wait_active(&app, 1), "重新激活应恢复且只恢复一条周期任务");
+        // 重复点击激活态不会被误判成再激活（保持单条任务）。
         app.toggle_plugin("clock");
-        assert!(!app.registry.is_activated("clock"));
+        app.toggle_plugin("clock");
+        assert!(app.registry.is_activated("clock"));
+        assert!(wait_active(&app, 1));
 
         // 未挂载条目（L0 声明式）与未登记 id：点击不触发生命周期、不改状态。
         app.toggle_plugin("declarative");

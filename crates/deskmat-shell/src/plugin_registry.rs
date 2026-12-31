@@ -430,6 +430,25 @@ impl PluginRegistry {
             .collect()
     }
 
+    /// 取出（并清空）**指定插件**的周期任务标识，供单目标停用时取消（I2.3）。
+    ///
+    /// 单目标停用必须连带停掉周期任务，否则停用后调度线程仍会投递 tick；停用再启用时
+    /// 由调用方按清单 `poll_interval` 重新注册。未登记 id 返回空列表。
+    pub fn take_scheduled_tasks_of(&mut self, id: &str) -> Vec<TaskId> {
+        self.entries
+            .iter_mut()
+            .filter(|entry| entry.id() == id)
+            .flat_map(|entry| std::mem::take(&mut entry.task_ids))
+            .collect()
+    }
+
+    /// 该插件是否已有登记的周期任务（重新激活时用于避免重复注册）。
+    pub fn has_scheduled_tasks(&self, id: &str) -> bool {
+        self.entries
+            .iter()
+            .any(|entry| entry.id() == id && !entry.task_ids.is_empty())
+    }
+
     /// 为指定插件挂载适配器；id 不存在或已有适配器时返回错误。
     ///
     /// 挂载时把条目持有的 owned 上下文转发器经 [`Plugin::attach_context`] 接缝装入适配器。
@@ -798,10 +817,17 @@ impl PluginRegistry {
     }
 
     /// 定向触发指定插件的周期钩子；适配器缺失或未登记 id 跳过且不记失败。
+    /// 定向 `on_tick` 派发；未登记、未挂载或**未处于运行态**的条目跳过。
+    ///
+    /// 运行态判定是单目标停用语义的一部分：停用后（含停用瞬间已投递在途的 tick）不再
+    /// 把 tick 交给已停用实例，避免停用后界面仍在跑业务逻辑。
     fn dispatch_one_tick(&mut self, id: &str, failures: &mut Vec<HookFailure>) {
         let Some(entry) = self.entries.iter_mut().find(|entry| entry.id() == id) else {
             return;
         };
+        if !entry.activated {
+            return;
+        }
         let Some(worker) = entry.worker.as_ref() else {
             return;
         };
@@ -1392,6 +1418,10 @@ mod tests {
             return;
         }
 
+        // tick 只在运行态派发：先激活，再验证定向投递。
+        let mut ctx = FakePluginContext::new();
+        let _ = registry.activate(&mut ctx);
+
         // 定向 tick：只触发目标插件的 on_tick；未登记 id 跳过且不记失败。
         assert!(registry
             .dispatch_event(&AppEvent::PluginTicked(PluginActivated::new("clock")))
@@ -1411,6 +1441,69 @@ mod tests {
             return;
         };
         assert_eq!(weather_ticks, 0, "weather 不应收到 tick");
+
+        // 单目标停用后：clock 不再接收 tick，weather 保持运行。
+        let _ = registry.deactivate_one("clock");
+        assert!(registry
+            .dispatch_event(&AppEvent::PluginTicked(PluginActivated::new("clock")))
+            .is_empty());
+        let Some(clock_ticks) = inspect_fake(&mut registry, "clock", |clock| clock.ticks()) else {
+            let _ = fs::remove_dir_all(&root);
+            return;
+        };
+        assert_eq!(clock_ticks, 1, "停用后 tick 必须被丢弃");
+        let Some(weather_ticks) = inspect_fake(&mut registry, "weather", |weather| weather.ticks())
+        else {
+            let _ = fs::remove_dir_all(&root);
+            return;
+        };
+        assert_eq!(weather_ticks, 0);
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn scheduled_tasks_scope_to_single_plugin_and_rebuild_after_reactivation() {
+        let root = test_dir("sched-one");
+        let mut report = LoadReport::new();
+        report.push(LoadOutcome::Loaded(manifest("clock")));
+        report.push(LoadOutcome::Loaded(manifest("weather")));
+        let mut registry = PluginRegistry::from_report(report, &root);
+        let mut scheduler = FakeScheduler::new();
+        let job: Box<dyn Fn() + Send + 'static> = Box::new(|| {});
+        let interval = Duration::from_millis(500);
+
+        let Ok(clock_task) =
+            registry.register_scheduled_task("clock", &mut scheduler, interval, job)
+        else {
+            let _ = fs::remove_dir_all(&root);
+            return;
+        };
+        assert!(registry.has_scheduled_tasks("clock"));
+        assert!(!registry.has_scheduled_tasks("weather"));
+
+        // 单目标取出只清目标插件，其余条目不受影响。
+        let taken = registry.take_scheduled_tasks_of("clock");
+        assert_eq!(taken, vec![clock_task]);
+        assert!(!registry.has_scheduled_tasks("clock"));
+        assert!(registry.take_scheduled_tasks_of("weather").is_empty());
+        // 幂等：再次取出为空。
+        assert!(registry.take_scheduled_tasks_of("clock").is_empty());
+
+        for task_id in taken {
+            assert!(scheduler.cancel(task_id).is_ok());
+        }
+        assert_eq!(scheduler.cancelled_ids(), &[clock_task]);
+
+        // 重新激活：再次注册得到新任务标识，调度器里重新有一条在跑。
+        let job: Box<dyn Fn() + Send + 'static> = Box::new(|| {});
+        let Ok(again) = registry.register_scheduled_task("clock", &mut scheduler, interval, job)
+        else {
+            let _ = fs::remove_dir_all(&root);
+            return;
+        };
+        assert_ne!(again, clock_task, "重新注册应分配新的任务标识");
+        assert_eq!(scheduler.len(), 1);
 
         let _ = fs::remove_dir_all(&root);
     }
