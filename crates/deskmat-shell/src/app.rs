@@ -895,7 +895,7 @@ mod tests {
     };
     use deskmat_core::single_instance::InstanceLock;
     use deskmat_core::testing::{
-        FakeConfigStore, FakeSingleInstanceGuard, FakeUiDispatcher, FakeUiHost,
+        ui_host_contract, FakeConfigStore, FakeSingleInstanceGuard, FakeUiDispatcher, FakeUiHost,
     };
     use deskmat_core::types::ThemeMode;
     use std::any::Any;
@@ -1020,6 +1020,12 @@ mod tests {
                 DispatchMessageW(&msg);
             }
         }
+    }
+
+    #[test]
+    fn host_satisfies_ui_host_contract() {
+        let mut host = Host::new();
+        ui_host_contract(&mut host);
     }
 
     #[test]

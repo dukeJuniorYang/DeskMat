@@ -245,7 +245,7 @@ impl PluginContext for NullPluginContext {
 mod tests {
     use super::*;
     use deskmat_core::permission::{MemoryAuthorizer, PromptDecision};
-    use deskmat_core::testing::FakePrompter;
+    use deskmat_core::testing::{plugin_context_contract, FakePrompter};
     use std::collections::BTreeMap;
     use std::sync::Arc;
 
@@ -382,5 +382,18 @@ mod tests {
         let mut ctx = ctx_with_prompter(&["notify"], Some(prompter.clone()));
         assert!(!ctx.request_capability("clipboard.read"));
         assert_eq!(prompter.asked_count(), 0, "未声明能力不询问");
+    }
+
+    #[test]
+    fn satisfies_core_contract() {
+        let mut ctx = HostPluginContext::new(
+            "test-plugin".to_owned(),
+            "测试插件".to_owned(),
+            Box::new(MemoryStorage(BTreeMap::new())),
+            None,
+            None,
+            None,
+        );
+        plugin_context_contract(&mut ctx);
     }
 }
