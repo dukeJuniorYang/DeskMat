@@ -352,7 +352,7 @@ impl Win32Window {
         }
     }
 
-    /// 客户区高度，作为栏厚（物理像素）。
+    /// 客户区高度，即栏沿屏幕边缘的纵向长度（物理像素）。
     fn client_height(&self) -> i32 {
         debug_assert!(
             self.on_ui_thread(),
@@ -363,6 +363,20 @@ impl Win32Window {
             let mut rc = RECT::default();
             let _ = GetClientRect(self.hwnd, &mut rc);
             rc.bottom - rc.top
+        }
+    }
+
+    /// 客户区宽度，即栏厚（物理像素，横向）；图标列在这么宽内水平居中。
+    fn client_width(&self) -> i32 {
+        debug_assert!(
+            self.on_ui_thread(),
+            "Win32Window::client_width 只能在 UI 线程调用"
+        );
+        // SAFETY: hwnd 有效；rc 指向有效的本地变量。
+        unsafe {
+            let mut rc = RECT::default();
+            let _ = GetClientRect(self.hwnd, &mut rc);
+            rc.right - rc.left
         }
     }
 
@@ -384,10 +398,13 @@ impl Win32Window {
     /// 图标路径由编排层解析为绝对路径；不支持或加载失败的格式留空，绘制侧降级为占位块。
     fn set_bar_items_inner(&self, items: &[BarItem]) -> Result<()> {
         let dpi = self.current_dpi();
-        let thickness = self.client_height();
+        // 栏厚（横向）决定图标边长，栏的纵向长度决定一列放几项：两者不能混用，
+        // 否则图标会被按长度居中而画到窗口外。
+        let thickness = self.client_width();
+        let length = self.client_height();
         let metrics = deskmat_core::bar::BarMetrics::for_thickness(thickness, dpi);
         // 项集变化后页数可能收缩：回到第 0 页，并按页内槽位数裁剪焦点。
-        let slots = deskmat_core::bar::BarLayout::new(items.len(), thickness, dpi)
+        let slots = deskmat_core::bar::BarLayout::new(items.len(), thickness, length, dpi)
             .page_tiles(0)
             .len();
         let state = self.proc_state()?;
@@ -566,7 +583,7 @@ unsafe fn reload_bar_icons(hwnd: HWND, state: *mut WindowProcState) {
     }
     let mut rc = RECT::default();
     let _ = GetClientRect(hwnd, &mut rc);
-    let metrics = BarMetrics::for_thickness(rc.bottom - rc.top, window_dpi(hwnd));
+    let metrics = BarMetrics::for_thickness(rc.right - rc.left, window_dpi(hwnd));
     let items = {
         let bar = (*state)
             .bar
@@ -652,6 +669,7 @@ unsafe fn bar_layout(hwnd: HWND, state: *mut WindowProcState) -> Option<BarLayou
     let _ = GetClientRect(hwnd, &mut rc);
     Some(BarLayout::new(
         bar.items.len(),
+        rc.right - rc.left,
         rc.bottom - rc.top,
         window_dpi(hwnd),
     ))
@@ -1382,7 +1400,12 @@ mod tests {
             assert!(!state.is_null());
             let mut rc = RECT::default();
             let _ = GetClientRect(window.hwnd(), &mut rc);
-            let layout = BarLayout::new(items.len(), rc.bottom - rc.top, window_dpi(window.hwnd()));
+            let layout = BarLayout::new(
+                items.len(),
+                rc.right - rc.left,
+                rc.bottom - rc.top,
+                window_dpi(window.hwnd()),
+            );
             let rect = layout.item_rect(1).unwrap_or_default();
             // 间距坐标：两项之间的缝隙应命中不到任何项。
             let gap_y = rect.y + rect.h + layout.metrics().gap / 2;
@@ -1503,7 +1526,12 @@ mod tests {
         let (page_len, more_slot, more_y, first_next_y) = unsafe {
             let mut rc = RECT::default();
             let _ = GetClientRect(window.hwnd(), &mut rc);
-            let layout = BarLayout::new(items.len(), rc.bottom - rc.top, window_dpi(window.hwnd()));
+            let layout = BarLayout::new(
+                items.len(),
+                rc.right - rc.left,
+                rc.bottom - rc.top,
+                window_dpi(window.hwnd()),
+            );
             assert!(layout.has_overflow(), "160 高度装不下 10 项");
             let tiles = layout.page_tiles(0);
             let more_slot = tiles
@@ -1565,7 +1593,12 @@ mod tests {
         let y = unsafe {
             let mut rc = RECT::default();
             let _ = GetClientRect(window.hwnd(), &mut rc);
-            let layout = BarLayout::new(items.len(), rc.bottom - rc.top, window_dpi(window.hwnd()));
+            let layout = BarLayout::new(
+                items.len(),
+                rc.right - rc.left,
+                rc.bottom - rc.top,
+                window_dpi(window.hwnd()),
+            );
             let rect = layout.item_rect(2).unwrap_or_default();
             rect.y + rect.h / 2
         };

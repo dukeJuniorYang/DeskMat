@@ -123,22 +123,28 @@ pub enum BarTile {
 
 /// 一列图标在栏内的垂直布局。
 ///
-/// 整列垂直居中；`count` 为 0 时没有任何矩形。项高等于图标边长，项间距取
-/// [`BarMetrics::gap`]，因此第 `i` 项的顶边是 `top + i * (icon + gap)`。
+/// 整列在栏的**纵向长度**（`length`）内垂直居中；`count` 为 0 时没有任何矩形。
+/// 项高等于图标边长，项间距取 [`BarMetrics::gap`]，因此第 `i` 项的顶边是
+/// `top + i * (icon + gap)`。横向位置由栏厚（`thickness`）决定：图标列在栏宽内居中。
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BarLayout {
     count: usize,
     thickness: i32,
+    length: i32,
     metrics: BarMetrics,
 }
 
 impl BarLayout {
-    /// 按项数、栏厚与 DPI 建立布局。
-    pub fn new(count: usize, thickness: i32, dpi: u32) -> Self {
+    /// 按项数、栏厚、栏的纵向长度与 DPI 建立布局。
+    ///
+    /// `thickness` 是栏的横向厚度（决定图标边长与可点击宽度），`length` 是栏沿屏幕边缘
+    /// 的纵向长度（决定一列能放几项、整列如何居中）。
+    pub fn new(count: usize, thickness: i32, length: i32, dpi: u32) -> Self {
         Self {
             count,
             thickness,
+            length,
             metrics: BarMetrics::for_thickness(thickness, dpi),
         }
     }
@@ -148,9 +154,14 @@ impl BarLayout {
         self.metrics
     }
 
-    /// 栏厚（物理像素）。
+    /// 栏厚（物理像素，横向）。
     pub fn thickness(&self) -> i32 {
         self.thickness
+    }
+
+    /// 栏的纵向长度（物理像素）。
+    pub fn length(&self) -> i32 {
+        self.length
     }
 
     /// 项数。
@@ -170,17 +181,17 @@ impl BarLayout {
         }
         let pitch = self.metrics.icon + self.metrics.gap;
         let total = slots as i32 * pitch - self.metrics.gap;
-        ((self.thickness - total) / 2).max(0)
+        ((self.length - total) / 2).max(0)
     }
 
-    /// 一列能完整放下的项数（不含「更多」占位）；栏厚不足一个图标时为 0。
+    /// 一列能完整放下的项数（不含「更多」占位）；纵向长度不足一个图标时为 0。
     pub fn capacity(&self) -> usize {
         let icon = self.metrics.icon;
-        if icon <= 0 || icon > self.thickness {
+        if icon <= 0 || icon > self.length {
             return 0;
         }
         let pitch = (icon + self.metrics.gap).max(1);
-        (1 + (self.thickness - icon) / pitch) as usize
+        (1 + (self.length - icon) / pitch) as usize
     }
 
     /// 是否溢出出页：容量至少 2（留得出「更多」格）且项数超过整列容量。
@@ -252,7 +263,7 @@ impl BarLayout {
         let x = ((self.thickness - self.metrics.width) / 2).max(0);
         let y = self.top_for(slots) + slot as i32 * pitch;
         let rect = Rect::new(x, y, self.metrics.width, self.metrics.icon);
-        if rect.y + rect.h > self.thickness {
+        if rect.y + rect.h > self.length {
             return None;
         }
         Some(rect)
@@ -260,7 +271,7 @@ impl BarLayout {
 
     /// 某页按栏内纵坐标命中的单元；落在间距、栏外或折叠格返回 `None`。
     pub fn tile_at(&self, page: usize, y: i32) -> Option<BarTile> {
-        if y < 0 || y >= self.thickness {
+        if y < 0 || y >= self.length {
             return None;
         }
         let tiles = self.page_tiles(page);
@@ -285,12 +296,12 @@ impl BarLayout {
     ///
     /// 只命中完整落在栏厚内的项：折叠进"更多"层的项不响应点击。
     pub fn index_at(&self, y: i32) -> Option<usize> {
-        if y < 0 || y >= self.thickness {
+        if y < 0 || y >= self.length {
             return None;
         }
         (0..self.count).find(|&index| {
             self.item_rect(index).is_some_and(|rect| {
-                y >= rect.y && y < rect.y + rect.h && rect.y + rect.h <= self.thickness
+                y >= rect.y && y < rect.y + rect.h && rect.y + rect.h <= self.length
             })
         })
     }
@@ -300,7 +311,7 @@ impl BarLayout {
         (0..self.count)
             .filter(|&index| {
                 self.item_rect(index)
-                    .is_some_and(|rect| rect.y + rect.h > self.thickness)
+                    .is_some_and(|rect| rect.y + rect.h > self.length)
             })
             .count()
     }
@@ -371,8 +382,23 @@ mod tests {
     }
 
     #[test]
+    fn tile_rect_is_horizontal_centered_inside_thickness() {
+        // 150%：栏厚 72 → 图标 42 / 宽 60；栏的纵向长度 1432 只影响纵向排布，
+        // 绝不能参与横向居中（否则格子会算成 1420 宽，图标被画到窗口外）。
+        let layout = BarLayout::new(33, 72, 1432, 144);
+        let rect = layout.tile_rect(0, 0);
+        assert_eq!(rect.map(|r| r.x), Some((72 - 60) / 2));
+        assert_eq!(rect.map(|r| r.w), Some(60));
+        assert_eq!(rect.map(|r| r.h), Some(42));
+        assert!(rect.is_some_and(|r| r.x + r.w <= 72), "格子必须落在栏宽内");
+        assert_eq!(layout.thickness(), 72);
+        assert_eq!(layout.length(), 1432);
+        assert!(layout.has_overflow());
+    }
+
+    #[test]
     fn empty_column_has_no_rects() {
-        let layout = BarLayout::new(0, 48, 96);
+        let layout = BarLayout::new(0, 48, 48, 96);
         assert!(layout.item_rect(0).is_none());
         assert_eq!(layout.index_at(0), None);
         assert_eq!(layout.overflow(), 0);
@@ -380,7 +406,7 @@ mod tests {
 
     #[test]
     fn single_item_is_vertically_centered() {
-        let layout = BarLayout::new(1, 48, 96);
+        let layout = BarLayout::new(1, 48, 48, 96);
         let rect = layout.item_rect(0);
         assert_eq!(rect.map(|rect| rect.y), Some((48 - 28) / 2));
         assert_eq!(rect.map(|rect| rect.w), Some(40));
@@ -389,7 +415,7 @@ mod tests {
 
     #[test]
     fn items_are_pitch_apart_and_centered() {
-        let layout = BarLayout::new(3, 144, 96);
+        let layout = BarLayout::new(3, 48, 144, 96);
         let pitch = 28 + 8;
         let total = 3 * pitch - 8;
         let top = (144 - total) / 2;
@@ -404,7 +430,7 @@ mod tests {
 
     #[test]
     fn hit_test_distinguishes_gaps_and_outside() {
-        let layout = BarLayout::new(2, 144, 96);
+        let layout = BarLayout::new(2, 48, 144, 96);
         let first_y = layout.item_rect(0).map(|rect| rect.y).unwrap_or(-1);
         let first_h = layout.item_rect(0).map(|rect| rect.h).unwrap_or(0);
         assert_eq!(layout.index_at(first_y), Some(0));
@@ -418,7 +444,7 @@ mod tests {
     #[test]
     fn overflow_counts_items_past_thickness() {
         // 48 厚只放得下 1 项（28 + 8 间距后第 2 项已越界）。
-        let layout = BarLayout::new(3, 48, 96);
+        let layout = BarLayout::new(3, 48, 48, 96);
         assert_eq!(layout.item_rect(0).map(|rect| rect.y), Some(0));
         assert!(layout.overflow() >= 2);
     }
@@ -426,17 +452,17 @@ mod tests {
     #[test]
     fn capacity_follows_pitch_and_thickness() {
         // 96 DPI：图标 28 + 间距 8 → 步距 36；栏厚 144 放得下 4 项（28+36*3=136）。
-        assert_eq!(BarLayout::new(0, 144, 96).capacity(), 4);
+        assert_eq!(BarLayout::new(0, 48, 144, 96).capacity(), 4);
         // 刚好一格：28 → 1 项。
-        assert_eq!(BarLayout::new(0, 28, 96).capacity(), 1);
+        assert_eq!(BarLayout::new(0, 48, 28, 96).capacity(), 1);
         // 比一个图标还矮：0 项。
-        assert_eq!(BarLayout::new(0, 20, 96).capacity(), 0);
+        assert_eq!(BarLayout::new(0, 48, 20, 96).capacity(), 0);
     }
 
     #[test]
     fn pagination_splits_items_into_layers() {
         // 栏厚 144 → 容量 4；溢出时每页 3 项 + 1 个「更多」。
-        let layout = BarLayout::new(10, 144, 96);
+        let layout = BarLayout::new(10, 48, 144, 96);
         assert!(layout.has_overflow());
         assert_eq!(layout.page_len(), 3);
         assert_eq!(layout.page_count(), 4);
@@ -456,20 +482,20 @@ mod tests {
 
     #[test]
     fn non_overflow_column_is_single_page_without_more_tile() {
-        let layout = BarLayout::new(4, 144, 96);
+        let layout = BarLayout::new(4, 48, 144, 96);
         assert!(!layout.has_overflow());
         assert_eq!(layout.page_count(), 1);
         assert_eq!(layout.page_items(0), (0, 4));
         assert_eq!(layout.page_tiles(0).len(), 4);
         // 页码越界回卷到 0；空列 0 页。
         assert_eq!(layout.normalize_page(5), 0);
-        assert_eq!(BarLayout::new(0, 144, 96).page_count(), 0);
+        assert_eq!(BarLayout::new(0, 48, 144, 96).page_count(), 0);
     }
 
     #[test]
     fn single_slot_column_keeps_item_and_skips_more_tile() {
         // 容量只剩 1 格时不显示「更多」，否则唯一可见项也会被挤掉。
-        let layout = BarLayout::new(3, 28, 96);
+        let layout = BarLayout::new(3, 48, 28, 96);
         assert_eq!(layout.capacity(), 1);
         assert!(!layout.has_overflow());
         assert_eq!(layout.page_tiles(0).len(), 3);
@@ -478,7 +504,7 @@ mod tests {
 
     #[test]
     fn tile_hit_test_maps_slots_to_tiles() {
-        let layout = BarLayout::new(10, 144, 96);
+        let layout = BarLayout::new(10, 48, 144, 96);
         let first = layout.tile_rect(0, 0).map(|r| r.y + r.h / 2).unwrap_or(-1);
         assert_eq!(layout.tile_at(0, first), Some(BarTile::Item(0)));
         // 第 4 格是「更多」；它之后没有第 5 格。
@@ -522,7 +548,7 @@ mod tests {
 
     #[test]
     fn step_wraps_in_both_directions() {
-        let layout = BarLayout::new(3, 144, 96);
+        let layout = BarLayout::new(3, 48, 144, 96);
         // 无焦点时从两端进入。
         assert_eq!(layout.step(None, true), Some(0));
         assert_eq!(layout.step(None, false), Some(2));
@@ -533,6 +559,6 @@ mod tests {
         assert_eq!(layout.step(Some(1), false), Some(0));
         // 越界下标回到首项；空列无焦点。
         assert_eq!(layout.step(Some(9), true), Some(0));
-        assert_eq!(BarLayout::new(0, 48, 96).step(None, true), None);
+        assert_eq!(BarLayout::new(0, 48, 48, 96).step(None, true), None);
     }
 }

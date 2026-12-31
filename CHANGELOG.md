@@ -5,6 +5,10 @@
 
 ## 未发布
 
+### 修复
+
+- **core（主栏布局 · 两轴拆分）**：`BarLayout` 原先用同一个 `thickness` 既推导图标边长/可点击宽度（横向），又算一列容量与垂直居中（纵向），而平台层传入的是客户区**高度**，于是 `BarMetrics::width` 被算成「高度 - 8」（150% 下 1420），绘制时 `x = rect.x + (rect.w - icon)/2 ≈ 695`，图标全部落到 72px 宽的栏窗口之外——栏体底色与分隔线正常，真机上表现为「空条带」。改为 `BarLayout::new(count, thickness, length, dpi)`：`thickness` 仅决定图标边长与可点击宽度，`length` 决定容量与纵向居中；平台层分别传客户区宽/高（新增 `Win32Window::client_width`，`reload_bar_icons` 与三处 `BarLayout` 调用同步改宽口径）。新增回归测试 `tile_rect_is_horizontal_centered_inside_thickness`（72 厚 / 1432 长 / 150%：格宽 60、`x = 6`、格子落在栏宽内），core 单测 174→175，公开 API 1206→1208。真机 150% 下图标列首次可见（详见 `docs/checklists/appbar-acceptance.md`）。
+
 ### 工程化
 
 - 补齐仓库元文件：`LICENSE`（源码可见、保留所有权利的专有许可）、`CONTRIBUTING.md` 贡献指南（含贡献者授权条款）、`.github/SECURITY.md` 安全策略、`.github/dependabot.yml`（cargo 与 github-actions 每周依赖更新）。
@@ -13,6 +17,7 @@
 
 ### 新增
 
+- **scripts（主栏真机验收）**：新增 `scripts/run-appbar-acceptance.ps1`——按当前 DPI 部署 32 个 `acceptNN` 场景插件（奇数号写 16/24/32/48 多尺寸经典 DIB `.ico` 验 `LoadImageW` 挑档，偶数号写 64×64 `.png` 验 WIC 按请求边长重采样，并把 `tests/fixtures/guest-hello` 的 wasm 复制为 `plugin.wasm` 以便真正启停），启动后轮询主栏窗口做几何核对（栏厚 = 48 × 缩放、窗口 DPI、贴屏幕右缘、正占被让出的条带、纵向铺满工作区），可选 `-Capture` 只截「栏厚 + 16」条带并做近黑占比判定（≥98% 判为桌面未渲染、不作为证据），结束时用 `WM_CLOSE` 优雅关闭以撤销 AppBar 保留区；`-NoLaunch` 只铺场景、`-Clean` 只清 `accept*`。脚本会挑 release/debug 里最新的产物，源码更新时先重编，避免拿过期二进制验收。另新增 `docs/checklists/appbar-acceptance.md`：把 I2.1/I2.2/I2.3/I5.1/I5.2 与溢出分页拆成可勾选验收表，记录脚本自动覆盖项、本机（1 显示器 150%）实测结论、需另找环境（100%/200%、多显示器负坐标、讲述人播报）的剩余项。
 - **platform-win32（主栏 PNG 图标 · WIC）**：图标缓存从「仅 `.ico`」扩到 `.ico` + `.png` 两条路径——`.ico` 仍走 `LoadImageW` 按请求边长挑内嵌档位；`.png` 走 WIC：`CoCreateInstance(CLSID_WICImagingFactory)` → `CreateDecoderFromFilename` → `CreateBitmapScaler` 按请求边长用 Fant 过滤重采样 → `CreateFormatConverter` 转 32bppPBGRA → 像素直接写进 `CreateDIBSection` 的 32bpp 自顶向下 DIB → 配 1bpp 全零掩码 → `CreateIconIndirect` 合成 `HICON`，两张位图随后释放。解码期间用 `ComGuard` 临时 `CoInitializeEx` / `CoUninitialize`（线程已在其它套间时按 `RPC_E_CHANGED_MODE` 沿用现有套间继续），避免与已有 COM 初始化打架；缩放交给 WIC 而不是让 `DrawIconEx` 拉伸，150% / 200% 下不再糊。扩展名白名单外的格式（如 `.svg`）仍降级为首字母占位块。workspace `windows` features 增加 `Win32_Graphics_Imaging`。单测：扩展名白名单、缺失路径不反复访问磁盘、PNG 缩放到请求边长（`GetIconInfo` + `GetObjectW` 校验颜色位图 24×24）、同尺寸命中缓存与换尺寸重新解码（platform lib 34→35）。
 - **core / platform-win32（主栏溢出更多层 · 分页翻页）**：core `bar` 新增可视单元模型 `BarTile`（`Item(全局下标)` / `More{page, hidden}`）与分页布局——`capacity()`（按步距算整列能放几项）、`has_overflow()`（容量 ≥2 且项数超容量才出「更多」，容量只剩一格时不挤掉唯一可见项）、`page_len()`/`page_count()`/`normalize_page()`/`page_items()`、`page_tiles()`（每页项 + 末尾「更多」）、`tile_rect()`/`tile_at()`（按页内槽位命中，折叠格返回 `None`）、`BarLayout::step_in(len, current, forward)`（按页内单元数做键盘首尾循环）。platform `BarState` 增页码，绘制改按页内单元走：普通项照旧（图标 / 占位块 / 运行条），「更多」格画三个并排小方块作可点入口；点击「更多」翻页（末页回第 0 页）且不触发插件激活，点击普通项仍出队 `BarItemActivated`；悬停与焦点改记页内槽位，`Tab` / `Shift+Tab` 在页内单元间循环（含「更多」格），`Enter` / 空格在「更多」格上执行翻页；项集变化或 DPI 变化时回到第 0 页并裁剪越界槽位；读屏名称按焦点槽位映射回项，「更多」格暂不刷新名称（逐项 UIA 待补）。单测：容量/分页切分/单格退化/命中映射/页内步进（core 168→174）、溢出翻页点击（platform 33→34）。API 基线 1181→1206 符号。
 - **platform-win32 / shell（运行中 DPI 变化重排 · I5.2）**：窗口过程新增 `WM_DPICHANGED` 处理——直接采用系统建议矩形 `SetWindowPos` 重排（不自算宏边框/工作区），按新 DPI 经 `BarMetrics` 重新挑选图标档位并重建 `IconCache` 条目，清掉随栏厚失效的悬停态、保留并裁剪焦点项，随后重播读屏名称并整窗重绘；再以新增 `WindowEvent::MetricsChanged{dpi}` 通知编排层。shell 收到后按 `scale(BAR_THICKNESS, dpi)` 重算栏厚，用新增纯函数 `side_bar_bounds`（贴 `wa.x + wa.w`，负坐标副屏同样成立）重排 appbar 占位与窗口矩形，避免保留区仍是旧 DPI 厚度而留条状空隙或压住工作区。单测：`WM_DPICHANGED` 应用建议矩形（负坐标）、重建图标槽位并清悬停、事件带新 DPI；`side_bar_bounds` 覆盖 96/144/192 DPI 与副屏负坐标。API 基线 1181 符号不变，单测 platform 32→33 · shell 115→116。I5.2 转 `[~]`，剩真机多显示器目视。
