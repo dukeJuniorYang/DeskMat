@@ -31,11 +31,11 @@ use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, PostMessageW, WM_NULL
 const WINDOW_CLASS_NAME: PCWSTR = w!("DeskMatBarWindow");
 
 /// 会话内互斥量名（`Local\` 命名空间，按用户会话隔离）。
-const MUTEX_NAME: PCWSTR = w!("Local\\DeskMat-SingleInstance-v1");
+const MUTEX_NAME: &str = "Local\\DeskMat-SingleInstance-v1";
 /// 主实例唤醒事件名。
-const EVENT_NAME: PCWSTR = w!("Local\\DeskMat-IntentEvent-v1");
+const EVENT_NAME: &str = "Local\\DeskMat-IntentEvent-v1";
 /// 意图负载共享内存段名。
-const MAPPING_NAME: PCWSTR = w!("Local\\DeskMat-IntentPayload-v1");
+const MAPPING_NAME: &str = "Local\\DeskMat-IntentPayload-v1";
 /// 负载段大小：4 字节小端长度 + UTF-8 目标串。
 const PAYLOAD_SIZE: usize = 64 * 1024;
 
@@ -50,6 +50,11 @@ fn close_opt(handle: &mut Option<HANDLE>) {
     }
 }
 
+/// 把 UTF-8 字符串转成以 NUL 结尾的宽字符串，供 Win32 命名对象 API 取 PCWSTR。
+fn to_wide(name: &str) -> Vec<u16> {
+    name.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
 /// Win32 单实例守卫：持有主实例侧的互斥量、事件与负载段句柄。
 pub struct Win32SingleInstanceGuard {
     mutex: Option<HANDLE>,
@@ -60,22 +65,37 @@ pub struct Win32SingleInstanceGuard {
 }
 
 impl Win32SingleInstanceGuard {
-    /// 创建互斥量 / 事件 / 负载段句柄；是否已被占用由 [`acquire`](Self::acquire) 判定。
-    #[allow(unsafe_code)]
+    /// 用模块默认生产名创建互斥量 / 事件 / 负载段句柄；是否已被占用由
+    /// [`acquire`](Self::acquire) 判定。
     pub fn new() -> Result<Self> {
-        // SAFETY: 名字均为静态宽串，生命周期覆盖调用；句柄由本结构持有，Drop 时关闭。
+        Self::new_named(MUTEX_NAME, EVENT_NAME, MAPPING_NAME)
+    }
+
+    /// 用显式命名创建，仅用于隔离测试，避免与生产单实例内核对象撞名争用。
+    #[allow(unsafe_code)]
+    pub fn new_named(mutex: &str, event: &str, mapping: &str) -> Result<Self> {
+        let mutex_w = to_wide(mutex);
+        let event_w = to_wide(event);
+        let mapping_w = to_wide(mapping);
+        // SAFETY: 三个宽串局部存活到 Create* 调用结束；句柄由本结构持有，Drop 时关闭。
         unsafe {
-            let mutex = crate::error::map_result(CreateMutexW(None, false, MUTEX_NAME))?;
+            let mutex =
+                crate::error::map_result(CreateMutexW(None, false, PCWSTR(mutex_w.as_ptr())))?;
             // 必须在创建互斥量后、其他系统调用前读取最后错误，否则会被覆盖。
             let already = GetLastError() == ERROR_ALREADY_EXISTS;
-            let event = crate::error::map_result(CreateEventW(None, false, false, EVENT_NAME))?;
+            let event = crate::error::map_result(CreateEventW(
+                None,
+                false,
+                false,
+                PCWSTR(event_w.as_ptr()),
+            ))?;
             let mapping = crate::error::map_result(CreateFileMappingW(
                 INVALID_HANDLE_VALUE,
                 None,
                 PAGE_READWRITE,
                 0,
                 PAYLOAD_SIZE as u32,
-                MAPPING_NAME,
+                PCWSTR(mapping_w.as_ptr()),
             ))?;
             Ok(Self {
                 mutex: Some(mutex),
@@ -132,33 +152,53 @@ impl Drop for Win32SingleInstanceGuard {
 }
 
 /// Win32 意图转发器：向主实例的唤醒事件信号，并写入负载段。
-#[derive(Debug, Default)]
-pub struct Win32IntentForwarder;
+#[derive(Debug)]
+pub struct Win32IntentForwarder {
+    event: String,
+    mapping: String,
+}
+
+impl Default for Win32IntentForwarder {
+    fn default() -> Self {
+        Self::new()
+    }
+}
 
 impl Win32IntentForwarder {
-    /// 构造一个无状态转发器。
+    /// 构造一个绑定默认生产事件 / 段名的转发器。
     pub fn new() -> Self {
-        Self
+        Self::new_named(EVENT_NAME, MAPPING_NAME)
+    }
+
+    /// 用显式事件 / 段名构造，仅用于隔离测试，避免与生产单实例对象撞名争用。
+    pub fn new_named(event: &str, mapping: &str) -> Self {
+        Self {
+            event: event.into(),
+            mapping: mapping.into(),
+        }
     }
 }
 
 #[allow(unsafe_code)]
 impl IntentForwarder for Win32IntentForwarder {
     fn forward(&self, intent: &AppIntent) -> Result<ForwardResult> {
-        // SAFETY: 静态事件 / 段名；打开的句柄与映射视图在函数返回前关闭。
+        // SAFETY: 宽串局部存活到 Open* 调用结束；打开的句柄与映射视图在函数返回前关闭。
         unsafe {
-            let event = match OpenEventW(EVENT_MODIFY_STATE, false, EVENT_NAME) {
+            let event_w = to_wide(&self.event);
+            let event = match OpenEventW(EVENT_MODIFY_STATE, false, PCWSTR(event_w.as_ptr())) {
                 Ok(handle) => handle,
                 Err(_) => return Ok(ForwardResult::TimedOut),
             };
 
-            let mapping = match OpenFileMappingW(FILE_MAP_WRITE.0, false, MAPPING_NAME) {
-                Ok(handle) => handle,
-                Err(_) => {
-                    let _ = CloseHandle(event);
-                    return Ok(ForwardResult::TimedOut);
-                }
-            };
+            let mapping_w = to_wide(&self.mapping);
+            let mapping =
+                match OpenFileMappingW(FILE_MAP_WRITE.0, false, PCWSTR(mapping_w.as_ptr())) {
+                    Ok(handle) => handle,
+                    Err(_) => {
+                        let _ = CloseHandle(event);
+                        return Ok(ForwardResult::TimedOut);
+                    }
+                };
 
             let view = MapViewOfFile(mapping, FILE_MAP_WRITE, 0, 0, 0);
             if view.Value.is_null() {
@@ -245,14 +285,29 @@ unsafe fn read_payload(ptr: *mut c_void) -> AppIntent {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    static TEST_SEQ: AtomicU32 = AtomicU32::new(0);
+
+    /// 生成一组会话内唯一名，避免单测与生产单实例内核对象撞名争用。
+    fn unique_names(tag: &str) -> (String, String, String) {
+        let pid = std::process::id();
+        let seq = TEST_SEQ.fetch_add(1, Ordering::Relaxed);
+        (
+            format!("Local\\DeskMat-test-{pid}-{seq}-{tag}-mutex"),
+            format!("Local\\DeskMat-test-{pid}-{seq}-{tag}-event"),
+            format!("Local\\DeskMat-test-{pid}-{seq}-{tag}-mapping"),
+        )
+    }
 
     #[test]
     fn second_guard_reports_already_running() -> Result<()> {
-        let mut primary = Win32SingleInstanceGuard::new()?;
+        let (mutex, event, mapping) = unique_names("secondary");
+        let mut primary = Win32SingleInstanceGuard::new_named(&mutex, &event, &mapping)?;
         assert_eq!(primary.acquire()?, InstanceLock::Acquired);
 
-        // 同一会话内再次创建同名互斥量，系统返回已存在。
-        let mut secondary = Win32SingleInstanceGuard::new()?;
+        // 同名互斥量在同会话内再次创建，系统返回已存在。
+        let mut secondary = Win32SingleInstanceGuard::new_named(&mutex, &event, &mapping)?;
         assert_eq!(secondary.acquire()?, InstanceLock::AlreadyRunning);
 
         Ok(())

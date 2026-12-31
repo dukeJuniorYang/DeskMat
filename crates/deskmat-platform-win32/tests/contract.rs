@@ -7,12 +7,31 @@
 //! 线程上运行；cargo 集成测试单线程串行执行，线程归属由测试框架保证。
 
 use deskmat_core::error::Result;
+use deskmat_core::single_instance::ForwardResult;
 use deskmat_core::testing::{
-    appbar_contract, surface_contract, theme_source_contract, ui_dispatcher_contract,
+    appbar_contract, intent_forwarder_contract, single_instance_guard_contract, surface_contract,
+    theme_source_contract, ui_dispatcher_contract,
 };
 use deskmat_core::theme::Theme;
 use deskmat_core::types::Rect;
-use deskmat_platform_win32::{RegistryThemeSource, Win32AppBar, Win32UiDispatcher, Win32Window};
+use deskmat_platform_win32::{
+    RegistryThemeSource, Win32AppBar, Win32IntentForwarder, Win32SingleInstanceGuard,
+    Win32UiDispatcher, Win32Window,
+};
+use std::sync::atomic::{AtomicU32, Ordering};
+
+static TEST_SEQ: AtomicU32 = AtomicU32::new(0);
+
+/// 生成一组会话内唯一名，避免契约测试与生产单实例内核对象撞名争用。
+fn unique_names() -> (String, String, String) {
+    let pid = std::process::id();
+    let seq = TEST_SEQ.fetch_add(1, Ordering::Relaxed);
+    (
+        format!("Local\\DeskMat-test-{pid}-{seq}-mutex"),
+        format!("Local\\DeskMat-test-{pid}-{seq}-event"),
+        format!("Local\\DeskMat-test-{pid}-{seq}-mapping"),
+    )
+}
 
 /// 真实窗口满足 [`Surface`] 契约。
 #[test]
@@ -51,4 +70,26 @@ fn win32_dispatcher_satisfies_contract() -> Result<()> {
     let dispatcher = Win32UiDispatcher::new(window.hwnd());
     ui_dispatcher_contract(&dispatcher);
     Ok(())
+}
+
+/// 真实守卫满足 [`SingleInstanceGuard`] 契约。
+///
+/// 唯一名下不存在其他实例：抢占必然成功，无转发意图时轮询返回 None。
+#[test]
+fn win32_single_instance_guard_satisfies_contract() -> Result<()> {
+    let (mutex, event, mapping) = unique_names();
+    let mut guard = Win32SingleInstanceGuard::new_named(&mutex, &event, &mapping)?;
+    single_instance_guard_contract(&mut guard);
+    Ok(())
+}
+
+/// 真实转发器满足 [`IntentForwarder`] 契约。
+///
+/// 唯一名下无主实例持有事件与负载段，OpenEvent / OpenFileMapping 失败，
+/// 握手结论稳定为 [`ForwardResult::TimedOut`]，不受其他测试进程影响。
+#[test]
+fn win32_intent_forwarder_satisfies_contract() {
+    let (_mutex, event, mapping) = unique_names();
+    let forwarder = Win32IntentForwarder::new_named(&event, &mapping);
+    intent_forwarder_contract(&forwarder, ForwardResult::TimedOut);
 }
