@@ -236,6 +236,7 @@ impl FileConfigStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use deskmat_core::testing::config_store_contract;
     use std::time::SystemTime;
 
     fn test_dir(tag: &str) -> PathBuf {
@@ -394,6 +395,16 @@ mod tests {
         assert!(blocked.is_err(), "写入目录路径必须失败");
         assert!(store.is_empty(), "持久化失败时内存表不得提交条目");
 
+        let _ = fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    #[test]
+    fn satisfies_core_contract() -> Result<()> {
+        let dir = test_dir("contract");
+        let path = dir.join("config.json");
+        let mut store = FileConfigStore::open_entries(path, BTreeMap::new());
+        config_store_contract(&mut store);
         let _ = fs::remove_dir_all(&dir);
         Ok(())
     }

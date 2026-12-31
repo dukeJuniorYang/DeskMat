@@ -13,6 +13,7 @@
 
 ### 新增
 
+- **shell（G3.1 配置 / 存储真实实现接入 core 契约）**：`FileConfigStore`、`FilePluginStorage` 在各自模块单复用 core `config_store_contract` / `plugin_storage_contract`，覆盖缺省 None、写入可读、覆盖生效、删除幂等与多订阅者独立副本；临时目录隔离，不依赖真机。配合既有 `ThreadScheduler` / `ThreadBackgroundRegistry` 契约，shell 侧共 4 套真实实现复用 core 契约。core API 基线 1121 符号不变，shell 单测 107→109。
 - **platform-win32（G3.1 单实例守卫 / 转发器契约接入）**：`tests/contract.rs` 复用 core `single_instance_guard_contract` / `intent_forwarder_contract` 跑在真实 `Win32SingleInstanceGuard` / `Win32IntentForwarder` 上；守卫 / 转发器补 `new_named` 显式命名构造入口（pid + 序列号唯一名），隔离会话级命名内核对象，跨测试进程不撞名争用。唯一名下抢占必然成功、无转发意图轮询为 None，转发器 OpenEvent / OpenFileMapping 失败稳定归 `TimedOut`；生产 `new()` 仍用默认常量名，行为不变。平台契约套数 4→6，core API 基线 1121 符号不变。
 - **core / shell（诊断快照纳入生命周期状态 · B1.3）**：`DiagnosticSnapshot` 补 `app_state` 字段，采集时从 `StateMachine` 取当前应用状态（Starting/Running/Suspended/ShuttingDown/Crashed/SafeMode），脱敏副本原样透传；`AppState` 补 `as_str()` 稳定小写蛇串标识，快照 JSON 落盘 `app_state` 字段。快照触发动作仍挂 R2 UI，本切片只补数据模型、装配接缝与单测，不接导出入口。
 - **shell（插件钩子独占 worker 骨架 · F3 / B1.1，ADR-0008）**：新增 `plugin_worker` 模块，按 actor 模型为单个适配器派生独占工作线程：钩子命令经 mpsc channel 投递、oneshot 通道回传结果，worker 线程独占 `&mut` 访问适配器；core `Plugin` trait 签名保持 `&mut self` 不变，适配器 / 上下文不要求 `Sync`。协议覆盖激活 / 停用 / 类型化事件 / 挂起 / 恢复 / 配置变更 / 主题切换 / 周期任务八类钩子；命令投递失败归 `InvalidState`，结果等待超时归 `Timeout`（对齐 `HOOK_TIMEOUT` 5s）；`Shutdown` 命令投递并 join，析构兜底防止线程泄漏。单测覆盖激活 / 停用与各生命周期钩子路由、guest 错误透传、关闭后调用归无效状态。B1.2 注册表接入紧随其后；B2 批量并发前需改每实例独立引擎消除 epoch 误伤。

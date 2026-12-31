@@ -110,6 +110,7 @@ impl PluginStorage for FilePluginStorage {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use deskmat_core::testing::plugin_storage_contract;
     use std::time::SystemTime;
 
     fn test_dir(tag: &str) -> PathBuf {
@@ -202,6 +203,15 @@ mod tests {
         storage.set("note", "1234567890");
         assert!(storage.get("note").is_none(), "超额写入必须被拒绝");
 
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn satisfies_core_contract() {
+        let root = test_dir("contract");
+        let ns = StorageNamespace::new("clock");
+        let mut storage = FilePluginStorage::new(&root, &ns);
+        plugin_storage_contract(&mut storage);
         let _ = fs::remove_dir_all(&root);
     }
 }
