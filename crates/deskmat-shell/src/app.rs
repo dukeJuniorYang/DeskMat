@@ -149,6 +149,8 @@ pub struct App {
     /// 单实例守卫：随 App 持有，生命周期结束时释放互斥量（B4.1）。
     #[allow(dead_code)] // 仅持有到退出以释放互斥量，无读取消费方
     instance_guard: Box<dyn SingleInstanceGuard>,
+    /// 用户插件根目录；清单里的相对图标路径据此解析为绝对路径交给平台层（I2.1）。
+    plugins_root: std::path::PathBuf,
 }
 
 impl App {
@@ -237,6 +239,7 @@ impl App {
             Arc::clone(&config_inbox),
         )?;
         let scheduler = ThreadScheduler::new()?;
+        let plugins_root = crate::plugin_dirs::resolve_plugins_root();
 
         Ok(Self {
             host,
@@ -261,6 +264,7 @@ impl App {
             last_dropped: 0,
             started_at,
             instance_guard,
+            plugins_root,
         })
     }
 
@@ -293,6 +297,8 @@ impl App {
     pub fn run(&mut self) -> Result<()> {
         self.activate_plugins();
         self.register_scheduled_tasks();
+        // 图标列在显示前推一次：注册表顺序 + 激活态 → 平台层布局与绘制。
+        self.refresh_bar();
 
         self.host
             .surface_mut(self.surface_id)
@@ -361,13 +367,37 @@ impl App {
         }
     }
 
-    /// 排空窗口交互事件队列：右键边栏打开设置面板。
+    /// 排空窗口交互事件队列：右键边栏打开设置面板，点击图标项记录并打开设置面板。
     fn handle_window_events(&mut self) {
         while let Some(event) = self.window_events.try_pop() {
             match event {
                 WindowEvent::SettingsRequested => self.open_settings_panel(),
+                // 最小闭环：点击图标仅记录结构化日志并打开设置面板；真正激活 / 停用插件
+                // （`registry.activate_one` / `deactivate`）待后续切片接线，避免误触真跑 guest 钩子。
+                WindowEvent::BarItemActivated { key } => {
+                    tracing::info!(plugin_id = %key, "主栏图标被点击");
+                    self.open_settings_panel();
+                }
             }
         }
+    }
+
+    /// 把注册表当前插件列表推给主栏表面：图标列顺序 + 运行指示器（I2.1 / I2.3）。
+    ///
+    /// 顺序即注册表扫描顺序；清单的相对图标路径在此解析为绝对路径，格式判断与降级
+    /// （占位块）由平台层负责。
+    fn refresh_bar(&mut self) {
+        let items = self.registry.bar_items(&self.plugins_root);
+        let total = items.len();
+        let running = items.iter().filter(|item| item.running).count();
+        if let Some(surface) = self.host.surface_mut(self.surface_id) {
+            if let Err(err) = surface.set_bar_items(&items) {
+                tracing::warn!(error = %err, "主栏图标列刷新失败");
+            }
+        } else {
+            tracing::warn!("主栏表面不存在，跳过图标列刷新");
+        }
+        tracing::debug!(items = total, running, "主栏图标列已刷新");
     }
 
     /// 比对当前系统主题与已应用快照；有变化则重算主栏令牌并重排队重绘，再派发主题变更。

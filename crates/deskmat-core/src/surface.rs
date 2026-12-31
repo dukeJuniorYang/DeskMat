@@ -6,6 +6,7 @@
 //! **线程约束**：本 trait 刻意**不要求 `Send` / `Sync`**。窗口对象只允许在创建它的
 //! UI 线程上操作；跨线程访问请使用 [`crate::dispatch::SurfaceHandle`]。
 
+use crate::bar::BarItem;
 use crate::error::Result;
 use crate::theme::Theme;
 use crate::types::Rect;
@@ -34,4 +35,12 @@ pub trait Surface {
     ///
     /// 只在 UI 线程调用；实现应只更新自绘令牌并请求重绘，不重建窗口。
     fn apply_theme(&self, theme: &Theme) -> Result<()>;
+
+    /// 注入主栏图标列内容并请求重绘；纯展示表面（如测试替身、对话框）可不实现。
+    ///
+    /// 默认实现直接忽略，表示该表面不承载图标列。实现方按栏厚与 DPI 自行派生
+    /// 布局（见 [`crate::bar::BarLayout`]），只需保证调用后下一次绘制呈现新内容。
+    fn set_bar_items(&self, _items: &[BarItem]) -> Result<()> {
+        Ok(())
+    }
 }

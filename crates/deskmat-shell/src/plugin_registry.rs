@@ -53,6 +53,10 @@ struct RegistryEntry {
     loaded_at: Option<std::time::Instant>,
     /// 该插件已注册的周期任务标识；停用 / 卸载时据此批量取消。
     task_ids: Vec<TaskId>,
+    /// 最近一次激活是否成功（主栏运行指示器的数据来源，I2.3）。
+    ///
+    /// 适配器已移入 worker 线程，激活态无法从适配器查询，故由编排层在激活 / 停用时记账。
+    activated: bool,
 }
 
 impl RegistryEntry {
@@ -250,6 +254,7 @@ impl PluginRegistry {
                     worker: None,
                     loaded_at: None,
                     task_ids: Vec::new(),
+                    activated: false,
                 }
             })
             .collect();
@@ -268,6 +273,46 @@ impl PluginRegistry {
     /// 已登记清单（按扫描顺序），供诊断快照等汇总使用。
     pub fn loaded_manifests(&self) -> Vec<&Manifest> {
         self.entries.iter().map(|entry| &entry.manifest).collect()
+    }
+
+    /// 生成主栏图标列项（按扫描顺序 = 注册表插件顺序，I2.1 / I2.3）。
+    ///
+    /// 清单的 `icon` 是相对插件根的路径，这里解析为绝对路径交给平台层加载；
+    /// 空字段或非 `.ico` 路径由平台层降级为占位块，注册表不做格式判断。
+    pub fn bar_items(&self, plugins_root: &Path) -> Vec<deskmat_core::bar::BarItem> {
+        self.entries
+            .iter()
+            .map(|entry| {
+                let icon = if entry.manifest.icon.trim().is_empty() {
+                    None
+                } else {
+                    Some(
+                        crate::plugin_dirs::dir_for(plugins_root, entry.id())
+                            .join(&entry.manifest.icon)
+                            .to_string_lossy()
+                            .into_owned(),
+                    )
+                };
+                deskmat_core::bar::BarItem::new(
+                    entry.manifest.id.clone(),
+                    entry.manifest.display_name.clone(),
+                    icon,
+                )
+                .with_running(entry.activated)
+            })
+            .collect()
+    }
+
+    /// 该插件是否处于已激活态（主栏运行指示器口径，I2.3）。
+    pub fn is_activated(&self, id: &str) -> bool {
+        self.entries
+            .iter()
+            .any(|entry| entry.id() == id && entry.activated)
+    }
+
+    /// 已激活插件数量（诊断快照 / 单测用）。
+    pub fn activated_count(&self) -> usize {
+        self.entries.iter().filter(|entry| entry.activated).count()
     }
 
     /// 加载失败记录（来源 / id / 原因）。
@@ -483,19 +528,24 @@ impl PluginRegistry {
     pub fn activate(&mut self, _ctx: &mut dyn PluginContext) -> Vec<HookFailure> {
         let mut pending: Vec<PendingHook> = Vec::new();
         let mut failures = Vec::new();
+        // 已下发激活请求的条目；等待钩子结果后再按成败更新运行态（I2.3 指示器数据源）。
+        let mut dispatched: Vec<String> = Vec::new();
         for entry in &mut self.entries {
             let Some(worker) = entry.worker.as_ref() else {
                 continue;
             };
             let started = std::time::Instant::now();
             match worker.dispatch_activate() {
-                Ok(receiver) => pending.push(PendingHook {
-                    plugin_id: entry.id().to_string(),
-                    hook: PluginHook::Activate,
-                    receiver,
-                    started,
-                    loaded_at: entry.loaded_at,
-                }),
+                Ok(receiver) => {
+                    dispatched.push(entry.id().to_string());
+                    pending.push(PendingHook {
+                        plugin_id: entry.id().to_string(),
+                        hook: PluginHook::Activate,
+                        receiver,
+                        started,
+                        loaded_at: entry.loaded_at,
+                    });
+                }
                 Err(err) => record_dispatch_failure(
                     &mut failures,
                     entry.id().to_string(),
@@ -506,6 +556,17 @@ impl PluginRegistry {
             }
         }
         failures.extend(await_pending(pending));
+        for id in dispatched {
+            let failed = failures
+                .iter()
+                .any(|failure| failure.plugin_id == id && failure.hook == PluginHook::Activate);
+            if failed {
+                continue;
+            }
+            if let Some(entry) = self.entries.iter_mut().find(|entry| entry.id() == id) {
+                entry.activated = true;
+            }
+        }
         failures
     }
 
@@ -522,7 +583,10 @@ impl PluginRegistry {
         record_hook_timing(entry.id(), PluginHook::Activate, start, &result);
         record_load_to_activate(entry.id(), entry.loaded_at, &result);
         match result {
-            Ok(()) => None,
+            Ok(()) => {
+                entry.activated = true;
+                None
+            }
             Err(err) => Some(HookFailure::from_error(
                 entry.id().to_string(),
                 PluginHook::Activate,
@@ -560,6 +624,10 @@ impl PluginRegistry {
             }
         }
         failures.extend(await_pending(pending));
+        // 停用请求已下发：无论钩子是否报错，适配器都不再处于运行态（主栏指示器随之熄灭）。
+        for entry in self.entries.iter_mut() {
+            entry.activated = false;
+        }
         failures
     }
 
@@ -1210,6 +1278,58 @@ mod tests {
         ));
 
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn bar_items_follow_scan_order_and_report_running_state() {
+        let root = test_dir("bar");
+        let plugins_root = test_dir("bar-plugins");
+        let mut report = LoadReport::new();
+        report.push(LoadOutcome::Loaded(manifest("clock")));
+        report.push(LoadOutcome::Loaded(manifest("weather")));
+        let mut registry = PluginRegistry::from_report(report, &root);
+        assert!(registry
+            .attach_adapter("clock", Box::new(FakePlugin::new(manifest("clock"))))
+            .is_ok());
+        assert!(registry
+            .attach_adapter("weather", Box::new(FakePlugin::new(manifest("weather"))))
+            .is_ok());
+
+        // 未激活：顺序同扫描顺序，图标解析为插件根下的绝对路径，均不显示运行指示。
+        let items = registry.bar_items(&plugins_root);
+        assert_eq!(
+            items
+                .iter()
+                .map(|item| item.key.as_str())
+                .collect::<Vec<_>>(),
+            vec!["clock", "weather"]
+        );
+        assert_eq!(items[0].label, "名称");
+        assert!(items.iter().all(|item| !item.running));
+        let expected = plugins_root
+            .join("clock")
+            .join("icon.png")
+            .to_string_lossy()
+            .into_owned();
+        assert_eq!(items[0].icon.as_deref(), Some(expected.as_str()));
+
+        // 激活后运行指示器点亮；停用后熄灭。
+        let mut ctx = FakePluginContext::new();
+        let _ = registry.activate(&mut ctx);
+        assert!(registry
+            .bar_items(&plugins_root)
+            .iter()
+            .all(|item| item.running));
+        assert_eq!(registry.activated_count(), 2);
+        let _ = registry.deactivate();
+        assert!(registry
+            .bar_items(&plugins_root)
+            .iter()
+            .all(|item| !item.running));
+        assert_eq!(registry.activated_count(), 0);
+
+        let _ = fs::remove_dir_all(&root);
+        let _ = fs::remove_dir_all(&plugins_root);
     }
 
     #[test]

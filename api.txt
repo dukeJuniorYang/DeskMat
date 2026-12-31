@@ -22,10 +22,16 @@
 #[non_exhaustive] pub enum deskmat_core::plugin::StorageWriteDecision
 #[non_exhaustive] pub enum deskmat_core::request::RequestCode
 #[non_exhaustive] pub struct deskmat_core::BackgroundId(pub u64)
+#[non_exhaustive] pub struct deskmat_core::BarItem
+#[non_exhaustive] pub struct deskmat_core::BarLayout
+#[non_exhaustive] pub struct deskmat_core::BarMetrics
 #[non_exhaustive] pub struct deskmat_core::ConfigChange
 #[non_exhaustive] pub struct deskmat_core::Rect
 #[non_exhaustive] pub struct deskmat_core::TaskId(pub u64)
 #[non_exhaustive] pub struct deskmat_core::background::BackgroundId(pub u64)
+#[non_exhaustive] pub struct deskmat_core::bar::BarItem
+#[non_exhaustive] pub struct deskmat_core::bar::BarLayout
+#[non_exhaustive] pub struct deskmat_core::bar::BarMetrics
 #[non_exhaustive] pub struct deskmat_core::config::ConfigChange
 #[non_exhaustive] pub struct deskmat_core::dispatch::AppBarId(pub u64)
 #[non_exhaustive] pub struct deskmat_core::dispatch::SurfaceId(pub u64)
@@ -64,6 +70,12 @@ impl deskmat_core::background::BackgroundState
 impl deskmat_core::background::BackgroundState
 impl deskmat_core::background::CancellationToken
 impl deskmat_core::background::CancellationToken
+impl deskmat_core::bar::BarItem
+impl deskmat_core::bar::BarItem
+impl deskmat_core::bar::BarLayout
+impl deskmat_core::bar::BarLayout
+impl deskmat_core::bar::BarMetrics
+impl deskmat_core::bar::BarMetrics
 impl deskmat_core::bus::CustomEvent
 impl deskmat_core::bus::EventBus
 impl deskmat_core::bus::EventPublisher for deskmat_core::bus::EventBus
@@ -206,6 +218,14 @@ pub deskmat_core::BackgroundState::Cancelling
 pub deskmat_core::BackgroundState::Joined
 pub deskmat_core::BackgroundState::Queued
 pub deskmat_core::BackgroundState::Running
+pub deskmat_core::BarItem::enabled: bool
+pub deskmat_core::BarItem::icon: core::option::Option<alloc::string::String>
+pub deskmat_core::BarItem::key: alloc::string::String
+pub deskmat_core::BarItem::label: alloc::string::String
+pub deskmat_core::BarItem::running: bool
+pub deskmat_core::BarMetrics::gap: i32
+pub deskmat_core::BarMetrics::icon: i32
+pub deskmat_core::BarMetrics::width: i32
 pub deskmat_core::ConfigChange::key: alloc::string::String
 pub deskmat_core::ConfigChange::new_value: core::option::Option<alloc::string::String>
 pub deskmat_core::ConfigChange::old_value: core::option::Option<alloc::string::String>
@@ -345,6 +365,14 @@ pub deskmat_core::background::BackgroundState::Cancelling
 pub deskmat_core::background::BackgroundState::Joined
 pub deskmat_core::background::BackgroundState::Queued
 pub deskmat_core::background::BackgroundState::Running
+pub deskmat_core::bar::BarItem::enabled: bool
+pub deskmat_core::bar::BarItem::icon: core::option::Option<alloc::string::String>
+pub deskmat_core::bar::BarItem::key: alloc::string::String
+pub deskmat_core::bar::BarItem::label: alloc::string::String
+pub deskmat_core::bar::BarItem::running: bool
+pub deskmat_core::bar::BarMetrics::gap: i32
+pub deskmat_core::bar::BarMetrics::icon: i32
+pub deskmat_core::bar::BarMetrics::width: i32
 pub deskmat_core::bus::AppEvent::Custom(deskmat_core::bus::CustomEvent)
 pub deskmat_core::bus::AppEvent::DisplayChanged
 pub deskmat_core::bus::AppEvent::PluginActivated(deskmat_core::bus::PluginActivated)
@@ -635,6 +663,28 @@ pub fn deskmat_core::background::CancellationToken::is_cancelled(&self) -> bool
 pub fn deskmat_core::background::CancellationToken::is_cancelled(&self) -> bool
 pub fn deskmat_core::background::CancellationToken::new() -> Self
 pub fn deskmat_core::background::CancellationToken::new() -> Self
+pub fn deskmat_core::bar::BarItem::new(impl core::convert::Into<alloc::string::String>, impl core::convert::Into<alloc::string::String>, core::option::Option<alloc::string::String>) -> Self
+pub fn deskmat_core::bar::BarItem::new(impl core::convert::Into<alloc::string::String>, impl core::convert::Into<alloc::string::String>, core::option::Option<alloc::string::String>) -> Self
+pub fn deskmat_core::bar::BarItem::with_enabled(self, bool) -> Self
+pub fn deskmat_core::bar::BarItem::with_enabled(self, bool) -> Self
+pub fn deskmat_core::bar::BarItem::with_running(self, bool) -> Self
+pub fn deskmat_core::bar::BarItem::with_running(self, bool) -> Self
+pub fn deskmat_core::bar::BarLayout::count(&self) -> usize
+pub fn deskmat_core::bar::BarLayout::count(&self) -> usize
+pub fn deskmat_core::bar::BarLayout::index_at(&self, i32) -> core::option::Option<usize>
+pub fn deskmat_core::bar::BarLayout::index_at(&self, i32) -> core::option::Option<usize>
+pub fn deskmat_core::bar::BarLayout::item_rect(&self, usize) -> core::option::Option<deskmat_core::types::Rect>
+pub fn deskmat_core::bar::BarLayout::item_rect(&self, usize) -> core::option::Option<deskmat_core::types::Rect>
+pub fn deskmat_core::bar::BarLayout::metrics(&self) -> deskmat_core::bar::BarMetrics
+pub fn deskmat_core::bar::BarLayout::metrics(&self) -> deskmat_core::bar::BarMetrics
+pub fn deskmat_core::bar::BarLayout::new(usize, i32, u32) -> Self
+pub fn deskmat_core::bar::BarLayout::new(usize, i32, u32) -> Self
+pub fn deskmat_core::bar::BarLayout::overflow(&self) -> usize
+pub fn deskmat_core::bar::BarLayout::overflow(&self) -> usize
+pub fn deskmat_core::bar::BarLayout::thickness(&self) -> i32
+pub fn deskmat_core::bar::BarLayout::thickness(&self) -> i32
+pub fn deskmat_core::bar::BarMetrics::for_thickness(i32, u32) -> Self
+pub fn deskmat_core::bar::BarMetrics::for_thickness(i32, u32) -> Self
 pub fn deskmat_core::bus::CustomEvent::new(impl core::convert::Into<alloc::string::String>, impl core::convert::Into<alloc::string::String>) -> Self
 pub fn deskmat_core::bus::EventBus::default() -> Self
 pub fn deskmat_core::bus::EventBus::dropped_count(&self) -> usize
@@ -972,6 +1022,7 @@ pub fn deskmat_core::surface::Surface::bounds(&self) -> deskmat_core::types::Rec
 pub fn deskmat_core::surface::Surface::hide(&self) -> deskmat_core::error::Result<()>
 pub fn deskmat_core::surface::Surface::is_topmost(&self) -> bool
 pub fn deskmat_core::surface::Surface::is_visible(&self) -> bool
+pub fn deskmat_core::surface::Surface::set_bar_items(&self, &[deskmat_core::bar::BarItem]) -> deskmat_core::error::Result<()>
 pub fn deskmat_core::surface::Surface::set_bounds(&self, deskmat_core::types::Rect) -> deskmat_core::error::Result<()>
 pub fn deskmat_core::surface::Surface::show(&self) -> deskmat_core::error::Result<()>
 pub fn deskmat_core::theme::Theme::new(deskmat_core::types::ThemeMode, u32) -> Self
@@ -988,6 +1039,7 @@ pub fn deskmat_core::types::Rect::new(i32, i32, i32, i32) -> Self
 pub mod deskmat_core
 pub mod deskmat_core::appbar
 pub mod deskmat_core::background
+pub mod deskmat_core::bar
 pub mod deskmat_core::bus
 pub mod deskmat_core::config
 pub mod deskmat_core::crash

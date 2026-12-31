@@ -18,6 +18,7 @@
 //! | [`error`] | 统一错误类型 |
 //! | [`types`] | 跨模块共享的值对象 |
 //! | [`appbar`] | 桌面边缘占位（AppBar） |
+//! | [`bar`] | 主栏图标列的视图模型与纯布局 |
 //! | [`surface`] | 可绘制表面（窗口） |
 //! | [`theme`] | 系统主题来源 |
 //! | [`plugin`] | 插件契约与宿主上下文 |
@@ -41,6 +42,7 @@
 
 pub mod appbar;
 pub mod background;
+pub mod bar;
 pub mod bus;
 pub mod config;
 pub mod crash;
@@ -67,6 +69,7 @@ pub use background::{
     BackgroundCloseReport, BackgroundId, BackgroundJob, BackgroundOutcome, BackgroundRecord,
     BackgroundRegistry, BackgroundState, CancellationToken, BACKGROUND_COLLECT_BUDGET,
 };
+pub use bar::{BarItem, BarLayout, BarMetrics};
 pub use config::{
     ConfigChange, ConfigChangeSubscriber, ConfigMigration, ConfigSchema, ConfigSchemaEntry,
     ConfigStore, ConfigType, MigrationChain, ValidatingConfigStore, ValueRange, VersionedConfig,

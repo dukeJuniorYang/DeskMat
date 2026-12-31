@@ -2,6 +2,7 @@
 //!
 //! 对应 [`deskmat_core::surface::Surface`]。
 
+use deskmat_core::bar::{BarItem, BarLayout};
 use deskmat_core::error::{Error, Result};
 use deskmat_core::surface::Surface;
 use deskmat_core::theme::Theme;
@@ -15,15 +16,22 @@ use windows::Win32::Graphics::Dwm::{
     DwmSetWindowAttribute, DWMSBT_TRANSIENTWINDOW, DWMWA_SYSTEMBACKDROP_TYPE,
 };
 use windows::Win32::Graphics::Gdi::{
-    BeginPaint, CreateSolidBrush, DeleteObject, EndPaint, FillRect, InvalidateRect, PAINTSTRUCT,
+    BeginPaint, CreateSolidBrush, DeleteObject, EndPaint, FillRect, InvalidateRect, HDC,
+    PAINTSTRUCT,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::Controls::WM_MOUSELEAVE;
+use windows::Win32::UI::HiDpi::GetDpiForWindow;
+use windows::Win32::UI::Input::KeyboardAndMouse::{TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, GetWindowLongPtrW,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, DrawIconEx, GetClientRect, GetWindowLongPtrW,
     GetWindowRect, LoadCursorW, PostQuitMessage, RegisterClassExW, SetWindowLongPtrW, SetWindowPos,
-    ShowWindow, GWLP_USERDATA, IDC_ARROW, SWP_NOZORDER, SW_HIDE, SW_SHOWNA, WINDOW_EX_STYLE,
-    WINDOW_STYLE, WM_DESTROY, WM_ERASEBKGND, WM_NCDESTROY, WM_PAINT, WM_RBUTTONUP, WNDCLASSEXW,
+    ShowWindow, DI_NORMAL, GWLP_USERDATA, IDC_ARROW, SWP_NOZORDER, SW_HIDE, SW_SHOWNA,
+    WINDOW_EX_STYLE, WINDOW_STYLE, WM_DESTROY, WM_ERASEBKGND, WM_LBUTTONUP, WM_MOUSEMOVE,
+    WM_NCDESTROY, WM_PAINT, WM_RBUTTONUP, WNDCLASSEXW,
 };
+
+use crate::icon::IconCache;
 
 /// 窗口类名。
 const CLASS_NAME: PCWSTR = w!("DeskMatBarWindow");
@@ -41,8 +49,7 @@ const EX_STYLE: WINDOW_EX_STYLE = WINDOW_EX_STYLE(
 ///
 /// 栏体背景走 Desktop Acrylic 合成透出壁纸；`background` 仅作为合成背景
 /// 不可用时的纯色兜底，以及亚克力色调的参考基色。`separator` 用于栏体与
-/// 桌面交界侧轮廓线；`foreground` / `hover` 为后续图标列与悬停态预留。
-#[allow(dead_code)]
+/// 桌面交界侧轮廓线；`foreground` 用于运行指示条与占位块文字，`hover` 为图标悬停底色。
 #[derive(Debug, Clone, Copy)]
 struct BarTokens {
     /// 栏体背景兜底色（亚克力不可用时填充）。
@@ -110,10 +117,15 @@ unsafe fn enable_desktop_acrylic(hwnd: HWND) -> bool {
 }
 
 /// 窗口交互事件：由窗口过程写入，UI 线程消息循环在每轮开头取走处理。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WindowEvent {
     /// 用户在边栏窗口上点击了右键，请求打开设置面板。
     SettingsRequested,
+    /// 用户点击了主栏图标列中的某一项。
+    BarItemActivated {
+        /// 被点击项的稳定标识（插件 id），由注入主栏时的 [`BarItem::key`] 提供。
+        key: String,
+    },
 }
 
 /// 可由 UI 线程非阻塞读取的窗口事件队列；窗口过程与 App 共享同一队列。
@@ -139,6 +151,25 @@ impl WindowEvents {
     }
 }
 
+/// 主栏图标列的可变状态：项内容、与项一一对应的图标句柄、当前悬停项。
+///
+/// 图标句柄是借用语义：所有权在 [`IconCache`]，这里只存副本用于重绘。
+struct BarState {
+    items: Vec<BarItem>,
+    icons: Vec<Option<windows::Win32::UI::WindowsAndMessaging::HICON>>,
+    hover: Option<usize>,
+}
+
+impl BarState {
+    fn new() -> Self {
+        Self {
+            items: Vec::new(),
+            icons: Vec::new(),
+            hover: None,
+        }
+    }
+}
+
 /// 每个边栏窗口在 `GWLP_USERDATA` 中挂接的窗口过程状态。
 struct WindowProcState {
     events: WindowEvents,
@@ -146,10 +177,20 @@ struct WindowProcState {
     background: AtomicU32,
     /// 栏体与桌面交界侧的分隔线颜色（GDI COLORREF，存为 u32）。
     separator: AtomicU32,
+    /// 图标 / 运行指示条前景色（GDI COLORREF，存为 u32）。
+    foreground: AtomicU32,
+    /// 图标悬停底色（GDI COLORREF，存为 u32）。
+    hover: AtomicU32,
     /// Desktop Acrylic 合成背景是否启用成功（DWM 能力判定）。
     backdrop: AtomicBool,
     /// 当前是否高对比度模式；为真时即使 DWM 可用也强制纯色兜底。
     high_contrast: AtomicBool,
+    /// 是否已登记鼠标离开跟踪（`TrackMouseEvent` 只需登记一次）。
+    tracking_leave: AtomicBool,
+    /// 主栏图标列状态。
+    bar: Mutex<BarState>,
+    /// 图标资源缓存。
+    icons: Mutex<IconCache>,
 }
 
 /// Win32 窗口实现。
@@ -218,8 +259,13 @@ impl Win32Window {
                 events: events.clone(),
                 background: AtomicU32::new(background),
                 separator: AtomicU32::new(separator),
+                foreground: AtomicU32::new(tokens.foreground.0),
+                hover: AtomicU32::new(tokens.hover.0),
                 backdrop: AtomicBool::new(backdrop_available),
                 high_contrast: AtomicBool::new(theme.high_contrast),
+                tracking_leave: AtomicBool::new(false),
+                bar: Mutex::new(BarState::new()),
+                icons: Mutex::new(IconCache::new()),
             }));
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, state as isize);
             Ok((
@@ -252,6 +298,89 @@ impl Win32Window {
                 "Win32Window 只能在创建它的 UI 线程上操作，跨线程请使用 SurfaceHandle".into(),
             ))
         }
+    }
+
+    /// 当前窗口所在显示器的 DPI；取不到时回退系统 DPI。
+    fn current_dpi(&self) -> u32 {
+        debug_assert!(
+            self.on_ui_thread(),
+            "Win32Window::current_dpi 只能在 UI 线程调用"
+        );
+        // SAFETY: hwnd 有效；纯查询，无副作用。
+        let dpi = unsafe { GetDpiForWindow(self.hwnd) };
+        if dpi > 0 {
+            dpi
+        } else {
+            crate::dpi::system_dpi()
+        }
+    }
+
+    /// 客户区高度，作为栏厚（物理像素）。
+    fn client_height(&self) -> i32 {
+        debug_assert!(
+            self.on_ui_thread(),
+            "Win32Window::client_height 只能在 UI 线程调用"
+        );
+        // SAFETY: hwnd 有效；rc 指向有效的本地变量。
+        unsafe {
+            let mut rc = RECT::default();
+            let _ = GetClientRect(self.hwnd, &mut rc);
+            rc.bottom - rc.top
+        }
+    }
+
+    /// 挂接窗口状态指针；未挂接说明窗口已进入销毁路径。
+    fn proc_state(&self) -> Result<*mut WindowProcState> {
+        // SAFETY: hwnd 有效；状态指针在 WM_NCDESTROY 前一直有效。
+        let state = unsafe { GetWindowLongPtrW(self.hwnd, GWLP_USERDATA) as *mut WindowProcState };
+        if state.is_null() {
+            Err(Error::InvalidState(
+                "窗口状态未挂接，无法操作主栏图标列".into(),
+            ))
+        } else {
+            Ok(state)
+        }
+    }
+
+    /// 注入主栏图标列内容：按当前 DPI 与栏厚派生图标边长、预加载图标资源，随后请求重绘。
+    ///
+    /// 图标路径由编排层解析为绝对路径；不支持或加载失败的格式留空，绘制侧降级为占位块。
+    fn set_bar_items_inner(&self, items: &[BarItem]) -> Result<()> {
+        let dpi = self.current_dpi();
+        let metrics = deskmat_core::bar::BarMetrics::for_thickness(self.client_height(), dpi);
+        let state = self.proc_state()?;
+        // SAFETY: state 非空且由本窗口持有；锁只在该指针有效期内使用。
+        let icons: Vec<Option<windows::Win32::UI::WindowsAndMessaging::HICON>> = unsafe {
+            let mut cache = (*state)
+                .icons
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            items
+                .iter()
+                .map(|item| {
+                    item.icon
+                        .as_deref()
+                        .and_then(|path| cache.load(std::path::Path::new(path), metrics.icon))
+                })
+                .collect()
+        };
+        // SAFETY: 同上；只改写状态并释放锁。
+        unsafe {
+            let mut bar = (*state)
+                .bar
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            bar.items = items.to_vec();
+            bar.icons = icons;
+            if bar.hover.is_some_and(|index| index >= bar.items.len()) {
+                bar.hover = None;
+            }
+        }
+        // SAFETY: hwnd 有效；请求整窗重绘。
+        unsafe {
+            let _ = InvalidateRect(self.hwnd, None, true);
+        }
+        Ok(())
     }
 }
 
@@ -333,12 +462,21 @@ impl Surface for Win32Window {
                 (*state).background.store(background, Ordering::Release);
                 (*state).separator.store(separator, Ordering::Release);
                 (*state)
+                    .foreground
+                    .store(tokens.foreground.0, Ordering::Release);
+                (*state).hover.store(tokens.hover.0, Ordering::Release);
+                (*state)
                     .high_contrast
                     .store(theme.high_contrast, Ordering::Release);
             }
             let _ = InvalidateRect(self.hwnd, None, true);
         }
         Ok(())
+    }
+
+    fn set_bar_items(&self, items: &[BarItem]) -> Result<()> {
+        self.ensure_ui_thread()?;
+        self.set_bar_items_inner(items)
     }
 }
 
@@ -350,6 +488,162 @@ impl Drop for Win32Window {
             let _ = DestroyWindow(self.hwnd);
         }
     }
+}
+
+/// 占位块配色：按 key 稳定散列取一档，保证同一插件每次绘制同色。
+const PLACEHOLDER_COLORS: [u32; 8] = [
+    0x4C_8BF5, 0x34_A853, 0xF9_AB00, 0xEA_4335, 0x9C_27B0, 0x00_ACC1, 0x8D_6E63, 0x60_7D8B,
+];
+
+/// 按 key 取占位块底色。
+fn placeholder_color(key: &str) -> COLORREF {
+    let hash = key.bytes().fold(0u32, |acc, byte| {
+        acc.wrapping_mul(31).wrapping_add(byte as u32)
+    });
+    rgb(PLACEHOLDER_COLORS[(hash as usize) % PLACEHOLDER_COLORS.len()])
+}
+
+/// 用临时刷子填充矩形；刷子用完立即删除。
+#[allow(unsafe_code)]
+unsafe fn fill(hdc: HDC, rect: &RECT, color: COLORREF) {
+    let brush = CreateSolidBrush(color);
+    if !brush.is_invalid() {
+        let _ = FillRect(hdc, rect, brush);
+        let _ = DeleteObject(brush);
+    }
+}
+
+/// 当前窗口的 DPI（窗口过程内使用，不依赖 `Win32Window` 句柄对象）。
+#[allow(unsafe_code)]
+unsafe fn window_dpi(hwnd: HWND) -> u32 {
+    let dpi = GetDpiForWindow(hwnd);
+    if dpi > 0 {
+        dpi
+    } else {
+        96
+    }
+}
+
+/// 按当前客户区与 DPI 建立一次主栏布局；状态未挂接或没有项时返回 `None`。
+#[allow(unsafe_code)]
+unsafe fn bar_layout(hwnd: HWND, state: *mut WindowProcState) -> Option<BarLayout> {
+    if state.is_null() {
+        return None;
+    }
+    let bar = (*state)
+        .bar
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if bar.items.is_empty() {
+        return None;
+    }
+    let mut rc = RECT::default();
+    let _ = GetClientRect(hwnd, &mut rc);
+    Some(BarLayout::new(
+        bar.items.len(),
+        rc.bottom - rc.top,
+        window_dpi(hwnd),
+    ))
+}
+
+/// 绘制主栏图标列：悬停底色、图标（或占位块）、运行指示条。
+///
+/// 只绘制完整落在栏厚内的项；折叠进"更多"层的项（B2 溢出层后置）暂不绘制。
+#[allow(unsafe_code)]
+unsafe fn paint_bar_items(hdc: HDC, hwnd: HWND, state: *mut WindowProcState) {
+    let Some(layout) = bar_layout(hwnd, state) else {
+        return;
+    };
+    let metrics = layout.metrics();
+    let foreground = COLORREF((*state).foreground.load(Ordering::Acquire));
+    let hover_color = COLORREF((*state).hover.load(Ordering::Acquire));
+    let mut client = RECT::default();
+    let _ = GetClientRect(hwnd, &mut client);
+
+    let bar = (*state)
+        .bar
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    for (index, item) in bar.items.iter().enumerate() {
+        let Some(rect) = layout.item_rect(index) else {
+            continue;
+        };
+        if rect.y < 0 || rect.y + rect.h > client.bottom {
+            continue;
+        }
+        let item_rc = RECT {
+            left: rect.x,
+            top: rect.y,
+            right: rect.x + rect.w,
+            bottom: rect.y + rect.h,
+        };
+        if item.enabled && bar.hover == Some(index) {
+            fill(hdc, &item_rc, hover_color);
+        }
+        let x = rect.x + (rect.w - metrics.icon) / 2;
+        let y = rect.y;
+        match bar.icons.get(index).copied().flatten() {
+            Some(icon) => {
+                let _ = DrawIconEx(
+                    hdc,
+                    x,
+                    y,
+                    icon,
+                    metrics.icon,
+                    metrics.icon,
+                    0,
+                    None,
+                    DI_NORMAL,
+                );
+            }
+            None => {
+                // 无效 / 未提供图标：画确定性配色的占位块，避免出现空洞。
+                let tile = RECT {
+                    left: x,
+                    top: y,
+                    right: x + metrics.icon,
+                    bottom: y + metrics.icon,
+                };
+                fill(hdc, &tile, placeholder_color(&item.key));
+                let inset = (metrics.icon / 4).max(1);
+                let inner = RECT {
+                    left: x + inset,
+                    top: y + inset,
+                    right: x + metrics.icon - inset,
+                    bottom: y + metrics.icon - inset,
+                };
+                fill(hdc, &inner, rgb(0xFF_FFFF));
+            }
+        }
+        if item.running {
+            // 运行指示条：图标正下方居中，宽度取图标一半（对齐 Win11 任务栏观感）。
+            let width = (metrics.icon / 2).max(3);
+            let indicator = RECT {
+                left: x + (metrics.icon - width) / 2,
+                top: y + metrics.icon + 1,
+                right: x + (metrics.icon - width) / 2 + width,
+                bottom: y + metrics.icon + 3,
+            };
+            fill(hdc, &indicator, foreground);
+        }
+    }
+}
+
+/// 命中的主栏项下标（按栏内纵坐标）；未命中返回 `None`。
+#[allow(unsafe_code)]
+unsafe fn bar_index_at(hwnd: HWND, state: *mut WindowProcState, y: i32) -> Option<usize> {
+    bar_layout(hwnd, state).and_then(|layout| layout.index_at(y))
+}
+
+/// 命中的主栏项 key。
+#[allow(unsafe_code)]
+unsafe fn bar_key_at(hwnd: HWND, state: *mut WindowProcState, y: i32) -> Option<String> {
+    let index = bar_index_at(hwnd, state, y)?;
+    let bar = (*state)
+        .bar
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    bar.items.get(index).map(|item| item.key.clone())
 }
 
 /// 窗口过程。
@@ -408,7 +702,66 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                     let _ = FillRect(hdc, &sep_rc, sep_brush);
                     let _ = DeleteObject(sep_brush);
                 }
+                // 图标列叠在栏体之上绘制（悬停底色 / 图标 / 运行指示条）。
+                paint_bar_items(hdc, hwnd, state);
                 let _ = EndPaint(hwnd, &ps);
+            }
+            LRESULT(0)
+        }
+        WM_MOUSEMOVE => {
+            if !state.is_null() {
+                let y = ((lparam.0 >> 16) & 0xFFFF) as u16 as i16 as i32;
+                let hovered = bar_index_at(hwnd, state, y);
+                let changed = {
+                    let mut bar = (*state)
+                        .bar
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    if bar.hover == hovered {
+                        false
+                    } else {
+                        bar.hover = hovered;
+                        true
+                    }
+                };
+                if changed {
+                    let _ = InvalidateRect(hwnd, None, false);
+                }
+                // 首次进入窗口时登记离开跟踪，用户移出后收到 WM_MOUSELEAVE 清悬停。
+                if !(*state).tracking_leave.swap(true, Ordering::AcqRel) {
+                    let mut track = TRACKMOUSEEVENT {
+                        cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+                        dwFlags: TME_LEAVE,
+                        hwndTrack: hwnd,
+                        dwHoverTime: 0,
+                    };
+                    let _ = TrackMouseEvent(&mut track);
+                }
+            }
+            LRESULT(0)
+        }
+        WM_MOUSELEAVE => {
+            if !state.is_null() {
+                (*state).tracking_leave.store(false, Ordering::Release);
+                let changed = {
+                    let mut bar = (*state)
+                        .bar
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    bar.hover.take().is_some()
+                };
+                if changed {
+                    let _ = InvalidateRect(hwnd, None, false);
+                }
+            }
+            LRESULT(0)
+        }
+        WM_LBUTTONUP => {
+            if !state.is_null() {
+                let y = ((lparam.0 >> 16) & 0xFFFF) as u16 as i16 as i32;
+                if let Some(key) = bar_key_at(hwnd, state, y) {
+                    (*state).events.push(WindowEvent::BarItemActivated { key });
+                }
             }
             LRESULT(0)
         }
@@ -520,6 +873,71 @@ mod tests {
         }
         assert_eq!(events.try_pop(), Some(WindowEvent::SettingsRequested));
         assert_eq!(events.try_pop(), None);
+        Ok(())
+    }
+
+    #[test]
+    #[allow(unsafe_code)]
+    fn bar_click_enqueues_activated_key() -> Result<()> {
+        let _guard = crate::UI_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let theme = Theme::new(ThemeMode::Light, 0x0078D4);
+        let (window, events) =
+            Win32Window::create_with_events("图标列点击", Rect::new(0, 0, 48, 160), &theme)?;
+        let items = vec![
+            BarItem::new("clock", "时钟", None).with_running(true),
+            BarItem::new("notes", "便签", None),
+            BarItem::new("todo", "待办", None),
+        ];
+        window.set_bar_items(&items)?;
+
+        // 取第 2 项（`notes`）的纵向中心，模拟一次左键抬起。
+        let (y, in_gap) = unsafe {
+            let state = GetWindowLongPtrW(window.hwnd(), GWLP_USERDATA) as *mut WindowProcState;
+            assert!(!state.is_null());
+            let mut rc = RECT::default();
+            let _ = GetClientRect(window.hwnd(), &mut rc);
+            let layout = BarLayout::new(items.len(), rc.bottom - rc.top, window_dpi(window.hwnd()));
+            let rect = layout.item_rect(1).unwrap_or_default();
+            // 间距坐标：两项之间的缝隙应命中不到任何项。
+            let gap_y = rect.y + rect.h + layout.metrics().gap / 2;
+            (rect.y + rect.h / 2, gap_y)
+        };
+
+        unsafe {
+            windows::Win32::UI::WindowsAndMessaging::SendMessageW(
+                window.hwnd(),
+                WM_MOUSEMOVE,
+                WPARAM(0),
+                LPARAM((y as isize) << 16),
+            );
+            windows::Win32::UI::WindowsAndMessaging::SendMessageW(
+                window.hwnd(),
+                WM_LBUTTONUP,
+                WPARAM(0),
+                LPARAM((y as isize) << 16),
+            );
+        }
+        assert_eq!(
+            events.try_pop(),
+            Some(WindowEvent::BarItemActivated {
+                key: "notes".into()
+            })
+        );
+        // 缝隙不产生点击事件。
+        unsafe {
+            windows::Win32::UI::WindowsAndMessaging::SendMessageW(
+                window.hwnd(),
+                WM_LBUTTONUP,
+                WPARAM(0),
+                LPARAM((in_gap as isize) << 16),
+            );
+        }
+        assert_eq!(events.try_pop(), None);
+
+        // 清空图标列后不再命中。
+        window.set_bar_items(&[])?;
         Ok(())
     }
 }

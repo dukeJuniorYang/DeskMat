@@ -12,12 +12,14 @@
 //! | [`dispatcher`] | [`deskmat_core::dispatch::UiDispatcher`] |
 //! | [`single_instance`] | [`deskmat_core::single_instance::SingleInstanceGuard`] / [`deskmat_core::single_instance::IntentForwarder`] |
 //! | [`dialog`] | 原生消息框（面向用户提示） |
+//! | `icon`（内部模块） | 图标资源加载（按 DPI 选档） |
 //! | [`error`] | Win32 错误 → 统一错误 |
 //!
 //! ## 约定
 //!
 //! - 所有 `unsafe` 集中在本 crate，且每个 `unsafe` 块都要写明安全前提。
-//! - 本 crate 不出现任何 UI 绘制逻辑。
+//! - 绘制只做"按 `core` 给出的矩形与令牌落像素"：布局与视图模型全在 `core`
+//!   （如 [`deskmat_core::bar`]），本 crate 不自行决定尺寸、顺序或交互语义。
 //! - 窗口与 AppBar 对象**只在 UI 线程操作**，本 crate 不为它们实现 `Send` / `Sync`；
 //!   跨线程访问一律经 [`dispatcher::Win32UiDispatcher`]。
 //!
@@ -33,6 +35,7 @@ pub mod dialog;
 pub mod dispatcher;
 pub mod dpi;
 pub mod error;
+mod icon;
 pub mod settings_panel;
 pub mod single_instance;
 pub mod theme;
