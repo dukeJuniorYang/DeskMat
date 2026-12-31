@@ -8,6 +8,7 @@
 #[non_exhaustive] pub enum deskmat_core::FieldValue
 #[non_exhaustive] pub enum deskmat_core::Level
 #[non_exhaustive] pub enum deskmat_core::RequestCode
+#[non_exhaustive] pub enum deskmat_core::bar::BarTile
 #[non_exhaustive] pub enum deskmat_core::bus::AppEvent
 #[non_exhaustive] pub enum deskmat_core::error::Error
 #[non_exhaustive] pub enum deskmat_core::lifecycle::AppState
@@ -375,6 +376,10 @@ pub deskmat_core::bar::BarItem::status: alloc::string::String
 pub deskmat_core::bar::BarMetrics::gap: i32
 pub deskmat_core::bar::BarMetrics::icon: i32
 pub deskmat_core::bar::BarMetrics::width: i32
+pub deskmat_core::bar::BarTile::Item(usize)
+pub deskmat_core::bar::BarTile::More
+pub deskmat_core::bar::BarTile::More::hidden: usize
+pub deskmat_core::bar::BarTile::More::page: usize
 pub deskmat_core::bus::AppEvent::Custom(deskmat_core::bus::CustomEvent)
 pub deskmat_core::bus::AppEvent::DisplayChanged
 pub deskmat_core::bus::AppEvent::PluginActivated(deskmat_core::bus::PluginActivated)
@@ -675,8 +680,12 @@ pub fn deskmat_core::bar::BarItem::with_running(self, bool) -> Self
 pub fn deskmat_core::bar::BarItem::with_running(self, bool) -> Self
 pub fn deskmat_core::bar::BarItem::with_status(self, impl core::convert::Into<alloc::string::String>) -> Self
 pub fn deskmat_core::bar::BarItem::with_status(self, impl core::convert::Into<alloc::string::String>) -> Self
+pub fn deskmat_core::bar::BarLayout::capacity(&self) -> usize
+pub fn deskmat_core::bar::BarLayout::capacity(&self) -> usize
 pub fn deskmat_core::bar::BarLayout::count(&self) -> usize
 pub fn deskmat_core::bar::BarLayout::count(&self) -> usize
+pub fn deskmat_core::bar::BarLayout::has_overflow(&self) -> bool
+pub fn deskmat_core::bar::BarLayout::has_overflow(&self) -> bool
 pub fn deskmat_core::bar::BarLayout::index_at(&self, i32) -> core::option::Option<usize>
 pub fn deskmat_core::bar::BarLayout::index_at(&self, i32) -> core::option::Option<usize>
 pub fn deskmat_core::bar::BarLayout::item_rect(&self, usize) -> core::option::Option<deskmat_core::types::Rect>
@@ -685,12 +694,28 @@ pub fn deskmat_core::bar::BarLayout::metrics(&self) -> deskmat_core::bar::BarMet
 pub fn deskmat_core::bar::BarLayout::metrics(&self) -> deskmat_core::bar::BarMetrics
 pub fn deskmat_core::bar::BarLayout::new(usize, i32, u32) -> Self
 pub fn deskmat_core::bar::BarLayout::new(usize, i32, u32) -> Self
+pub fn deskmat_core::bar::BarLayout::normalize_page(&self, usize) -> usize
+pub fn deskmat_core::bar::BarLayout::normalize_page(&self, usize) -> usize
 pub fn deskmat_core::bar::BarLayout::overflow(&self) -> usize
 pub fn deskmat_core::bar::BarLayout::overflow(&self) -> usize
+pub fn deskmat_core::bar::BarLayout::page_count(&self) -> usize
+pub fn deskmat_core::bar::BarLayout::page_count(&self) -> usize
+pub fn deskmat_core::bar::BarLayout::page_items(&self, usize) -> (usize, usize)
+pub fn deskmat_core::bar::BarLayout::page_items(&self, usize) -> (usize, usize)
+pub fn deskmat_core::bar::BarLayout::page_len(&self) -> usize
+pub fn deskmat_core::bar::BarLayout::page_len(&self) -> usize
+pub fn deskmat_core::bar::BarLayout::page_tiles(&self, usize) -> alloc::vec::Vec<deskmat_core::bar::BarTile>
+pub fn deskmat_core::bar::BarLayout::page_tiles(&self, usize) -> alloc::vec::Vec<deskmat_core::bar::BarTile>
 pub fn deskmat_core::bar::BarLayout::step(&self, core::option::Option<usize>, bool) -> core::option::Option<usize>
 pub fn deskmat_core::bar::BarLayout::step(&self, core::option::Option<usize>, bool) -> core::option::Option<usize>
+pub fn deskmat_core::bar::BarLayout::step_in(usize, core::option::Option<usize>, bool) -> core::option::Option<usize>
+pub fn deskmat_core::bar::BarLayout::step_in(usize, core::option::Option<usize>, bool) -> core::option::Option<usize>
 pub fn deskmat_core::bar::BarLayout::thickness(&self) -> i32
 pub fn deskmat_core::bar::BarLayout::thickness(&self) -> i32
+pub fn deskmat_core::bar::BarLayout::tile_at(&self, usize, i32) -> core::option::Option<deskmat_core::bar::BarTile>
+pub fn deskmat_core::bar::BarLayout::tile_at(&self, usize, i32) -> core::option::Option<deskmat_core::bar::BarTile>
+pub fn deskmat_core::bar::BarLayout::tile_rect(&self, usize, usize) -> core::option::Option<deskmat_core::types::Rect>
+pub fn deskmat_core::bar::BarLayout::tile_rect(&self, usize, usize) -> core::option::Option<deskmat_core::types::Rect>
 pub fn deskmat_core::bar::BarMetrics::for_thickness(i32, u32) -> Self
 pub fn deskmat_core::bar::BarMetrics::for_thickness(i32, u32) -> Self
 pub fn deskmat_core::bus::CustomEvent::new(impl core::convert::Into<alloc::string::String>, impl core::convert::Into<alloc::string::String>) -> Self

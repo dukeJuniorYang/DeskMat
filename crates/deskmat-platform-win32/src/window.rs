@@ -2,7 +2,7 @@
 //!
 //! 对应 [`deskmat_core::surface::Surface`]。
 
-use deskmat_core::bar::{BarItem, BarLayout, BarMetrics};
+use deskmat_core::bar::{BarItem, BarLayout, BarMetrics, BarTile};
 use deskmat_core::error::{Error, Result};
 use deskmat_core::surface::Surface;
 use deskmat_core::theme::Theme;
@@ -183,7 +183,10 @@ struct BarState {
     icons: Vec<Option<windows::Win32::UI::WindowsAndMessaging::HICON>>,
     hover: Option<usize>,
     /// 键盘焦点项（`Tab` / `Shift+Tab` 遍历，`Enter` 激活）；窗口失焦时保留以便恢复。
+    /// 值为**页内槽位**，溢出分页时最后一格可能是「更多」。
     focus: Option<usize>,
+    /// 当前溢出页（0 起）；不溢出时恒为 0。
+    page: usize,
 }
 
 impl BarState {
@@ -193,6 +196,7 @@ impl BarState {
             icons: Vec::new(),
             hover: None,
             focus: None,
+            page: 0,
         }
     }
 }
@@ -380,7 +384,12 @@ impl Win32Window {
     /// 图标路径由编排层解析为绝对路径；不支持或加载失败的格式留空，绘制侧降级为占位块。
     fn set_bar_items_inner(&self, items: &[BarItem]) -> Result<()> {
         let dpi = self.current_dpi();
-        let metrics = deskmat_core::bar::BarMetrics::for_thickness(self.client_height(), dpi);
+        let thickness = self.client_height();
+        let metrics = deskmat_core::bar::BarMetrics::for_thickness(thickness, dpi);
+        // 项集变化后页数可能收缩：回到第 0 页，并按页内槽位数裁剪焦点。
+        let slots = deskmat_core::bar::BarLayout::new(items.len(), thickness, dpi)
+            .page_tiles(0)
+            .len();
         let state = self.proc_state()?;
         // SAFETY: state 非空且由本窗口持有；锁只在该指针有效期内使用。
         let icons: Vec<Option<windows::Win32::UI::WindowsAndMessaging::HICON>> = unsafe {
@@ -405,10 +414,11 @@ impl Win32Window {
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             bar.items = items.to_vec();
             bar.icons = icons;
-            if bar.hover.is_some_and(|index| index >= bar.items.len()) {
+            bar.page = 0;
+            if bar.hover.is_some_and(|slot| slot >= slots) {
                 bar.hover = None;
             }
-            if bar.focus.is_some_and(|index| index >= bar.items.len()) {
+            if bar.focus.is_some_and(|slot| slot >= slots) {
                 bar.focus = None;
             }
         }
@@ -528,7 +538,7 @@ impl Drop for Win32Window {
     }
 }
 
-/// DPI 变化后收口项状态：裁剪越界索引，并清掉随栏厚变化的悬停态。
+/// DPI 变化后收口项状态：裁剪越界索引，并清掉随栏厚变化的悬停态与页码。
 #[allow(unsafe_code)]
 unsafe fn clamp_bar_state(state: *mut WindowProcState) {
     if state.is_null() {
@@ -541,8 +551,9 @@ unsafe fn clamp_bar_state(state: *mut WindowProcState) {
     if bar.focus.is_some_and(|index| index >= bar.items.len()) {
         bar.focus = None;
     }
-    // 命中位置随栏厚 / DPI 变化失效，悬停态一并清掉，避免残留在错误项上。
+    // 命中位置与页容量都随栏厚 / DPI 变化失效：悬停与页码一并复位，避免停在不存在的页。
     bar.hover = None;
+    bar.page = 0;
 }
 
 /// DPI 变化后按新边长重建图标缓存（项内容与顺序保持不变）。
@@ -666,90 +677,128 @@ unsafe fn paint_bar_items(hdc: HDC, hwnd: HWND, state: *mut WindowProcState) {
         .bar
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    for (index, item) in bar.items.iter().enumerate() {
-        let Some(rect) = layout.item_rect(index) else {
+    let page = bar.page;
+    let tiles = layout.page_tiles(page);
+    // 页内最后一个单元可能是「更多」入口：溢出层的翻页手柄。
+    for (slot, tile) in tiles.iter().enumerate() {
+        let Some(rect) = layout.tile_rect(page, slot) else {
             continue;
         };
         if rect.y < 0 || rect.y + rect.h > client.bottom {
             continue;
         }
-        let item_rc = RECT {
+        let slot_rc = RECT {
             left: rect.x,
             top: rect.y,
             right: rect.x + rect.w,
             bottom: rect.y + rect.h,
         };
-        if item.enabled && bar.hover == Some(index) {
-            fill(hdc, &item_rc, hover_color);
-        }
         let x = rect.x + (rect.w - metrics.icon) / 2;
         let y = rect.y;
-        match bar.icons.get(index).copied().flatten() {
-            Some(icon) => {
-                let _ = DrawIconEx(
-                    hdc,
-                    x,
-                    y,
-                    icon,
-                    metrics.icon,
-                    metrics.icon,
-                    0,
-                    None,
-                    DI_NORMAL,
-                );
-            }
-            None => {
-                // 无效 / 未提供图标：画确定性配色的占位块，避免出现空洞。
-                let tile = RECT {
-                    left: x,
-                    top: y,
-                    right: x + metrics.icon,
-                    bottom: y + metrics.icon,
+        match tile {
+            BarTile::Item(index) => {
+                let Some(item) = bar.items.get(*index) else {
+                    continue;
                 };
-                fill(hdc, &tile, placeholder_color(&item.key));
-                let inset = (metrics.icon / 4).max(1);
-                let inner = RECT {
-                    left: x + inset,
-                    top: y + inset,
-                    right: x + metrics.icon - inset,
-                    bottom: y + metrics.icon - inset,
-                };
-                fill(hdc, &inner, rgb(0xFF_FFFF));
+                if item.enabled && bar.hover == Some(slot) {
+                    fill(hdc, &slot_rc, hover_color);
+                }
+                match bar.icons.get(*index).copied().flatten() {
+                    Some(icon) => {
+                        let _ = DrawIconEx(
+                            hdc,
+                            x,
+                            y,
+                            icon,
+                            metrics.icon,
+                            metrics.icon,
+                            0,
+                            None,
+                            DI_NORMAL,
+                        );
+                    }
+                    None => {
+                        // 无效 / 未提供图标：画确定性配色的占位块，避免出现空洞。
+                        let tile_rc = RECT {
+                            left: x,
+                            top: y,
+                            right: x + metrics.icon,
+                            bottom: y + metrics.icon,
+                        };
+                        fill(hdc, &tile_rc, placeholder_color(&item.key));
+                        let inset = (metrics.icon / 4).max(1);
+                        let inner = RECT {
+                            left: x + inset,
+                            top: y + inset,
+                            right: x + metrics.icon - inset,
+                            bottom: y + metrics.icon - inset,
+                        };
+                        fill(hdc, &inner, rgb(0xFF_FFFF));
+                    }
+                }
+                if item.running {
+                    // 运行指示条：图标正下方居中，宽度取图标一半（对齐 Win11 任务栏观感）。
+                    let width = (metrics.icon / 2).max(3);
+                    let indicator = RECT {
+                        left: x + (metrics.icon - width) / 2,
+                        top: y + metrics.icon + 1,
+                        right: x + (metrics.icon - width) / 2 + width,
+                        bottom: y + metrics.icon + 3,
+                    };
+                    fill(hdc, &indicator, foreground);
+                }
             }
-        }
-        if item.running {
-            // 运行指示条：图标正下方居中，宽度取图标一半（对齐 Win11 任务栏观感）。
-            let width = (metrics.icon / 2).max(3);
-            let indicator = RECT {
-                left: x + (metrics.icon - width) / 2,
-                top: y + metrics.icon + 1,
-                right: x + (metrics.icon - width) / 2 + width,
-                bottom: y + metrics.icon + 3,
-            };
-            fill(hdc, &indicator, foreground);
+            BarTile::More { .. } => {
+                if bar.hover == Some(slot) {
+                    fill(hdc, &slot_rc, hover_color);
+                }
+                // 「更多」格：三个并排小方块（省略号），沿用前景色；
+                // 具体剩余项数由读屏与后续浮出列表承担，这里只做可点入口。
+                let dot = (metrics.icon / 6).max(2);
+                let gap = (dot * 3 / 2).max(1);
+                let total = dot * 3 + gap * 2;
+                let left = x + (metrics.icon - total) / 2;
+                let top = y + (metrics.icon - dot) / 2;
+                for step in 0..3 {
+                    let dot_rc = RECT {
+                        left: left + step * (dot + gap),
+                        top,
+                        right: left + step * (dot + gap) + dot,
+                        bottom: top + dot,
+                    };
+                    fill(hdc, &dot_rc, foreground);
+                }
+            }
+            // 新增单元类型默认不绘制，避免未实现时画出错位内容。
+            #[allow(unreachable_patterns)]
+            _ => {}
         }
         // 焦点环画在最上层：仅窗口持有键盘焦点时显示，颜色取强调色令牌。
-        if has_focus && bar.focus == Some(index) {
-            stroke(hdc, &item_rc, (metrics.icon / 14).max(1), focus_color);
+        if has_focus && bar.focus == Some(slot) {
+            stroke(hdc, &slot_rc, (metrics.icon / 14).max(1), focus_color);
         }
     }
 }
 
-/// 命中的主栏项下标（按栏内纵坐标）；未命中返回 `None`。
+/// 命中的页内单元与槽位（按栏内纵坐标）；未命中返回 `None`。
 #[allow(unsafe_code)]
-unsafe fn bar_index_at(hwnd: HWND, state: *mut WindowProcState, y: i32) -> Option<usize> {
-    bar_layout(hwnd, state).and_then(|layout| layout.index_at(y))
-}
-
-/// 命中的主栏项 key。
-#[allow(unsafe_code)]
-unsafe fn bar_key_at(hwnd: HWND, state: *mut WindowProcState, y: i32) -> Option<String> {
-    let index = bar_index_at(hwnd, state, y)?;
-    let bar = (*state)
+unsafe fn bar_tile_at(
+    hwnd: HWND,
+    state: *mut WindowProcState,
+    y: i32,
+) -> Option<(usize, deskmat_core::bar::BarTile)> {
+    let layout = bar_layout(hwnd, state)?;
+    let page = (*state)
         .bar
         .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    bar.items.get(index).map(|item| item.key.clone())
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .page;
+    let tile = layout.tile_at(page, y)?;
+    layout
+        .page_tiles(page)
+        .iter()
+        .position(|candidate| *candidate == tile)
+        .map(|slot| (slot, tile))
 }
 
 /// 画矩形边框（`thickness` 物理像素，向内收）。
@@ -785,25 +834,38 @@ unsafe fn stroke(hdc: HDC, rect: &RECT, thickness: i32, color: COLORREF) {
     }
 }
 
-/// 读屏播报用的主栏名称：窗口标题 + 焦点项名称与状态；无焦点项时返回 `None`。
+/// 读屏播报用的主栏名称：窗口标题 + 焦点单元名称与状态；无焦点或焦点在「更多」格时返回 `None`。
+///
+/// 「更多」格没有对应的 [`BarItem`]，逐项可访问对象补齐（UIA 片段）后再补文案；
+/// 当前返回 `None` 只是不刷新名称，不会播报错误内容。
 #[allow(unsafe_code)]
 unsafe fn bar_a11y_name(hwnd: HWND, state: *mut WindowProcState) -> Option<String> {
     if state.is_null() {
         return None;
     }
-    let bar = (*state)
-        .bar
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let focused = bar.focus.and_then(|index| bar.items.get(index))?;
+    let layout = bar_layout(hwnd, state)?;
+    let (focus, page) = {
+        let bar = (*state)
+            .bar
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        (bar.focus, bar.page)
+    };
+    let slot = focus?;
+    let BarTile::Item(index) = layout.page_tiles(page).get(slot).copied()? else {
+        return None;
+    };
+    let label = {
+        let bar = (*state)
+            .bar
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        bar.items.get(index)?.a11y_name()
+    };
     let mut buffer = [0u16; 128];
     let len = GetWindowTextW(hwnd, &mut buffer).max(0) as usize;
     let title = String::from_utf16_lossy(&buffer[..len.min(buffer.len())]);
-    Some(
-        format!("{} {}", title, focused.a11y_name())
-            .trim()
-            .to_string(),
-    )
+    Some(format!("{title} {label}").trim().to_string())
 }
 
 /// 把主栏当前焦点项的名称写进 MSAA 可访问属性并通知读屏（best-effort）。
@@ -864,28 +926,85 @@ unsafe fn set_bar_focus(hwnd: HWND, state: *mut WindowProcState, target: Option<
     changed
 }
 
-/// 激活当前焦点项：命中则把 key 推入事件队列；返回是否命中。
+/// 切换到指定溢出页：页码由布局规范化，切换后清掉旧页的悬停 / 焦点并重绘。
 #[allow(unsafe_code)]
-unsafe fn activate_bar_focus(state: *mut WindowProcState) -> bool {
+unsafe fn set_bar_page(hwnd: HWND, state: *mut WindowProcState, page: usize) {
+    if state.is_null() {
+        return;
+    }
+    let Some(layout) = bar_layout(hwnd, state) else {
+        return;
+    };
+    let page = layout.normalize_page(page);
+    let changed = {
+        let mut bar = (*state)
+            .bar
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if bar.page == page {
+            false
+        } else {
+            bar.page = page;
+            // 槽位含义随页变化，悬停与焦点一并复位，避免指到别的项上。
+            bar.hover = None;
+            bar.focus = None;
+            true
+        }
+    };
+    if changed {
+        publish_bar_a11y(hwnd, state);
+        let _ = InvalidateRect(hwnd, None, false);
+    }
+}
+
+/// 激活当前焦点单元：普通项出队 `BarItemActivated`，「更多」格翻页；返回是否消费按键。
+#[allow(unsafe_code)]
+unsafe fn activate_bar_focus(hwnd: HWND, state: *mut WindowProcState) -> bool {
     if state.is_null() {
         return false;
     }
-    let key = {
+    let Some(layout) = bar_layout(hwnd, state) else {
+        return false;
+    };
+    let (slot, page) = {
         let bar = (*state)
             .bar
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        bar.focus
-            .and_then(|index| bar.items.get(index))
-            .filter(|item| item.enabled)
-            .map(|item| item.key.clone())
+        (bar.focus, bar.page)
     };
-    match key {
-        Some(key) => {
-            (*state).events.push(WindowEvent::BarItemActivated { key });
+    let Some(slot) = slot else {
+        return false;
+    };
+    let Some(tile) = layout.page_tiles(page).get(slot).copied() else {
+        return false;
+    };
+    match tile {
+        BarTile::Item(index) => {
+            let key = {
+                let bar = (*state)
+                    .bar
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                bar.items
+                    .get(index)
+                    .filter(|item| item.enabled)
+                    .map(|item| item.key.clone())
+            };
+            match key {
+                Some(key) => {
+                    (*state).events.push(WindowEvent::BarItemActivated { key });
+                    true
+                }
+                None => false,
+            }
+        }
+        BarTile::More { page, .. } => {
+            set_bar_page(hwnd, state, page);
             true
         }
-        None => false,
+        #[allow(unreachable_patterns)]
+        _ => false,
     }
 }
 
@@ -954,7 +1073,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         WM_MOUSEMOVE => {
             if !state.is_null() {
                 let y = ((lparam.0 >> 16) & 0xFFFF) as u16 as i16 as i32;
-                let hovered = bar_index_at(hwnd, state, y);
+                let hovered = bar_tile_at(hwnd, state, y).map(|(slot, _tile)| slot);
                 let changed = {
                     let mut bar = (*state)
                         .bar
@@ -1002,12 +1121,27 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         WM_LBUTTONUP => {
             if !state.is_null() {
                 let y = ((lparam.0 >> 16) & 0xFFFF) as u16 as i16 as i32;
-                if let Some(index) = bar_index_at(hwnd, state, y) {
-                    // 点击既激活项，也把键盘焦点落在该项上（不激活窗口，保持不抢前台）。
+                if let Some((slot, tile)) = bar_tile_at(hwnd, state, y) {
+                    // 点击既激活单元，也把键盘焦点落在该格上（不激活窗口，保持不抢前台）。
                     let _ = SetFocus(hwnd);
-                    let _ = set_bar_focus(hwnd, state, Some(index));
-                    if let Some(key) = bar_key_at(hwnd, state, y) {
-                        (*state).events.push(WindowEvent::BarItemActivated { key });
+                    let _ = set_bar_focus(hwnd, state, Some(slot));
+                    match tile {
+                        BarTile::Item(index) => {
+                            let key = {
+                                let bar = (*state)
+                                    .bar
+                                    .lock()
+                                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                                bar.items.get(index).map(|item| item.key.clone())
+                            };
+                            if let Some(key) = key {
+                                (*state).events.push(WindowEvent::BarItemActivated { key });
+                            }
+                        }
+                        // 「更多」格：翻到下一页，不触发生命周期。
+                        BarTile::More { page, .. } => set_bar_page(hwnd, state, page),
+                        #[allow(unreachable_patterns)]
+                        _ => {}
                     }
                 }
             }
@@ -1057,21 +1191,24 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 let forward = GetKeyState(VK_SHIFT.0 as i32) >= 0;
                 let key = wparam.0 as u32;
                 if key == VK_TAB.0 as u32 {
-                    // Tab / Shift+Tab：在项之间循环移动焦点，首尾回绕。
+                    // Tab / Shift+Tab：在**当前页的单元**之间循环移动焦点（含「更多」格）。
                     if let Some(layout) = bar_layout(hwnd, state) {
-                        let current = (*state)
-                            .bar
-                            .lock()
-                            .unwrap_or_else(|poisoned| poisoned.into_inner())
-                            .focus;
-                        let next = layout.step(current, forward);
+                        let (current, page) = {
+                            let bar = (*state)
+                                .bar
+                                .lock()
+                                .unwrap_or_else(|poisoned| poisoned.into_inner());
+                            (bar.focus, bar.page)
+                        };
+                        let slots = layout.page_tiles(page).len();
+                        let next = BarLayout::step_in(slots, current, forward);
                         let _ = set_bar_focus(hwnd, state, next);
                     }
                     return LRESULT(0);
                 }
                 if key == VK_RETURN.0 as u32 || key == VK_SPACE.0 as u32 {
-                    // Enter / 空格：激活当前焦点项。
-                    let _ = activate_bar_focus(state);
+                    // Enter / 空格：激活当前焦点单元（普通项或「更多」翻页）。
+                    let _ = activate_bar_focus(hwnd, state);
                     return LRESULT(0);
                 }
                 if key == VK_ESCAPE.0 as u32 {
@@ -1344,6 +1481,66 @@ mod tests {
             assert_eq!(bar.hover, None);
         }
         assert_eq!(events.try_pop(), None);
+        Ok(())
+    }
+
+    #[test]
+    #[allow(unsafe_code)]
+    fn overflow_more_tile_pages_to_next_layer() -> Result<()> {
+        let _guard = crate::UI_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let theme = Theme::new(ThemeMode::Light, 0x0078D4);
+        // 窗口高度远远放不下 10 项，必然进入溢出分页。
+        let (window, events) =
+            Win32Window::create_with_events("溢出分页", Rect::new(0, 0, 48, 160), &theme)?;
+        let items: Vec<BarItem> = (0..10)
+            .map(|index| BarItem::new(format!("p{index}"), format!("项{index}"), None))
+            .collect();
+        window.set_bar_items(&items)?;
+
+        let (page_len, more_slot, more_y, first_next_y) = unsafe {
+            let mut rc = RECT::default();
+            let _ = GetClientRect(window.hwnd(), &mut rc);
+            let layout = BarLayout::new(items.len(), rc.bottom - rc.top, window_dpi(window.hwnd()));
+            assert!(layout.has_overflow(), "160 高度装不下 10 项");
+            let tiles = layout.page_tiles(0);
+            let more_slot = tiles
+                .iter()
+                .position(|tile| matches!(tile, BarTile::More { .. }))
+                .unwrap_or(0);
+            let more_y = layout.tile_rect(0, more_slot).map(|r| r.y + r.h / 2);
+            let first_next_y = layout.tile_rect(1, 0).map(|r| r.y + r.h / 2);
+            (layout.page_len(), more_slot, more_y, first_next_y)
+        };
+
+        // 点击「更多」格：翻到第 1 页，不产生激活事件。
+        unsafe {
+            windows::Win32::UI::WindowsAndMessaging::SendMessageW(
+                window.hwnd(),
+                WM_LBUTTONUP,
+                WPARAM(0),
+                LPARAM((more_y.unwrap_or(0) as isize) << 16),
+            );
+        }
+        assert_eq!(events.try_pop(), None, "翻页不应触发插件激活");
+
+        // 第 1 页首格对应全局第 page_len 项：点它应激活该项。
+        unsafe {
+            windows::Win32::UI::WindowsAndMessaging::SendMessageW(
+                window.hwnd(),
+                WM_LBUTTONUP,
+                WPARAM(0),
+                LPARAM((first_next_y.unwrap_or(0) as isize) << 16),
+            );
+        }
+        assert_eq!(
+            events.try_pop(),
+            Some(WindowEvent::BarItemActivated {
+                key: format!("p{page_len}")
+            })
+        );
+        assert!(more_slot > 0);
         Ok(())
     }
 

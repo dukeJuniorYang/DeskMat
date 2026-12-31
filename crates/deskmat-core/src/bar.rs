@@ -103,6 +103,24 @@ impl BarItem {
     }
 }
 
+/// 主栏上的一个可视单元：普通项或「更多」入口。
+///
+/// 溢出时每页最后一个格子换成 [`BarTile::More`]，点击翻到下一页，从而形成多层分页：
+/// 第 0 页放前 `page_len` 项，第 1 页接着放，直到放完；不溢出时整列一页、没有「更多」。
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BarTile {
+    /// 普通项，值是 `items` 里的全局下标。
+    Item(usize),
+    /// 「更多」入口：翻到 `page` 页，本页之后还剩 `hidden` 项。
+    More {
+        /// 点击后应切换到的页码（已按页数取模，末页回到第 0 页）。
+        page: usize,
+        /// 本页之后仍未展示的项数。
+        hidden: usize,
+    },
+}
+
 /// 一列图标在栏内的垂直布局。
 ///
 /// 整列垂直居中；`count` 为 0 时没有任何矩形。项高等于图标边长，项间距取
@@ -142,12 +160,114 @@ impl BarLayout {
 
     /// 整列顶端坐标：垂直居中，放不下时贴顶（多出的项计入 [`Self::overflow`]）。
     fn top(&self) -> i32 {
-        if self.count == 0 {
+        self.top_for(self.count)
+    }
+
+    /// 按给定格数算顶端坐标：整列垂直居中，放不下时贴顶。
+    fn top_for(&self, slots: usize) -> i32 {
+        if slots == 0 {
             return 0;
         }
         let pitch = self.metrics.icon + self.metrics.gap;
-        let total = self.count as i32 * pitch - self.metrics.gap;
+        let total = slots as i32 * pitch - self.metrics.gap;
         ((self.thickness - total) / 2).max(0)
+    }
+
+    /// 一列能完整放下的项数（不含「更多」占位）；栏厚不足一个图标时为 0。
+    pub fn capacity(&self) -> usize {
+        let icon = self.metrics.icon;
+        if icon <= 0 || icon > self.thickness {
+            return 0;
+        }
+        let pitch = (icon + self.metrics.gap).max(1);
+        (1 + (self.thickness - icon) / pitch) as usize
+    }
+
+    /// 是否溢出出页：容量至少 2（留得出「更多」格）且项数超过整列容量。
+    ///
+    /// 容量只剩 1 格时不显示「更多」入口——那样会把唯一可见项也挤掉。
+    pub fn has_overflow(&self) -> bool {
+        self.capacity() >= 2 && self.count > self.capacity()
+    }
+
+    /// 每页展示的项数：不溢出时为整列项数；溢出时让出一格给「更多」。
+    pub fn page_len(&self) -> usize {
+        if !self.has_overflow() {
+            return self.count;
+        }
+        self.capacity().saturating_sub(1).max(1)
+    }
+
+    /// 分页数：不溢出为 1 页（空列为 0 页）；溢出时按 `page_len` 向上取整。
+    pub fn page_count(&self) -> usize {
+        let len = self.page_len();
+        if len == 0 {
+            0
+        } else {
+            self.count.div_ceil(len)
+        }
+    }
+
+    /// 页码规范化：越界或末页之后回到 0，空列固定为 0。
+    pub fn normalize_page(&self, page: usize) -> usize {
+        let pages = self.page_count();
+        if pages == 0 {
+            0
+        } else {
+            page % pages
+        }
+    }
+
+    /// 某页展示的项下标区间 `[start, end)`。
+    pub fn page_items(&self, page: usize) -> (usize, usize) {
+        let len = self.page_len();
+        if len == 0 {
+            return (0, 0);
+        }
+        let start = self.normalize_page(page) * len;
+        (start, (start + len).min(self.count))
+    }
+
+    /// 某页的可视单元列表：项按顺序排列，未放完时末尾追加一个「更多」。
+    pub fn page_tiles(&self, page: usize) -> Vec<BarTile> {
+        let (start, end) = self.page_items(page);
+        let mut tiles: Vec<BarTile> = (start..end).map(BarTile::Item).collect();
+        if end < self.count {
+            let next = self.normalize_page(self.normalize_page(page) + 1);
+            tiles.push(BarTile::More {
+                page: next,
+                hidden: self.count - end,
+            });
+        }
+        tiles
+    }
+
+    /// 某页第 `slot` 个单元的点击矩形；越界或该格放不下时返回 `None`。
+    pub fn tile_rect(&self, page: usize, slot: usize) -> Option<Rect> {
+        let slots = self.page_tiles(page).len();
+        if slot >= slots {
+            return None;
+        }
+        let pitch = self.metrics.icon + self.metrics.gap;
+        let x = ((self.thickness - self.metrics.width) / 2).max(0);
+        let y = self.top_for(slots) + slot as i32 * pitch;
+        let rect = Rect::new(x, y, self.metrics.width, self.metrics.icon);
+        if rect.y + rect.h > self.thickness {
+            return None;
+        }
+        Some(rect)
+    }
+
+    /// 某页按栏内纵坐标命中的单元；落在间距、栏外或折叠格返回 `None`。
+    pub fn tile_at(&self, page: usize, y: i32) -> Option<BarTile> {
+        if y < 0 || y >= self.thickness {
+            return None;
+        }
+        let tiles = self.page_tiles(page);
+        (0..tiles.len()).find_map(|slot| {
+            let rect = self.tile_rect(page, slot)?;
+            (y >= rect.y && y < rect.y + rect.h).then_some(tiles[slot])
+        })
     }
 
     /// 第 `index` 项的点击矩形；越界返回 `None`。
@@ -189,10 +309,18 @@ impl BarLayout {
     ///
     /// `current` 为 `None` 时从首项（向前）或末项（向后）进入；无可聚焦项返回 `None`。
     pub fn step(&self, current: Option<usize>, forward: bool) -> Option<usize> {
-        if self.count == 0 {
+        Self::step_in(self.count, current, forward)
+    }
+
+    /// 在给定长度里做首尾循环的键盘步进。
+    ///
+    /// 溢出分页时一页只有 `page_tiles(page).len()` 个单元（含「更多」格），
+    /// 键盘遍历必须按页内单元数走，不能按整列项数走。
+    pub fn step_in(len: usize, current: Option<usize>, forward: bool) -> Option<usize> {
+        if len == 0 {
             return None;
         }
-        let last = self.count - 1;
+        let last = len - 1;
         Some(match current {
             None => {
                 if forward {
@@ -293,6 +421,85 @@ mod tests {
         let layout = BarLayout::new(3, 48, 96);
         assert_eq!(layout.item_rect(0).map(|rect| rect.y), Some(0));
         assert!(layout.overflow() >= 2);
+    }
+
+    #[test]
+    fn capacity_follows_pitch_and_thickness() {
+        // 96 DPI：图标 28 + 间距 8 → 步距 36；栏厚 144 放得下 4 项（28+36*3=136）。
+        assert_eq!(BarLayout::new(0, 144, 96).capacity(), 4);
+        // 刚好一格：28 → 1 项。
+        assert_eq!(BarLayout::new(0, 28, 96).capacity(), 1);
+        // 比一个图标还矮：0 项。
+        assert_eq!(BarLayout::new(0, 20, 96).capacity(), 0);
+    }
+
+    #[test]
+    fn pagination_splits_items_into_layers() {
+        // 栏厚 144 → 容量 4；溢出时每页 3 项 + 1 个「更多」。
+        let layout = BarLayout::new(10, 144, 96);
+        assert!(layout.has_overflow());
+        assert_eq!(layout.page_len(), 3);
+        assert_eq!(layout.page_count(), 4);
+        assert_eq!(layout.page_items(0), (0, 3));
+        assert_eq!(layout.page_items(1), (3, 6));
+        assert_eq!(layout.page_items(3), (9, 10));
+
+        // 第 0 页：3 项 + 更多（指向第 1 页，剩 7 项）。
+        let first = layout.page_tiles(0);
+        assert_eq!(first.len(), 4);
+        assert_eq!(first[0], BarTile::Item(0));
+        assert_eq!(first[3], BarTile::More { page: 1, hidden: 7 });
+        // 末页刚好放完：没有「更多」。
+        let last = layout.page_tiles(3);
+        assert_eq!(last, vec![BarTile::Item(9)]);
+    }
+
+    #[test]
+    fn non_overflow_column_is_single_page_without_more_tile() {
+        let layout = BarLayout::new(4, 144, 96);
+        assert!(!layout.has_overflow());
+        assert_eq!(layout.page_count(), 1);
+        assert_eq!(layout.page_items(0), (0, 4));
+        assert_eq!(layout.page_tiles(0).len(), 4);
+        // 页码越界回卷到 0；空列 0 页。
+        assert_eq!(layout.normalize_page(5), 0);
+        assert_eq!(BarLayout::new(0, 144, 96).page_count(), 0);
+    }
+
+    #[test]
+    fn single_slot_column_keeps_item_and_skips_more_tile() {
+        // 容量只剩 1 格时不显示「更多」，否则唯一可见项也会被挤掉。
+        let layout = BarLayout::new(3, 28, 96);
+        assert_eq!(layout.capacity(), 1);
+        assert!(!layout.has_overflow());
+        assert_eq!(layout.page_tiles(0).len(), 3);
+        assert_eq!(layout.tile_at(0, 0), Some(BarTile::Item(0)));
+    }
+
+    #[test]
+    fn tile_hit_test_maps_slots_to_tiles() {
+        let layout = BarLayout::new(10, 144, 96);
+        let first = layout.tile_rect(0, 0).map(|r| r.y + r.h / 2).unwrap_or(-1);
+        assert_eq!(layout.tile_at(0, first), Some(BarTile::Item(0)));
+        // 第 4 格是「更多」；它之后没有第 5 格。
+        let more = layout.tile_rect(0, 3).map(|r| r.y + r.h / 2).unwrap_or(-1);
+        assert_eq!(
+            layout.tile_at(0, more),
+            Some(BarTile::More { page: 1, hidden: 7 })
+        );
+        assert!(layout.tile_rect(0, 4).is_none());
+        // 第 1 页首格对应全局第 4 项。
+        let page_one = layout.tile_rect(1, 0).map(|r| r.y + r.h / 2).unwrap_or(-1);
+        assert_eq!(layout.tile_at(1, page_one), Some(BarTile::Item(3)));
+    }
+
+    #[test]
+    fn step_in_walks_page_slots() {
+        // 溢出页里最后一个单元是「更多」，Tab 也要能走到它。
+        assert_eq!(BarLayout::step_in(4, Some(2), true), Some(3));
+        assert_eq!(BarLayout::step_in(4, Some(3), true), Some(0));
+        assert_eq!(BarLayout::step_in(4, None, false), Some(3));
+        assert_eq!(BarLayout::step_in(0, None, true), None);
     }
 
     #[test]
