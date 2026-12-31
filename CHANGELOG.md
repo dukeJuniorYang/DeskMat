@@ -89,6 +89,7 @@
 
 ### 变更
 
+- **platform-win32（G3.1 UiDispatcher 契约接入）**：`tests/contract.rs` 复用 core `ui_dispatcher_contract` 跑在真实 `Win32UiDispatcher` 上，覆盖任务入队成功与 `is_ui_thread` 两次调用结果稳定；投递器绑定已创建窗口，drain 到 UI 线程的语义仍由 dispatch 模块线程集成测试覆盖。平台契约套数 3→4；`SingleInstanceGuard`、`IntentForwarder` 依赖会话级命名内核对象，并行争用有 CI 不稳定风险，暂保持未接。
 - **shell（观测日志字段命名对齐 · E3.1）**：插件标识结构化键由 `plugin` 统一为 `plugin_id`，耗时键由 `elapsed_ms` 统一为 `duration_ms`，覆盖注册表钩子计时、加载→激活全链路耗时、App 编排层失败归集告警 / 授权撤销 / 周期任务注册失败，以及 main 装配期 L0/L2/L3 分支日志。core `LogField` 类型化字段与冷启动性能日志本就使用 `plugin_id`/`duration_ms`，本次仅统一 shell 观测口径；耗时不进纯决策结构，不影响公开 API 与运行行为。
 - **工程化追溯对齐**：README / roadmap 台账单测计数与 API 基线同步实测值（core 155 · platform 25 + 契约 3 · wasm 60 · shell 81，API 1092）；framework-checklist F3.3 落地描述补回收报告决策下沉口径。无代码行为变更。
 - **CI（GitHub Actions 兜底 workflow 对齐全量 gate 并实跑通过）**：`.github/workflows/ci.yml`（`windows-latest`）补齐缺失的 `cargo xtask boundary` 步骤，步骤顺序与本地 `cargo xtask gate` 及 Gitee 兜底分步一致（fixtures / fmt / clippy / test / doc / deny / deps / boundary / api / features），头部注释由“六项门禁”更正为全量清单。已接入远端 `github.com/dukeJuniorYang/DeskMat`，首次实跑发现 nightly 步骤覆盖默认 toolchain 导致 rustfmt 缺失，修复为 `rustup default stable` 恢复默认、fmt/clippy/test/doc 显式 `+stable`；二次 run 全量门禁在 `windows-latest` 实跑通过。本地全量 gate 复核全绿（core 151 · platform 25 + 契约 3 · wasm 60 · shell 81，API 1084）。作为 Gitee 流水线受阻时的 Windows 全量门禁兜底。

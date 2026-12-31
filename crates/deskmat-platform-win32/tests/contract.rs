@@ -7,10 +7,12 @@
 //! 线程上运行；cargo 集成测试单线程串行执行，线程归属由测试框架保证。
 
 use deskmat_core::error::Result;
-use deskmat_core::testing::{appbar_contract, surface_contract, theme_source_contract};
+use deskmat_core::testing::{
+    appbar_contract, surface_contract, theme_source_contract, ui_dispatcher_contract,
+};
 use deskmat_core::theme::Theme;
 use deskmat_core::types::Rect;
-use deskmat_platform_win32::{RegistryThemeSource, Win32AppBar, Win32Window};
+use deskmat_platform_win32::{RegistryThemeSource, Win32AppBar, Win32UiDispatcher, Win32Window};
 
 /// 真实窗口满足 [`Surface`] 契约。
 #[test]
@@ -37,4 +39,16 @@ fn win32_appbar_satisfies_contract() -> Result<()> {
 fn registry_theme_source_satisfies_contract() {
     let source = RegistryThemeSource::new();
     theme_source_contract(&source);
+}
+
+/// 真实投递器满足 [`UiDispatcher`] 契约。
+///
+/// 投递器绑定已创建窗口；契约只验证入队成功与线程归属判定稳定，
+/// 任务 drain 到 UI 线程的语义由 dispatch 模块的线程集成测试覆盖。
+#[test]
+fn win32_dispatcher_satisfies_contract() -> Result<()> {
+    let window = Win32Window::create("DeskMat contract", Rect::new(0, 0, 48, 600), &Theme::DARK)?;
+    let dispatcher = Win32UiDispatcher::new(window.hwnd());
+    ui_dispatcher_contract(&dispatcher);
+    Ok(())
 }
