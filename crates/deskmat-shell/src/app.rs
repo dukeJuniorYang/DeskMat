@@ -57,6 +57,13 @@ use windows::Win32::UI::WindowsAndMessaging::{
 /// appbar 厚度（物理像素，接近 Win11 任务栏的 48px）。
 const BAR_THICKNESS: i32 = 48;
 
+/// 贴住工作区右缘的栏体矩形：厚度按 DPI 缩放，纵向取整个工作区高度。
+///
+/// 工作区可能位于负坐标显示器（主屏左侧的副屏），因此不能用 `0` 作为左边界基准。
+fn side_bar_bounds(thickness: i32, wa: Rect) -> Rect {
+    Rect::new(wa.x + wa.w - thickness, wa.y, thickness, wa.h)
+}
+
 /// 窗口创建时的占位高度（物理像素）；随后会被系统占位矩形或工作区 bounds 覆盖，
 /// 仅用于创建瞬间的临时矩形。
 const INITIAL_PLACEHOLDER_HEIGHT: i32 = 100;
@@ -215,8 +222,7 @@ impl App {
             .ok_or_else(|| Error::InvalidState("surface 登记失败".into()))?;
         let wa = work_area()?;
         // 优先采用系统调整后的占位矩形；缺失时按工作区右侧自算，保证窗口与保留区对齐。
-        let bounds = registered_rect
-            .unwrap_or_else(|| Rect::new(wa.x + wa.w - thickness, wa.y, thickness, wa.h));
+        let bounds = registered_rect.unwrap_or_else(|| side_bar_bounds(thickness, wa));
         surface.set_bounds(bounds)?;
 
         // 借用已结束，重新取一次 appbar
@@ -367,15 +373,48 @@ impl App {
         }
     }
 
-    /// 排空窗口交互事件队列：右键边栏打开设置面板，点击图标项记录并打开设置面板。
+    /// 排空窗口交互事件队列：右键边栏打开设置面板，点击图标项按运行态启停，DPI 变化重排栏体。
     fn handle_window_events(&mut self) {
         while let Some(event) = self.window_events.try_pop() {
             match event {
                 WindowEvent::SettingsRequested => self.open_settings_panel(),
                 // 点击 / Enter 激活：按插件当前运行态切换启停，并回推图标列让运行指示条同步。
                 WindowEvent::BarItemActivated { key } => self.toggle_plugin(&key),
+                // 缩放变化：系统已按建议矩形动过窗口，这里把厚度与占位对齐到新 DPI。
+                WindowEvent::MetricsChanged { dpi } => self.apply_bar_metrics(dpi),
             }
         }
+    }
+
+    /// DPI 变化后按新缩放重算栏厚与右侧占位，并把 appbar 与窗口一起贴回工作区右缘。
+    ///
+    /// 图标与栏内布局由平台层在 `WM_DPICHANGED` 里按新 DPI 重建；这里只负责占位矩形，
+    /// 否则保留区厚度仍是旧 DPI 的值，会出现条状空隙或压住工作区。
+    fn apply_bar_metrics(&mut self, dpi: u32) {
+        let thickness = scale(BAR_THICKNESS, dpi);
+        let wa = match work_area() {
+            Ok(wa) => wa,
+            Err(err) => {
+                tracing::warn!(dpi, error = %err, "取工作区失败，跳过主栏 DPI 重排");
+                return;
+            }
+        };
+        let bounds = side_bar_bounds(thickness, wa);
+        if let Some(appbar) = self.host.appbar_mut(self.appbar_id) {
+            if let Err(err) = appbar.set_bounds(bounds) {
+                tracing::warn!(dpi, error = %err, "appbar 占位按新 DPI 重排失败");
+            }
+        } else {
+            tracing::warn!("appbar 不存在，跳过占位重排");
+        }
+        if let Some(surface) = self.host.surface_mut(self.surface_id) {
+            if let Err(err) = surface.set_bounds(bounds) {
+                tracing::warn!(dpi, error = %err, "主栏窗口按新 DPI 重排失败");
+            }
+        } else {
+            tracing::warn!("主栏表面不存在，跳过窗口重排");
+        }
+        tracing::info!(dpi, thickness, "主栏按新 DPI 重排栏厚与占位");
     }
 
     /// 主栏点击 / 键盘激活：按插件当前运行态切换激活与停用，并回推图标列同步指示条（I2.3）。
@@ -1611,6 +1650,28 @@ mod tests {
 
         drop(app);
         let _ = fs::remove_dir_all(&root);
+    }
+
+    /// 贴右缘的栏体矩形按 DPI 缩放厚度，并且能落在副屏的负坐标工作区上。
+    #[test]
+    fn side_bar_bounds_follow_dpi_and_negative_work_area() {
+        let wa = Rect::new(0, 0, 2560, 1440);
+        let at_96 = side_bar_bounds(scale(BAR_THICKNESS, 96), wa);
+        assert_eq!(
+            (at_96.x, at_96.y, at_96.w, at_96.h),
+            (2560 - 48, 0, 48, 1440)
+        );
+
+        let at_192 = side_bar_bounds(scale(BAR_THICKNESS, 192), wa);
+        assert_eq!((at_192.x, at_192.w), (2560 - 96, 96));
+
+        // 副屏在主屏左侧：右缘仍贴 wa.x + wa.w，不能按 0 基准算。
+        let left_screen = Rect::new(-1920, -200, 1920, 1080);
+        let on_left = side_bar_bounds(scale(BAR_THICKNESS, 144), left_screen);
+        assert_eq!(
+            (on_left.x, on_left.y, on_left.w, on_left.h),
+            (-72, -200, 72, 1080)
+        );
     }
 
     /// 主栏点击 / Enter 激活：按运行态切换插件启停，运行指示器数据同步；未挂载条目不触发钩子。

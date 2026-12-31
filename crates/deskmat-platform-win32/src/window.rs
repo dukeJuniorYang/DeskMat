@@ -2,7 +2,7 @@
 //!
 //! 对应 [`deskmat_core::surface::Surface`]。
 
-use deskmat_core::bar::{BarItem, BarLayout};
+use deskmat_core::bar::{BarItem, BarLayout, BarMetrics};
 use deskmat_core::error::{Error, Result};
 use deskmat_core::surface::Surface;
 use deskmat_core::theme::Theme;
@@ -37,9 +37,10 @@ use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DrawIconEx, GetClientRect, GetWindowLongPtrW,
     GetWindowRect, GetWindowTextW, LoadCursorW, PostQuitMessage, RegisterClassExW,
     SetWindowLongPtrW, SetWindowPos, ShowWindow, DI_NORMAL, EVENT_OBJECT_FOCUS,
-    EVENT_OBJECT_NAMECHANGE, GWLP_USERDATA, IDC_ARROW, OBJID_CLIENT, SWP_NOZORDER, SW_HIDE,
-    SW_SHOWNA, WINDOW_EX_STYLE, WINDOW_STYLE, WM_DESTROY, WM_ERASEBKGND, WM_KEYDOWN, WM_KILLFOCUS,
-    WM_LBUTTONUP, WM_MOUSEMOVE, WM_NCDESTROY, WM_PAINT, WM_RBUTTONUP, WM_SETFOCUS, WNDCLASSEXW,
+    EVENT_OBJECT_NAMECHANGE, GWLP_USERDATA, IDC_ARROW, OBJID_CLIENT, SWP_NOACTIVATE, SWP_NOZORDER,
+    SW_HIDE, SW_SHOWNA, WINDOW_EX_STYLE, WINDOW_STYLE, WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND,
+    WM_KEYDOWN, WM_KILLFOCUS, WM_LBUTTONUP, WM_MOUSEMOVE, WM_NCDESTROY, WM_PAINT, WM_RBUTTONUP,
+    WM_SETFOCUS, WNDCLASSEXW,
 };
 
 use crate::icon::IconCache;
@@ -141,6 +142,13 @@ pub enum WindowEvent {
     BarItemActivated {
         /// 被点击项的稳定标识（插件 id），由注入主栏时的 [`BarItem::key`] 提供。
         key: String,
+    },
+    /// 窗口所在显示器的 DPI 变了（`WM_DPICHANGED` 已按系统建议矩形重排并重建图标）。
+    ///
+    /// 负载是新 DPI；编排层据此按新缩放重算 appbar 厚度与占位，否则会留出条状空隙或压住工作区。
+    MetricsChanged {
+        /// 新显示器的 DPI（96 = 100% 缩放）。
+        dpi: u32,
     },
 }
 
@@ -518,6 +526,68 @@ impl Drop for Win32Window {
             let _ = DestroyWindow(self.hwnd);
         }
     }
+}
+
+/// DPI 变化后收口项状态：裁剪越界索引，并清掉随栏厚变化的悬停态。
+#[allow(unsafe_code)]
+unsafe fn clamp_bar_state(state: *mut WindowProcState) {
+    if state.is_null() {
+        return;
+    }
+    let mut bar = (*state)
+        .bar
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if bar.focus.is_some_and(|index| index >= bar.items.len()) {
+        bar.focus = None;
+    }
+    // 命中位置随栏厚 / DPI 变化失效，悬停态一并清掉，避免残留在错误项上。
+    bar.hover = None;
+}
+
+/// DPI 变化后按新边长重建图标缓存（项内容与顺序保持不变）。
+///
+/// `IconCache` 按边长选档，栏厚与 DPI 变化后必须重新挑选图标尺寸，否则会拉伸出模糊图标。
+#[allow(unsafe_code)]
+unsafe fn reload_bar_icons(hwnd: HWND, state: *mut WindowProcState) {
+    if state.is_null() {
+        return;
+    }
+    let mut rc = RECT::default();
+    let _ = GetClientRect(hwnd, &mut rc);
+    let metrics = BarMetrics::for_thickness(rc.bottom - rc.top, window_dpi(hwnd));
+    let items = {
+        let bar = (*state)
+            .bar
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        bar.items.clone()
+    };
+    let icons: Vec<Option<windows::Win32::UI::WindowsAndMessaging::HICON>> = {
+        let mut cache = (*state)
+            .icons
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        items
+            .iter()
+            .map(|item| {
+                item.icon
+                    .as_deref()
+                    .and_then(|path| cache.load(std::path::Path::new(path), metrics.icon))
+            })
+            .collect()
+    };
+    {
+        let mut bar = (*state)
+            .bar
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        bar.icons = icons;
+    }
+    clamp_bar_state(state);
+    // 焦点项名称未变，但索引与布局变了，重播一次让读屏拿到新几何下的项。
+    publish_bar_a11y(hwnd, state);
+    let _ = InvalidateRect(hwnd, None, true);
 }
 
 /// 占位块配色：按 key 稳定散列取一档，保证同一插件每次绘制同色。
@@ -1019,6 +1089,33 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             }
             LRESULT(0)
         }
+        WM_DPICHANGED => {
+            // DPI 变化：先按系统建议矩形重排（不建议自行推算，宏边框/工作区口径由系统给），
+            // 再按新 DPI 重建图标并通知编排层重算 appbar 厚度与占位。
+            // SAFETY: lparam 指向系统提供的 RECT（仅在本消息处理期间有效），按值拷出。
+            let suggested = unsafe { *(lparam.0 as *const RECT) };
+            // SAFETY: hwnd 有效；建议矩形来自系统，无需再校验范围。
+            unsafe {
+                let _ = SetWindowPos(
+                    hwnd,
+                    None,
+                    suggested.left,
+                    suggested.top,
+                    suggested.right - suggested.left,
+                    suggested.bottom - suggested.top,
+                    SWP_NOZORDER | SWP_NOACTIVATE,
+                );
+            }
+            let dpi = (wparam.0 & 0xFFFF) as u32;
+            if !state.is_null() {
+                // SAFETY: state 在 WM_NCDESTROY 前有效；重建只改写图标缓存与项状态。
+                unsafe {
+                    reload_bar_icons(hwnd, state);
+                    (*state).events.push(WindowEvent::MetricsChanged { dpi });
+                }
+            }
+            LRESULT(0)
+        }
         WM_DESTROY => {
             PostQuitMessage(0);
             LRESULT(0)
@@ -1187,6 +1284,66 @@ mod tests {
 
         // 清空图标列后不再命中。
         window.set_bar_items(&[])?;
+        Ok(())
+    }
+
+    #[test]
+    #[allow(unsafe_code)]
+    fn dpi_change_applies_suggested_rect_and_reloads_bar() -> Result<()> {
+        let _guard = crate::UI_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let theme = Theme::new(ThemeMode::Light, 0x0078D4);
+        let (window, events) =
+            Win32Window::create_with_events("DPI 变化", Rect::new(0, 0, 48, 160), &theme)?;
+        let items = vec![
+            BarItem::new("clock", "时钟", None).with_running(true),
+            BarItem::new("notes", "便签", None),
+        ];
+        window.set_bar_items(&items)?;
+
+        // 模拟系统在 150% 显示器上投递的 `WM_DPICHANGED`：wparam 低字为新 DPI，
+        // lparam 指向建议矩形（这里故意取负坐标，覆盖副屏在主屏左侧的情形）。
+        let suggested = RECT {
+            left: -480,
+            top: -20,
+            right: -408,
+            bottom: 400,
+        };
+        unsafe {
+            windows::Win32::UI::WindowsAndMessaging::SendMessageW(
+                window.hwnd(),
+                WM_DPICHANGED,
+                WPARAM(((150 << 16) | 150) as usize),
+                LPARAM(&suggested as *const RECT as isize),
+            );
+        }
+
+        // 窗口直接采用系统建议矩形（不自算，避免宏边框与工作区口径不一致）。
+        let bounds = window.bounds();
+        assert_eq!(
+            (bounds.x, bounds.y, bounds.w, bounds.h),
+            (-480, -20, 72, 420)
+        );
+        // 编排层据此重算 appbar 厚度与占位。
+        assert_eq!(
+            events.try_pop(),
+            Some(WindowEvent::MetricsChanged { dpi: 150 })
+        );
+
+        // 图标按新边长重建：项与图标槽位一一对应，悬停态随旧命中位置清空。
+        unsafe {
+            let state = GetWindowLongPtrW(window.hwnd(), GWLP_USERDATA) as *mut WindowProcState;
+            assert!(!state.is_null());
+            let bar = (*state)
+                .bar
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            assert_eq!(bar.items.len(), 2);
+            assert_eq!(bar.icons.len(), 2);
+            assert_eq!(bar.hover, None);
+        }
+        assert_eq!(events.try_pop(), None);
         Ok(())
     }
 

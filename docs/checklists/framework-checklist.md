@@ -474,8 +474,8 @@ E1 日志 ──> E3 结构化字段 ──> E4 性能埋点
 
 - [~] **I5.1** 多分辨率图标
   - 验收：100% / 150% / 200% 缩放下图标均无模糊。2026-12-31：`IconCache` 按 `BarMetrics.icon`（随 DPI 缩放）经 `LoadImageW(IMAGE_ICON, size, size, LR_LOADFROMFILE)` 从 `.ico` 内挑最接近的一档，天然多尺寸；非 `.ico` / 文件缺失 / 加载失败一并降级为按 key 稳定配色的占位块，不出现空洞。剩余：真机 100% / 150% / 200% 目视核验（仓库暂无图标资源，当前均为占位块渲染）
-- [ ] **I5.2** 缩放变化不重排错乱
-  - 验收：运行中修改缩放比例，布局自动适应，无错位（启动期已声明 Per-Monitor V2 DPI 感知、栏厚按 DPI 缩放、占位按工作区裁剪并采用系统返回矩形对齐；2026-12-31：图标列布局每帧按 `GetDpiForWindow` 现算（`BarLayout::new(count, thickness, dpi)`），缩放后客户区变化即触发重绘，无缓存错位；剩余：主栏 `WM_DPICHANGED` 运行中重定位、多显示器负坐标）
+- [~] **I5.2** 缩放变化不重排错乱
+  - 验收：运行中修改缩放比例，布局自动适应，无错位（启动期已声明 Per-Monitor V2 DPI 感知、栏厚按 DPI 缩放、占位按工作区裁剪并采用系统返回矩形对齐；2026-12-31：图标列布局每帧按 `GetDpiForWindow` 现算（`BarLayout::new(count, thickness, dpi)`），缩放后客户区变化即触发重绘，无缓存错位。运行中重定位已接通：`WM_DPICHANGED` 直接采用系统建议矩形重排窗口，按新 DPI 重新挑选图标档位重建图标缓存并清掉随栏厚失效的悬停态（焦点项保留、越界裁剪），再以 `WindowEvent::MetricsChanged{dpi}` 通知编排层；shell 按新 DPI 重算栏厚（`scale(BAR_THICKNESS, dpi)`）与右侧占位（`side_bar_bounds` 贴 `wa.x + wa.w`，副屏负坐标同样成立），同时刷新 appbar 占位与窗口矩形，不会留条状空隙或压住工作区。剩余：真机多显示器（含正负坐标混排、100%/150%/200% 跨屏拖动）目视核验）
 
 ---
 
