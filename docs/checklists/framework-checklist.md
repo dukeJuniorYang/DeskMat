@@ -371,7 +371,7 @@ E1 日志 ──> E3 结构化字段 ──> E4 性能埋点
 ### G3 契约测试（P5）
 
 - [~] **G3.1** 每个 trait 一套契约测试
-  - 验收：同一套契约测试能跑在真实实现与假实现上，两者行为一致（18 个 trait 均有接受 `&dyn Trait` 的契约函数，假实现全部跑通；平台真实实现目前仅复用 Surface / AppBarHost / ThemeSource 三套，其余真实实现随平台、UI、shell 落地后接入）
+  - 验收：同一套契约测试能跑在真实实现与假实现上，两者行为一致（18 个 trait 均有接受 `&dyn Trait` 的契约函数，假实现全部跑通；core 侧 `EventBus` / `MemoryAuthorizer` 已跑契约；平台 Win32 在 `tests/contract.rs` 已复用契约函数跑通 3 套——`Surface`、`AppBarHost`、`ThemeSource`；另 `UiDispatcher`、`SingleInstanceGuard`、`IntentForwarder` 已有平台实现但尚未接入对应契约函数；其余真实实现随平台、UI、shell 落地后接入）
 - [ ] **G3.2** 新实现自动继承
   - 验收：新增平台实现时，复用契约测试即可验证，无需重写（契约函数已按 trait 抽象；尚无常备的"实现即自动跑契约"的注册机制，留待 P5 工程化收口）
 
