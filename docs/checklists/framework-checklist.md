@@ -186,8 +186,10 @@ E1 日志 ──> E3 结构化字段 ──> E4 性能埋点
 
 - [~] **C6.1** 单插件失败不阻塞
   - 验收：注入一个清单非法的插件，其余插件正常加载，appbar 正常显示
+  - 落地：扫描层非法 JSON / 缺字段 / 目录名不一致 / engines 不兼容各自计入 `LoadFailure`，其余合法插件照常 loaded（loader 单测：1 合法 + 2 非法互不阻塞）；剩余：失败项在 appbar 侧的显示待 R2 界面接线
 - [~] **C6.2** 失败可定位
   - 验收：失败信息能直接指出是哪个插件、哪个字段、什么原因
+  - 落地：`LoadFailure` 携带 `source`（目录/标签）/ `plugin_id` / `issues` 逐项明细（缺哪个字段、版本不匹配含宿主与要求版本）；剩余：appbar 侧失败项定位展示待界面层
 
 ### C7 版本兼容矩阵（P4）
 
@@ -195,6 +197,7 @@ E1 日志 ──> E3 结构化字段 ──> E4 性能埋点
   - 验收：`docs/plugin-spec.md` 中有宿主版本与插件版本的兼容矩阵
 - [~] **C7.2** 不兼容有降级
   - 验收：插件要求更高宿主版本时，图标显示为禁用态并说明原因，而非直接消失
+  - 落地：core `CompatibilityStatus`（Compatible/HostTooOld/ManifestInvalid）+ `compatibility()` 纯函数 + `usable()` 可启用判定 + `reason()` 原因文案，含三态单测；剩余：shell 透传该状态与 appbar 禁用态图标/提示渲染待 R2 界面接线
 
 ---
 
