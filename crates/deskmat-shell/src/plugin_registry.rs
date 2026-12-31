@@ -278,7 +278,7 @@ impl PluginRegistry {
     /// 生成主栏图标列项（按扫描顺序 = 注册表插件顺序，I2.1 / I2.3）。
     ///
     /// 清单的 `icon` 是相对插件根的路径，这里解析为绝对路径交给平台层加载；
-    /// 空字段或非 `.ico` 路径由平台层降级为占位块，注册表不做格式判断。
+    /// 空字段或 `.ico` / `.png` 之外的格式由平台层降级为占位块，注册表不做格式判断。
     pub fn bar_items(&self, plugins_root: &Path) -> Vec<deskmat_core::bar::BarItem> {
         self.entries
             .iter()

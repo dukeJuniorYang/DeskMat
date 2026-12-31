@@ -659,7 +659,8 @@ unsafe fn bar_layout(hwnd: HWND, state: *mut WindowProcState) -> Option<BarLayou
 
 /// 绘制主栏图标列：悬停底色、图标（或占位块）、运行指示条、键盘焦点环。
 ///
-/// 只绘制完整落在栏厚内的项；折叠进"更多"层的项（B2 溢出层后置）暂不绘制。
+/// 按当前页码的页内单元逐格绘制；页内最后一个单元可能是「更多」入口（三个小方块），
+/// 点击它翻页而不是激活插件。
 #[allow(unsafe_code)]
 unsafe fn paint_bar_items(hdc: HDC, hwnd: HWND, state: *mut WindowProcState) {
     let Some(layout) = bar_layout(hwnd, state) else {
