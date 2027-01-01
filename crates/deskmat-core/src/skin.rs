@@ -140,6 +140,36 @@ fn blend(base: u32, over: u32, alpha: u8) -> u32 {
     (mix(16) << 16) | (mix(8) << 8) | mix(0)
 }
 
+/// 禁用态图标/占位块叠回栏体底色时不透明度（96 DPI 下 0x66 ≈ 40%）。
+///
+/// 与 Win11 的禁用控件同量级：形状仍可辨，但明显「退到背景里」，
+/// 与可点击项的饱和观感拉开差距；悬停胶囊同样不画（见平台层 `paint_bar_items`）。
+pub const DISABLED_ALPHA: u8 = 0x66;
+
+/// 把 `over` 按 `alpha` 混到 `base` 上，等价于 [`BarSkin`] 内部的半透明折算。
+///
+/// GDI 不吃 alpha，平台层因此把「半透明叠色」预先折成实色再填充；
+/// 这个入口对外暴露同一套折算，避免平台层自己写一遍混合公式。
+pub fn blend_onto(base: u32, over: u32, alpha: u8) -> u32 {
+    blend(base, over, alpha)
+}
+
+/// 去饱和：按 [`luminance`] 求灰度并写回 RGB 三通道（保留色相空间以外的明度差）。
+///
+/// 禁用项的图标本身是彩色资源，GDI 的 `DrawIconEx` 没有「灰度绘制」开关，
+/// 因此平台层先画进 32bpp DIB，再逐像素调用本函数降饱和，最后与栏体底色混合。
+pub fn desaturate(color: u32) -> u32 {
+    let gray = luminance(color) & 0xFF;
+    (gray << 16) | (gray << 8) | gray
+}
+
+/// 禁用态实色：先把 `over` 去饱和，再按 [`DISABLED_ALPHA`] 混到栏体底色 `surface` 上。
+///
+/// 结果是不透明的，可直接交给 GDI 填充；用于图标、占位块两层色块与徽标文字。
+pub fn disabled_solid(over: u32, surface: u32) -> u32 {
+    blend(surface, desaturate(over), DISABLED_ALPHA)
+}
+
 /// 强调色兜底：主题强调色为 0（读不到）时退回品牌蓝。
 fn accent_or(accent: u32, fallback: u32) -> u32 {
     if accent & 0x00FF_FFFF == 0 {
@@ -257,5 +287,61 @@ mod tests {
         // 中值混合落在两色之间。
         let mid = blend(0x00_00_00, 0xFF_FF_FF, 128);
         assert!((0x7E..=0x81).contains(&((mid >> 16) & 0xFF)));
+    }
+
+    #[test]
+    fn desaturate_flattens_channels_keeping_luminance() {
+        let brand = 0x00_78_D4;
+        let gray = desaturate(brand);
+        let r = (gray >> 16) & 0xFF;
+        let g = (gray >> 8) & 0xFF;
+        let b = gray & 0xFF;
+        assert_eq!(r, g, "去饱和后三通道相等");
+        assert_eq!(g, b);
+        assert!(
+            (i64::from(r) - i64::from(luminance(brand))).abs() <= 2,
+            "灰度应保留原色亮度"
+        );
+        // 已经是灰阶的颜色不变。
+        assert_eq!(desaturate(0x80_80_80), 0x80_80_80);
+    }
+
+    #[test]
+    fn disabled_solid_fades_toward_surface() {
+        let light = light();
+        let brand = 0x00_78_D4;
+        let faded = disabled_solid(brand, light.surface);
+        let surface_lum = i64::from(luminance(light.surface));
+        let brand_gap = (i64::from(luminance(brand)) - surface_lum).abs();
+        let faded_gap = (i64::from(luminance(faded)) - surface_lum).abs();
+        assert!(
+            faded_gap < brand_gap / 2,
+            "禁用色必须明显靠向栏体底色（{faded_gap} vs {brand_gap}）"
+        );
+        assert!(
+            !light.is_opaque(),
+            "浅色栏体仍是半透，禁用以外的观感不受影响"
+        );
+
+        // 深色主题同样靠向底色，而不是一律变亮或变暗。
+        let dark = dark();
+        let faded_dark = disabled_solid(brand, dark.surface);
+        let dark_gap = (i64::from(luminance(dark.surface)) - i64::from(luminance(brand))).abs();
+        let faded_dark_gap =
+            (i64::from(luminance(faded_dark)) - i64::from(luminance(dark.surface))).abs();
+        assert!(faded_dark_gap < dark_gap / 2);
+    }
+
+    #[test]
+    fn blend_onto_matches_skin_internal_blend() {
+        let light = light();
+        assert_eq!(
+            blend_onto(light.surface, light.hover, light.hover_alpha),
+            light.hover_solid()
+        );
+        assert_eq!(
+            blend_onto(light.surface, light.pressed, light.pressed_alpha),
+            light.pressed_solid()
+        );
     }
 }

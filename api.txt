@@ -215,6 +215,7 @@ pub const deskmat_core::plugin::PLUGIN_API_VERSION: &str
 pub const deskmat_core::plugin::STORAGE_QUOTA_BYTES: u64
 pub const deskmat_core::shutdown::SHUTDOWN_ACTION_TIMEOUT: core::time::Duration
 pub const deskmat_core::single_instance::FORWARD_TIMEOUT: core::time::Duration
+pub const deskmat_core::skin::DISABLED_ALPHA: u8
 pub const deskmat_core::theme::Theme::DARK: Self
 pub const deskmat_core::tray::TOOLTIP_MAX_CHARS: usize
 pub const fn deskmat_core::request::RequestId::as_u64(self) -> u64
@@ -1224,6 +1225,9 @@ pub fn deskmat_core::skin::BarSkin::is_opaque(self) -> bool
 pub fn deskmat_core::skin::BarSkin::is_opaque(self) -> bool
 pub fn deskmat_core::skin::BarSkin::pressed_solid(self) -> u32
 pub fn deskmat_core::skin::BarSkin::pressed_solid(self) -> u32
+pub fn deskmat_core::skin::blend_onto(u32, u32, u8) -> u32
+pub fn deskmat_core::skin::desaturate(u32) -> u32
+pub fn deskmat_core::skin::disabled_solid(u32, u32) -> u32
 pub fn deskmat_core::skin::luminance(u32) -> u32
 pub fn deskmat_core::startup::StartupOutcome::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 pub fn deskmat_core::startup::StartupOutcome::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result

@@ -15,8 +15,10 @@ use std::thread::ThreadId;
 use windows::core::{w, Interface, PCWSTR};
 use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
-    BeginPaint, ClientToScreen, CreateRoundRectRgn, CreateSolidBrush, DeleteObject, EndPaint,
-    FillRect, FillRgn, InvalidateRect, HDC, HGDIOBJ, PAINTSTRUCT,
+    BeginPaint, BitBlt, ClientToScreen, CreateCompatibleDC, CreateDIBSection, CreateRoundRectRgn,
+    CreateSolidBrush, DeleteDC, DeleteObject, EndPaint, FillRect, FillRgn, GetDC, InvalidateRect,
+    ReleaseDC, SelectObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, HDC, HGDIOBJ,
+    PAINTSTRUCT, SRCCOPY,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Accessibility::{IAccessible, LresultFromObject, NotifyWinEvent};
@@ -30,11 +32,11 @@ use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DrawIconEx, GetClientRect, GetWindowLongPtrW,
     GetWindowRect, KillTimer, LoadCursorW, PostQuitMessage, RegisterClassExW, SetTimer,
     SetWindowLongPtrW, SetWindowPos, ShowWindow, DI_NORMAL, EVENT_OBJECT_FOCUS,
-    EVENT_OBJECT_NAMECHANGE, EVENT_OBJECT_STATECHANGE, GWLP_USERDATA, IDC_ARROW, OBJID_CLIENT,
-    SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE, SW_SHOWNA, WINDOW_EX_STYLE, WINDOW_STYLE,
-    WM_APP, WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND, WM_GETOBJECT, WM_KEYDOWN, WM_KILLFOCUS,
-    WM_LBUTTONUP, WM_MOUSEMOVE, WM_NCDESTROY, WM_PAINT, WM_RBUTTONUP, WM_SETFOCUS, WM_TIMER,
-    WNDCLASSEXW,
+    EVENT_OBJECT_NAMECHANGE, EVENT_OBJECT_STATECHANGE, GWLP_USERDATA, HICON, IDC_ARROW,
+    OBJID_CLIENT, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE, SW_SHOWNA, WINDOW_EX_STYLE,
+    WINDOW_STYLE, WM_APP, WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND, WM_GETOBJECT, WM_KEYDOWN,
+    WM_KILLFOCUS, WM_LBUTTONUP, WM_MOUSEMOVE, WM_NCDESTROY, WM_PAINT, WM_RBUTTONUP, WM_SETFOCUS,
+    WM_TIMER, WNDCLASSEXW,
 };
 
 use crate::a11y::{A11yChild, A11yCommand, A11yShared, A11ySnapshot, BarAccessible};
@@ -74,6 +76,8 @@ const EX_STYLE: WINDOW_EX_STYLE = WINDOW_EX_STYLE(
 struct BarTokens {
     /// 栏体兜底纯色（背景快照不可用时填这条）。
     surface: COLORREF,
+    /// 同一栏体基色的 `0xRRGGBB` 形式：禁用态折算按 RGB 通道混色，需要非 COLORREF 的值。
+    surface_rgb: u32,
     /// 图标占位块文字 / 「更多」省略号。
     foreground: COLORREF,
     /// 悬停胶囊（已叠成实色）。
@@ -96,6 +100,7 @@ impl BarTokens {
         let skin = BarSkin::for_theme(theme);
         Self {
             surface: rgb(skin.surface),
+            surface_rgb: skin.surface,
             foreground: rgb(skin.foreground),
             hover: rgb(skin.hover_solid()),
             pressed: rgb(skin.pressed_solid()),
@@ -764,11 +769,12 @@ const PLACEHOLDER_COLORS: [u32; 8] = [
 ];
 
 /// 按 key 取占位块底色。
-fn placeholder_color(key: &str) -> COLORREF {
+/// 占位块的确定性配色（`0xRRGGBB`，绘制与禁用态折算共用）。
+fn placeholder_rgb(key: &str) -> u32 {
     let hash = key.bytes().fold(0u32, |acc, byte| {
         acc.wrapping_mul(31).wrapping_add(byte as u32)
     });
-    rgb(PLACEHOLDER_COLORS[(hash as usize) % PLACEHOLDER_COLORS.len()])
+    PLACEHOLDER_COLORS[(hash as usize) % PLACEHOLDER_COLORS.len()]
 }
 
 /// 用临时刷子填充矩形；刷子用完立即删除。
@@ -859,10 +865,11 @@ unsafe fn paint_bar_items(hdc: HDC, hwnd: HWND, state: *mut WindowProcState) {
                     continue;
                 };
                 if item.enabled && bar.hover == Some(slot) {
+                    // 禁用项不画悬停胶囊：它本来就不能点，不该给出可点反馈。
                     fill_round(hdc, &hover_rect, radius, tokens.hover);
                 }
                 match bar.icons.get(*index).copied().flatten() {
-                    Some(icon) => {
+                    Some(icon) if item.enabled => {
                         let _ = DrawIconEx(
                             hdc,
                             icon_rect.x,
@@ -875,18 +882,30 @@ unsafe fn paint_bar_items(hdc: HDC, hwnd: HWND, state: *mut WindowProcState) {
                             DI_NORMAL,
                         );
                     }
+                    Some(icon) => {
+                        // 禁用态图标：`DrawIconEx` 没有灰度/透明度开关，先画进 32bpp DIB，
+                        // 逐像素去饱和再混回栏体底色，最后整块 BitBlt 上来。
+                        if !draw_disabled_icon(hdc, hwnd, icon, icon_rect, tokens.surface_rgb) {
+                            paint_placeholder(
+                                hdc,
+                                icon_rect,
+                                radius,
+                                &item.key,
+                                tokens.surface_rgb,
+                                true,
+                            );
+                        }
+                    }
                     None => {
                         // 无效 / 未提供图标：画确定性配色的占位块，避免出现空洞。
-                        let tile_rc = to_rect(icon_rect);
-                        fill_round(hdc, &tile_rc, radius, placeholder_color(&item.key));
-                        let inset = (icon_side / 4).max(1);
-                        let inner = RECT {
-                            left: tile_rc.left + inset,
-                            top: tile_rc.top + inset,
-                            right: tile_rc.right - inset,
-                            bottom: tile_rc.bottom - inset,
-                        };
-                        fill_round(hdc, &inner, radius, rgb(0xFF_FFFF));
+                        paint_placeholder(
+                            hdc,
+                            icon_rect,
+                            radius,
+                            &item.key,
+                            tokens.surface_rgb,
+                            !item.enabled,
+                        );
                     }
                 }
                 if item.running {
@@ -936,6 +955,104 @@ fn to_rect(rect: Rect) -> RECT {
         right: rect.x + rect.w,
         bottom: rect.y + rect.h,
     }
+}
+
+/// 画图标占位块：外层确定性配色圆角方块 + 内侧白色圆角块。
+///
+/// `disabled` 为真时两层都先经 [`deskmat_core::skin::disabled_solid`] 去饱和并混回栏体底色，
+/// 与禁用态图标的观感保持一致（不代表「空图标」，只代表「不可点」）。
+#[allow(unsafe_code)]
+unsafe fn paint_placeholder(
+    hdc: HDC,
+    icon_rect: Rect,
+    radius: i32,
+    key: &str,
+    surface: u32,
+    disabled: bool,
+) {
+    let base = placeholder_rgb(key);
+    let outer = if disabled {
+        deskmat_core::skin::disabled_solid(base, surface)
+    } else {
+        base
+    };
+    let inner = if disabled {
+        deskmat_core::skin::disabled_solid(0xFF_FFFF, surface)
+    } else {
+        0xFF_FFFF
+    };
+    let tile_rc = to_rect(icon_rect);
+    fill_round(hdc, &tile_rc, radius, rgb(outer));
+    let inset = (icon_rect.w.min(icon_rect.h) / 4).max(1);
+    let inner_rc = RECT {
+        left: tile_rc.left + inset,
+        top: tile_rc.top + inset,
+        right: tile_rc.right - inset,
+        bottom: tile_rc.bottom - inset,
+    };
+    fill_round(hdc, &inner_rc, radius, rgb(inner));
+}
+
+/// 画「禁用态」图标：降饱和 + 按 [`deskmat_core::skin::DISABLED_ALPHA`] 混回栏体底色。
+///
+/// GDI 的 `DrawIconEx` 既没有灰度模式也不吃 alpha，因此先画进一张同尺寸的 32bpp DIB
+/// （底色先铺 `surface`，图标外的透明区因此保持「没有图标」的观感），逐像素折算成
+/// 不透明色，再整块 `BitBlt` 到目标 DC。DIB 或位图建不出来时返回 `false`，
+/// 由调用方退回灰化占位块——宁可降级也不画出彩色图标。
+#[allow(unsafe_code)]
+unsafe fn draw_disabled_icon(hdc: HDC, hwnd: HWND, icon: HICON, rect: Rect, surface: u32) -> bool {
+    let width = rect.w;
+    let height = rect.h;
+    if width <= 0 || height <= 0 {
+        return false;
+    }
+    let screen = GetDC(hwnd);
+    let dc = CreateCompatibleDC(screen);
+    let info = BITMAPINFO {
+        bmiHeader: BITMAPINFOHEADER {
+            biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: width,
+            biHeight: -height,
+            biPlanes: 1,
+            biBitCount: 32,
+            biCompression: BI_RGB.0,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let mut raw: *mut core::ffi::c_void = std::ptr::null_mut();
+    let Ok(bitmap) = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &mut raw, None, 0) else {
+        let _ = DeleteDC(dc);
+        ReleaseDC(hwnd, screen);
+        return false;
+    };
+    SelectObject(dc, HGDIOBJ(bitmap.0));
+
+    let background = RECT {
+        left: 0,
+        top: 0,
+        right: width,
+        bottom: height,
+    };
+    fill(dc, &background, rgb(surface));
+    let _ = DrawIconEx(dc, 0, 0, icon, width, height, 0, None, DI_NORMAL);
+
+    // SAFETY: `raw` 指向刚建的 DIB 像素区，长度恰为 width*height*4（32bpp 自上而下）。
+    let pixels = std::slice::from_raw_parts_mut(raw as *mut u8, (width * height * 4) as usize);
+    for pixel in pixels.as_chunks_mut::<4>().0 {
+        let color = (u32::from(pixel[2]) << 16) | (u32::from(pixel[1]) << 8) | u32::from(pixel[0]);
+        let faded = deskmat_core::skin::disabled_solid(color, surface);
+        pixel[0] = (faded & 0xFF) as u8;
+        pixel[1] = ((faded >> 8) & 0xFF) as u8;
+        pixel[2] = ((faded >> 16) & 0xFF) as u8;
+        pixel[3] = 0xFF;
+    }
+
+    let copied = BitBlt(hdc, rect.x, rect.y, width, height, dc, 0, 0, SRCCOPY).is_ok();
+    let _ = DeleteObject(HGDIOBJ(bitmap.0));
+    let _ = DeleteDC(dc);
+    ReleaseDC(hwnd, screen);
+    copied
 }
 
 /// 画圆角实心矩形（悬停胶囊 / 指示条 / 占位块）。
@@ -2417,6 +2534,88 @@ mod tests {
             indicator2.y + indicator2.h / 2,
         );
         assert_eq!((r, g, b), (0xF3, 0xF3, 0xF3), "未运行项不应有指示条");
+        Ok(())
+    }
+
+    #[test]
+    #[allow(unsafe_code)]
+    fn painted_bar_greys_out_disabled_item_and_skips_hover() -> Result<()> {
+        let _guard = crate::UI_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let theme = Theme::new(ThemeMode::Light, 0x0078D4);
+        let (window, _events) =
+            Win32Window::create_with_events("禁用态校验", Rect::new(-400, -400, 72, 300), &theme)?;
+        // 两项都不提供图标：占位块的两层色块最能体现「灰化」前后的差别。
+        let items = vec![
+            BarItem::new("live", "可用项", None),
+            BarItem::new("dead", "禁用项", None).with_enabled(false),
+        ];
+        window.set_bar_items(&items)?;
+
+        // SAFETY: 窗口刚创建，USERDATA 指向存活的状态。
+        let state =
+            unsafe { GetWindowLongPtrW(window.hwnd(), GWLP_USERDATA) as *mut WindowProcState };
+        assert!(!state.is_null());
+        let layout = unsafe { bar_layout(window.hwnd(), state) }
+            .ok_or_else(|| Error::InvalidState("取不到栏布局".into()))?;
+        let live_slot = layout
+            .tile_rect(0, 0)
+            .ok_or_else(|| Error::InvalidState("缺第 0 格".into()))?;
+        let dead_slot = layout
+            .tile_rect(0, 1)
+            .ok_or_else(|| Error::InvalidState("缺第 1 格".into()))?;
+
+        // 把悬停落在**禁用**格上：禁用项不该给它画胶囊。
+        unsafe {
+            let mut bar = (*state)
+                .bar
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            bar.hover = Some(1);
+        }
+
+        let pixels = unsafe { render_bar_pixels(window.hwnd(), state, 72, 300) };
+        let tokens = BarTokens::for_theme(&theme);
+        let surface = (
+            ((tokens.surface_rgb >> 16) & 0xFF) as u8,
+            ((tokens.surface_rgb >> 8) & 0xFF) as u8,
+            (tokens.surface_rgb & 0xFF) as u8,
+        );
+
+        // 占位块中心落在内侧白块上：可用项仍是纯白，禁用项必须被灰化。
+        let live_icon = layout.icon_rect(live_slot);
+        let dead_icon = layout.icon_rect(dead_slot);
+        let live = pixel_at(
+            &pixels,
+            72,
+            live_icon.x + live_icon.w / 2,
+            live_icon.y + live_icon.h / 2,
+        );
+        let dead = pixel_at(
+            &pixels,
+            72,
+            dead_icon.x + dead_icon.w / 2,
+            dead_icon.y + dead_icon.h / 2,
+        );
+        assert_eq!(live, (0xFF, 0xFF, 0xFF), "可用项的占位内块应仍是纯白");
+        assert_ne!(dead, (0xFF, 0xFF, 0xFF), "禁用项的内块必须被灰化");
+
+        // 与栏体基色的亮度差：禁用项要明显靠向底色，而不是只暗一点。
+        let to_rgb =
+            |p: (u8, u8, u8)| (u32::from(p.0) << 16) | (u32::from(p.1) << 8) | u32::from(p.2);
+        let surface_lum = i64::from(deskmat_core::skin::luminance(tokens.surface_rgb));
+        let live_gap = (i64::from(deskmat_core::skin::luminance(to_rgb(live))) - surface_lum).abs();
+        let dead_gap = (i64::from(deskmat_core::skin::luminance(to_rgb(dead))) - surface_lum).abs();
+        assert!(
+            dead_gap * 2 < live_gap,
+            "禁用项与底色的亮度差应不到可用项的一半（{dead_gap} vs {live_gap}）"
+        );
+
+        // 悬停胶囊不画：禁用格的内缩左边缘应是栏体基色本身。
+        let hover = layout.hover_rect(dead_slot);
+        let hovered = pixel_at(&pixels, 72, hover.x + 1, hover.y + hover.h / 2);
+        assert_eq!(hovered, surface, "禁用项的悬停位置不应出现胶囊底色");
         Ok(())
     }
 }
