@@ -61,6 +61,7 @@ pub mod log;
 pub mod permission;
 pub mod plugin;
 pub mod request;
+pub mod reserve;
 pub mod scheduler;
 pub mod shutdown;
 pub mod single_instance;
@@ -102,6 +103,7 @@ pub use permission::{
     PermissionState, PromptDecision,
 };
 pub use request::{Request, RequestCode, RequestId, Response};
+pub use reserve::{edge_strip, same_rect, shrink_to_thickness};
 pub use scheduler::{ScheduledJob, Scheduler, TaskId};
 pub use shutdown::{
     ShutdownAction, ShutdownController, ShutdownOutcome, ShutdownRecord, ShutdownStatus,

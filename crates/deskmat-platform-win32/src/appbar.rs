@@ -2,14 +2,15 @@
 //!
 //! 对应 [`deskmat_core::appbar::AppBarHost`]。
 
-use crate::dpi::work_area;
+use crate::dpi::screen_area;
 use deskmat_core::appbar::AppBarHost;
 use deskmat_core::error::{Error, Result};
+use deskmat_core::reserve::{edge_strip, same_rect, shrink_to_thickness};
 use deskmat_core::types::{Edge, Rect};
 use std::thread::ThreadId;
 use windows::Win32::Foundation::{HWND, LPARAM, RECT};
 use windows::Win32::UI::Shell::{
-    SHAppBarMessage, ABE_BOTTOM, ABE_LEFT, ABE_RIGHT, ABE_TOP, ABM_NEW, ABM_REMOVE,
+    SHAppBarMessage, ABE_BOTTOM, ABE_LEFT, ABE_RIGHT, ABE_TOP, ABM_NEW, ABM_QUERYPOS, ABM_REMOVE,
     ABM_SETAUTOHIDEBAR, ABM_SETPOS, APPBARDATA,
 };
 use windows::Win32::UI::WindowsAndMessaging::WM_APP;
@@ -28,6 +29,8 @@ pub struct Win32AppBar {
     thickness: i32,
     /// 系统在 `ABM_SETPOS` 后返回（调整后）的占位矩形，供窗口定位对齐。
     registered_rect: Option<Rect>,
+    /// 上一次真正提交给系统的矩形（`ABM_SETPOS` 幂等去重）。
+    last_submitted: Option<(Edge, Rect)>,
     /// 创建本对象的线程，即唯一允许操作它的 UI 线程。
     ui_thread: ThreadId,
 }
@@ -42,6 +45,7 @@ impl Win32AppBar {
             edge: None,
             thickness: 0,
             registered_rect: None,
+            last_submitted: None,
             ui_thread: std::thread::current().id(),
         }
     }
@@ -62,41 +66,50 @@ impl Win32AppBar {
         }
     }
 
-    /// 当前占位矩形，纵向沿工作区裁剪，不压任务栏。
-    fn compute_rect(edge: Edge, thickness: i32, wa: &Rect) -> RECT {
-        let right = wa.x + wa.w;
-        let bottom = wa.y + wa.h;
-        match edge {
-            Edge::Left => RECT {
-                left: wa.x,
-                top: wa.y,
-                right: wa.x + thickness,
-                bottom,
-            },
-            Edge::Top => RECT {
-                left: wa.x,
-                top: wa.y,
-                right,
-                bottom: wa.y + thickness,
-            },
-            Edge::Right => RECT {
-                left: right - thickness,
-                top: wa.y,
-                right,
-                bottom,
-            },
-            Edge::Bottom => RECT {
-                left: wa.x,
-                top: bottom - thickness,
-                right,
-                bottom,
-            },
-        }
-    }
-
     /// 系统返回（调整后）的占位矩形；未注册时为 `None`。
     pub fn registered_rect(&self) -> Option<Rect> {
         self.registered_rect
+    }
+
+    /// 走标准三段式向系统提交占位：整条边带 → `ABM_QUERYPOS` 协商 → 收缩厚度 → `ABM_SETPOS`。
+    ///
+    /// 返回「实际提交的矩形」与「系统回填的矩形」两者，前者用于 `SETPOS` 幂等去重，
+    /// 后者用于窗口定位（系统可能因其它 AppBar / 任务栏而再调整一次）。
+    ///
+    /// # Safety
+    ///
+    /// `abd.hWnd` 必须是本对象持有的有效窗口句柄，且调用发生在 UI 线程。
+    #[allow(unsafe_code)]
+    unsafe fn submit_reserve(
+        abd: &mut APPBARDATA,
+        edge: Edge,
+        thickness: i32,
+        candidate: Rect,
+    ) -> Result<Negotiated> {
+        abd.uEdge = to_abe(edge);
+        abd.rc = to_rect(candidate);
+        // SAFETY: abd 已按调用方要求初始化；QUERYPOS 只读 hWnd/uEdge/rc。
+        unsafe {
+            if SHAppBarMessage(ABM_QUERYPOS, abd) == 0 {
+                return Err(Error::Platform(
+                    "SHAppBarMessage(ABM_QUERYPOS) 返回 0，无法与任务栏协商".into(),
+                ));
+            }
+        }
+        // 系统把任务栏与其它 AppBar 已占的边扣掉后回填 rc，我们只在本边收缩自己的厚度。
+        let available = from_rect(abd.rc);
+        let submitted = shrink_to_thickness(edge, thickness, available);
+        abd.rc = to_rect(submitted);
+        // SAFETY: 同上，SETPOS 使用已收缩的 rc。
+        unsafe {
+            if SHAppBarMessage(ABM_SETPOS, abd) == 0 {
+                return Err(Error::Platform("SHAppBarMessage(ABM_SETPOS) 失败".into()));
+            }
+        }
+        Ok(Negotiated {
+            submitted,
+            applied: from_rect(abd.rc),
+        })
     }
 }
 
@@ -108,6 +121,30 @@ fn to_abe(edge: Edge) -> u32 {
         Edge::Right => ABE_RIGHT,
         Edge::Bottom => ABE_BOTTOM,
     }
+}
+
+/// 一次占位协商的结果：实际提交的矩形与系统回填的矩形。
+#[derive(Debug, Clone, Copy)]
+struct Negotiated {
+    /// 收缩厚度后真正交给 `ABM_SETPOS` 的矩形（幂等比较用）。
+    submitted: Rect,
+    /// 系统在 `ABM_SETPOS` 后回填的最终矩形（窗口定位用）。
+    applied: Rect,
+}
+
+/// 领域矩形 → Win32 `RECT`。
+fn to_rect(rect: Rect) -> RECT {
+    RECT {
+        left: rect.x,
+        top: rect.y,
+        right: rect.x + rect.w,
+        bottom: rect.y + rect.h,
+    }
+}
+
+/// Win32 `RECT` → 领域矩形。
+fn from_rect(rc: RECT) -> Rect {
+    Rect::new(rc.left, rc.top, rc.right - rc.left, rc.bottom - rc.top)
 }
 
 #[allow(unsafe_code)]
@@ -123,7 +160,9 @@ impl AppBarHost for Win32AppBar {
             )));
         }
 
-        let wa = work_area()?;
+        // 以**整屏**为基准声明意图：先把这条边整条铺满，再由系统协商可用区域。
+        // 用工作区当基准会把自己已经占掉的那块再算一遍，越改越窄。
+        let screen = screen_area()?;
 
         // SAFETY: abd 已完整初始化，cbSize 为正确的大小，
         // hWnd 是有效窗口句柄（由构造函数保证）。
@@ -141,25 +180,19 @@ impl AppBarHost for Win32AppBar {
                 ));
             }
 
-            abd.uEdge = to_abe(edge);
-            abd.rc = Self::compute_rect(edge, thickness, &wa);
+            let candidate = edge_strip(edge, thickness, screen);
+            let negotiated = match Self::submit_reserve(&mut abd, edge, thickness, candidate) {
+                Ok(negotiated) => negotiated,
+                Err(err) => {
+                    // 注册成功但占位失败：回滚以免留下僵尸保留区。
+                    let _ = SHAppBarMessage(ABM_REMOVE, &mut abd);
+                    return Err(err);
+                }
+            };
 
-            if SHAppBarMessage(ABM_SETPOS, &mut abd) == 0 {
-                // 注册成功但设置位置失败，回滚以免留下僵尸占位。
-                let _ = SHAppBarMessage(ABM_REMOVE, &mut abd);
-                return Err(Error::Platform(
-                    "SHAppBarMessage(ABM_SETPOS) 返回 0，设置位置失败".into(),
-                ));
-            }
-
-            // 系统在 abd.rc 中回填调整后的矩形；窗口定位必须以此为准，避免
-            // 自算矩形与系统保留区口径不一致。
-            self.registered_rect = Some(Rect::new(
-                abd.rc.left,
-                abd.rc.top,
-                abd.rc.right - abd.rc.left,
-                abd.rc.bottom - abd.rc.top,
-            ));
+            // 窗口定位必须用系统回填矩形，避免自算矩形与保留区口径不一致。
+            self.registered_rect = Some(negotiated.applied);
+            self.last_submitted = Some((edge, negotiated.submitted));
         }
 
         self.registered = true;
@@ -188,6 +221,7 @@ impl AppBarHost for Win32AppBar {
         self.registered = false;
         self.edge = None;
         self.registered_rect = None;
+        self.last_submitted = None;
         Ok(())
     }
 
@@ -197,25 +231,31 @@ impl AppBarHost for Win32AppBar {
             return Err(Error::InvalidState("appbar 尚未注册，无法设置位置".into()));
         };
 
+        // 幂等去重：矩形没变就不重发 `ABM_SETPOS`。每次 SETPOS 系统都会向所有 AppBar 与
+        // 桌面窗口广播位置变化，重复调用等于反复「让整个桌面重排一次」。
+        if let Some((last_edge, last_rect)) = self.last_submitted {
+            if last_edge == edge && same_rect(last_rect, bounds) {
+                return Ok(());
+            }
+        }
+
+        let thickness = match edge {
+            Edge::Left | Edge::Right => bounds.w,
+            Edge::Top | Edge::Bottom => bounds.h,
+        };
+
         // SAFETY: 同 register。
         unsafe {
             let mut abd = APPBARDATA {
                 cbSize: std::mem::size_of::<APPBARDATA>() as u32,
                 hWnd: self.hwnd,
-                uEdge: to_abe(edge),
-                rc: RECT {
-                    left: bounds.x,
-                    top: bounds.y,
-                    right: bounds.x + bounds.w,
-                    bottom: bounds.y + bounds.h,
-                },
                 ..Default::default()
             };
-            if SHAppBarMessage(ABM_SETPOS, &mut abd) == 0 {
-                return Err(Error::Platform("SHAppBarMessage(ABM_SETPOS) 失败".into()));
-            }
+            let negotiated = Self::submit_reserve(&mut abd, edge, thickness, bounds)?;
+            self.registered_rect = Some(negotiated.applied);
+            self.last_submitted = Some((edge, negotiated.submitted));
+            self.thickness = thickness;
         }
-        self.registered_rect = Some(bounds);
         Ok(())
     }
 
@@ -257,30 +297,5 @@ impl Drop for Win32AppBar {
     fn drop(&mut self) {
         // 兜底：即使调用方忘记 unregister，也不留下僵尸占位。
         let _ = self.unregister();
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn right_edge_rect_fits_work_area() {
-        let wa = Rect::new(10, 20, 1504, 1003);
-        let rc = Win32AppBar::compute_rect(Edge::Right, 72, &wa);
-        assert_eq!(rc.left, 1442);
-        assert_eq!(rc.right, 1514);
-        assert_eq!(rc.top, 20);
-        assert_eq!(rc.bottom, 1023);
-    }
-
-    #[test]
-    fn left_edge_rect_fits_work_area() {
-        let wa = Rect::new(10, 20, 1504, 1003);
-        let rc = Win32AppBar::compute_rect(Edge::Left, 72, &wa);
-        assert_eq!(rc.left, 10);
-        assert_eq!(rc.right, 82);
-        assert_eq!(rc.top, 20);
-        assert_eq!(rc.bottom, 1023);
     }
 }

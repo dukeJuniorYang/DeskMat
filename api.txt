@@ -1024,6 +1024,7 @@ pub fn deskmat_core::dispatch::UiDispatcher::is_ui_thread(&self) -> bool
 pub fn deskmat_core::dispatch::UiDispatcher::post(&self, deskmat_core::dispatch::UiJob) -> deskmat_core::error::Result<()>
 pub fn deskmat_core::dispatch::UiHost::appbar_mut(&mut self, deskmat_core::dispatch::AppBarId) -> core::option::Option<&mut (dyn deskmat_core::appbar::AppBarHost + 'static)>
 pub fn deskmat_core::dispatch::UiHost::surface_mut(&mut self, deskmat_core::dispatch::SurfaceId) -> core::option::Option<&mut (dyn deskmat_core::surface::Surface + 'static)>
+pub fn deskmat_core::edge_strip(deskmat_core::types::Edge, i32, deskmat_core::types::Rect) -> deskmat_core::types::Rect
 pub fn deskmat_core::is_sensitive_key(&str) -> bool
 pub fn deskmat_core::lifecycle::AppState::as_str(self) -> &'static str
 pub fn deskmat_core::lifecycle::AppState::as_str(self) -> &'static str
@@ -1178,11 +1179,16 @@ pub fn deskmat_core::request::Response<Resp>::into_payload(self) -> core::result
 pub fn deskmat_core::request::Response<Resp>::into_payload(self) -> core::result::Result<Resp, deskmat_core::request::RequestCode>
 pub fn deskmat_core::request::Response<Resp>::is_ok(&self) -> bool
 pub fn deskmat_core::request::Response<Resp>::is_ok(&self) -> bool
+pub fn deskmat_core::reserve::edge_strip(deskmat_core::types::Edge, i32, deskmat_core::types::Rect) -> deskmat_core::types::Rect
+pub fn deskmat_core::reserve::same_rect(deskmat_core::types::Rect, deskmat_core::types::Rect) -> bool
+pub fn deskmat_core::reserve::shrink_to_thickness(deskmat_core::types::Edge, i32, deskmat_core::types::Rect) -> deskmat_core::types::Rect
 pub fn deskmat_core::run_plan(alloc::vec::Vec<deskmat_core::startup::StartupStep>) -> deskmat_core::startup::StartupOutcome
+pub fn deskmat_core::same_rect(deskmat_core::types::Rect, deskmat_core::types::Rect) -> bool
 pub fn deskmat_core::scheduler::Scheduler::cancel(&mut self, deskmat_core::scheduler::TaskId) -> deskmat_core::error::Result<()>
 pub fn deskmat_core::scheduler::Scheduler::register(&mut self, core::time::Duration, deskmat_core::scheduler::ScheduledJob) -> deskmat_core::error::Result<deskmat_core::scheduler::TaskId>
 pub fn deskmat_core::scheduler::TaskId::new(u64) -> Self
 pub fn deskmat_core::scheduler::TaskId::new(u64) -> Self
+pub fn deskmat_core::shrink_to_thickness(deskmat_core::types::Edge, i32, deskmat_core::types::Rect) -> deskmat_core::types::Rect
 pub fn deskmat_core::shutdown::ShutdownAction::name(&self) -> &str
 pub fn deskmat_core::shutdown::ShutdownAction::name(&self) -> &str
 pub fn deskmat_core::shutdown::ShutdownAction::new(impl core::convert::Into<alloc::string::String>, alloc::boxed::Box<(dyn core::ops::function::FnOnce() + core::marker::Send)>) -> Self
@@ -1274,6 +1280,7 @@ pub mod deskmat_core::log
 pub mod deskmat_core::permission
 pub mod deskmat_core::plugin
 pub mod deskmat_core::request
+pub mod deskmat_core::reserve
 pub mod deskmat_core::scheduler
 pub mod deskmat_core::shutdown
 pub mod deskmat_core::single_instance

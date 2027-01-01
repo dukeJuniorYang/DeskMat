@@ -71,11 +71,6 @@ fn config_flag(config: &dyn ConfigStore, key: &str) -> bool {
     )
 }
 
-/// 自动隐藏时留在屏幕边缘的细条宽度（物理像素）：与任务栏一样留 2 逻辑像素。
-fn auto_hide_strip(dpi: u32) -> i32 {
-    scale(deskmat_core::autohide::STRIP_LOGICAL, dpi)
-}
-
 /// 贴住工作区右缘的栏体矩形：厚度按 DPI 缩放，纵向取整个工作区高度。
 ///
 /// 工作区可能位于负坐标显示器（主屏左侧的副屏），因此不能用 `0` 作为左边界基准。
@@ -256,6 +251,12 @@ impl App {
         let wa = work_area()?;
         // 优先采用系统调整后的占位矩形；缺失时按工作区右侧自算，保证窗口与保留区对齐。
         let bounds = registered_rect.unwrap_or_else(|| side_bar_bounds(thickness, wa));
+        tracing::info!(
+            ?registered_rect,
+            ?bounds,
+            thickness,
+            "appbar 保留区协商结果（ABM_QUERYPOS → 收缩 → ABM_SETPOS）"
+        );
         surface.set_bounds(bounds)?;
         // 自动隐藏默认关闭（与 Win11 任务栏默认一致），开关来自配置键 `bar.auto_hide`；
         // 开启后栏体在指针离开时滑出屏幕，仅留贴边细条。
@@ -501,42 +502,19 @@ impl App {
                 // 缩放变化：系统已按建议矩形动过窗口，这里把厚度与占位对齐到新 DPI。
                 WindowEvent::MetricsChanged { dpi } => self.apply_bar_metrics(dpi),
                 // 自动隐藏：隐藏后把保留区收窄成贴边细条，展开时恢复完整栏厚（与任务栏一致）。
-                WindowEvent::AutoHideChanged { hidden } => self.apply_auto_hide_reserve(hidden),
+                WindowEvent::AutoHideChanged { hidden } => self.on_auto_hide_changed(hidden),
             }
         }
     }
 
-    /// 自动隐藏状态变化后调整 AppBar 保留区：隐藏时只留贴边细条，展开时恢复完整栏厚。
+    /// 自动隐藏状态变化：**只记录，不动保留区**。
     ///
-    /// 只动系统保留区（`ABM_SETPOS`），不动窗口本身——窗口的滑动由平台层按贴边锚点完成，
-    /// 这里再挪窗口会和动画抢位置。
-    fn apply_auto_hide_reserve(&mut self, hidden: bool) {
-        let dpi = system_dpi();
-        let thickness = if hidden {
-            auto_hide_strip(dpi)
-        } else {
-            scale(BAR_THICKNESS, dpi)
-        };
-        let (screen, wa) = match (screen_area(), work_area()) {
-            (Ok(screen), Ok(wa)) => (screen, wa),
-            (Err(err), _) | (_, Err(err)) => {
-                tracing::warn!(error = %err, "取屏幕/工作区失败，跳过自动隐藏保留区调整");
-                return;
-            }
-        };
-        // 保留区贴**屏幕**右缘：工作区已经扣掉了栏体自己的占位，用它当基准会把
-        // 收窄后的边条往内侧挪「原栏厚 - 边条」那么多，屏幕边缘反而留下死区。
-        let bounds = right_edge_bounds(thickness, screen.x + screen.w, wa.y, wa.h);
-        match self.host.appbar_mut(self.appbar_id) {
-            Some(appbar) => {
-                if let Err(err) = appbar.set_bounds(bounds) {
-                    tracing::warn!(hidden, error = %err, "自动隐藏保留区调整失败");
-                } else {
-                    tracing::debug!(hidden, thickness, "自动隐藏保留区已调整");
-                }
-            }
-            None => tracing::warn!("appbar 不存在，跳过自动隐藏保留区调整"),
-        }
+    /// 早先的实现会在收起时把保留区从完整栏厚压成贴边细条、展开时再恢复，等于每次贴边都让
+    /// 工作区宽度摆动一次；系统随即向所有窗口广播位置变化，桌面上每个最大化窗口都跟着重排，
+    /// 反复几次窗口尺寸就「不成样子」了。现在保留区恒定，收起只由平台层滑动窗口本身
+    /// （`slide_bar`），工作区宽度自始至终不变。
+    fn on_auto_hide_changed(&mut self, hidden: bool) {
+        tracing::debug!(hidden, "自动隐藏状态变化（保留区保持恒定）");
     }
 
     /// DPI 变化后按新缩放重算栏厚与右侧占位，并把 appbar 与窗口一起贴回工作区右缘。
@@ -888,7 +866,7 @@ impl App {
                     if let Err(err) = surface.set_auto_hide(enabled) {
                         tracing::warn!(error = %err, "自动隐藏开关应用失败");
                     } else if !enabled {
-                        self.apply_auto_hide_reserve(false);
+                        self.on_auto_hide_changed(false);
                     }
                 } else {
                     tracing::warn!("主栏表面不存在，跳过自动隐藏开关");
