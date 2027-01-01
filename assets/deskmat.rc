@@ -1,0 +1,46 @@
+// DeskMat 可执行文件资源：应用图标 + 版本信息。
+//
+// 由 `crates/deskmat-shell/build.rs` 用 Windows SDK 的 rc.exe 编译进 deskmat.exe。
+// 图标本体由 `scripts/make-icon.ps1` 生成（多尺寸 PNG 条目，16..256）。
+//
+// 版本信息用英文：rc.exe 默认按 ANSI 代码页解析，中文会随代码页变化而乱码，
+// 英文在任意区域的资源管理器里都稳定可读。
+
+#define IDI_DESKMAT 101
+
+// 常量用字面数值，避免依赖 windows.h（rc.exe 不会自动加 SDK 的 include 目录）。
+#define VOS_NT_WINDOWS32_VALUE 0x00040004L
+#define VFT_APP_VALUE 0x00000001L
+
+IDI_DESKMAT ICON "deskmat.ico"
+
+// 版本资源固定用数字 ID 1：Explorer / FileVersionInfo 只认 ID 为 1 的 RT_VERSION，
+// 用字符串名（`VS_VERSION_INFO`）能编进 exe，但读出来的版本信息会是空的。
+1 VERSIONINFO
+ FILEVERSION 0,1,0,0
+ PRODUCTVERSION 0,1,0,0
+ FILEFLAGSMASK 0x3fL
+ FILEFLAGS 0x0L
+ FILEOS VOS_NT_WINDOWS32_VALUE
+ FILETYPE VFT_APP_VALUE
+ FILESUBTYPE 0x0L
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904B0"
+        BEGIN
+            VALUE "CompanyName", "DeskMat"
+            VALUE "FileDescription", "DeskMat desktop efficiency hub"
+            VALUE "FileVersion", "0.1.0"
+            VALUE "InternalName", "deskmat"
+            VALUE "OriginalFilename", "deskmat.exe"
+            VALUE "ProductName", "DeskMat"
+            VALUE "ProductVersion", "0.1.0"
+            VALUE "LegalCopyright", "All rights reserved"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x409, 1200
+    END
+END

@@ -64,7 +64,8 @@
 ## 三、本机无法覆盖，需另找环境
 
 - [ ] **I5.2 100% 与 200% 缩放**：本机固定 150%（DPI 144），另需 96 / 192 缩放的机器或虚拟机
-- [ ] **I5.2 多显示器（含负坐标副屏）**：本机单显示器；需副屏在主屏左侧（负坐标）验证 `WM_DPICHANGED` 建议矩形与话栏不越界
+- [ ] **I5.2 多显示器（含负坐标副屏）**：本机单显示器；脚本侧已就绪——`scripts/run-edge-matrix.ps1` 会自动探测各屏矩形与任务栏边并按实测环境断言，本机因只有 1 块屏把该项如实标 `SKIP`；需接一块摆在主屏左侧（负坐标）的副屏后复跑，验证 `WM_DPICHANGED` 建议矩形与话栏不越界
+- [ ] **左 / 上 / 下任务栏**：同上脚本，`-ExpectTaskbarEdge bottom|left|right` 声明期望边、与实测不符即 FAIL；本机任务栏在底部，其余两种形态需改系统任务栏位置后复跑（任务栏到右边时「同侧两条栏叠加」口径含混，脚本会标 `SKIP` 并提示换边）
 - [ ] **I2.1 真实讲述人 / NVDA 播报**：脚本已能从另一进程证明 MSAA 与 UIA 双通路的逐项对象、名称、几何都成立（含「更多」格名称），但「声音是否可听、语序是否自然」仍需人耳听测
 
 ## 四、执行记录
@@ -150,6 +151,16 @@ pwsh scripts/run-appbar-acceptance.ps1 -Capture
 - **对照图**：`artifacts/bar-vs-taskbar.png`（同壁纸任务栏 1:1 条带 + 主栏渲染图并排），另 `artifacts/bar-physical.png` 为真机整栏截图（含背景快照底色）。
 
 - **自动隐藏脚本**（`scripts/run-autohide-check.ps1`，2027-01-01 起）：脚本临时把 `bar.auto_hide` 打开、启动实例，按「隐藏态几何 → 保留区 → 贴边唤出 → 完整占位 → 400ms 内不收起 → 自动收起」八项核对，结束时还原配置并优雅关闭。八项判据见下节实测记录。
+- **exe 资源脚本**（`scripts/run-icon-check.ps1`，2027-01-01 起）：3 项——`assets/deskmat.ico` 含多尺寸条目、从 `deskmat.exe` 里提取 32×32 图标中心像素为品牌蓝 `rgb(0,120,212)`、`FileVersionInfo` 读回 `ProductName` 与 `FileVersion`。本机 3/3 PASS；引用 `build.rs` 找不到 `rc.exe` 时只告警跳过，这几项就会 FAIL，用来把「真带图标」锁住。
+- **任务栏 / 多屏矩阵脚本**（`scripts/run-edge-matrix.ps1`，2027-01-01 起）：先探测（`ABM_GETTASKBARPOS` / `EnumDisplayMonitors` / `SPI_GETWORKAREA`），再断言「工作区只在任务栏那条边扣减」「工作区落在主显示器内」「DeskMat 运行后只多扣一个栏厚且贴屏幕右缘」「负坐标屏矩形互不重叠且负坐标原样保留」。环境不满足的项标 `SKIP` 并写明复跑条件，不算 PASS。
+
+## 一之四、exe 图标资源（`scripts/run-icon-check.ps1`，无需人工）
+
+| 检查项 | 判据 |
+| --- | --- |
+| ico 多尺寸 | `assets/deskmat.ico` 目录 6 条：16 / 24 / 32 / 48 / 64 / 256 |
+| exe 真带图标 | 从 exe 提取 32×32 位图，中心像素为品牌蓝 `rgb(0,120,212)` |
+| 版本信息 | `FileVersionInfo` 读回 `ProductName=DeskMat`、`FileVersion=0.1.0`（数字 ID `1 VERSIONINFO`，字符串资源名会让属性面板全空） |
 
 ### 仍需真机目视 / 特定条件
 
