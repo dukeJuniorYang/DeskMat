@@ -32,5 +32,8 @@
   "settings.permissions_empty": "暂无已授予的权限",
   "bar.status.running": "正在运行",
   "bar.status.idle": "已停止",
-  "bar.more": "更多 {n} 项"
+  "bar.more": "更多 {n} 项",
+  "tray.tooltip": "DeskMat · {running}/{total} 个插件运行中",
+  "tray.menu.settings": "打开设置",
+  "tray.menu.quit": "退出 DeskMat"
 }

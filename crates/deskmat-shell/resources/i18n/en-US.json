@@ -32,5 +32,8 @@
   "settings.permissions_empty": "No permissions granted",
   "bar.status.running": "Running",
   "bar.status.idle": "Stopped",
-  "bar.more": "More ({n})"
+  "bar.more": "More ({n})",
+  "tray.tooltip": "DeskMat · {running} of {total} plugins running",
+  "tray.menu.settings": "Open settings",
+  "tray.menu.quit": "Quit DeskMat"
 }

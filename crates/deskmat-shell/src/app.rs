@@ -40,6 +40,7 @@ use deskmat_core::plugin::HookFailure;
 use deskmat_core::single_instance::{AppIntent, ConfigAssignment, SingleInstanceGuard};
 use deskmat_core::surface::Surface;
 use deskmat_core::theme::{Theme, ThemePreference, ThemeSource};
+use deskmat_core::tray::{TrayCommand, TrayHost};
 use deskmat_core::types::{Edge, Rect};
 use deskmat_core::Scheduler;
 use deskmat_platform_win32::{
@@ -49,9 +50,10 @@ use deskmat_platform_win32::{
 };
 use std::sync::Arc;
 use std::time::Instant;
+use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{
-    DispatchMessageW, GetMessageW, TranslateMessage, MSG, PBT_APMRESUMEAUTOMATIC,
-    PBT_APMRESUMESUSPEND, PBT_APMSUSPEND, WM_POWERBROADCAST, WM_SETTINGCHANGE,
+    DispatchMessageW, GetMessageW, PostMessageW, TranslateMessage, MSG, PBT_APMRESUMEAUTOMATIC,
+    PBT_APMRESUMESUSPEND, PBT_APMSUSPEND, WM_CLOSE, WM_POWERBROADCAST, WM_SETTINGCHANGE,
 };
 
 /// appbar 厚度（物理像素，接近 Win11 任务栏的 48px）。
@@ -158,6 +160,10 @@ pub struct App {
     instance_guard: Box<dyn SingleInstanceGuard>,
     /// 用户插件根目录；清单里的相对图标路径据此解析为绝对路径交给平台层（I2.1）。
     plugins_root: std::path::PathBuf,
+    /// 主栏窗口句柄；托盘「退出」与优雅关闭都经它走 `WM_CLOSE`（撤销 AppBar 保留区）。
+    main_hwnd: HWND,
+    /// 系统托盘图标（`tray` feature 关掉时为 `None`，运行不注册托盘）。
+    tray: Option<Box<dyn TrayHost>>,
 }
 
 impl App {
@@ -271,6 +277,8 @@ impl App {
             started_at,
             instance_guard,
             plugins_root,
+            main_hwnd: hwnd,
+            tray: None,
         })
     }
 
@@ -313,6 +321,9 @@ impl App {
 
         // 启动收尾：状态机由 Starting 转入 Running；挂起/恢复钩子随后的电源消息触发。
         self.transition_lifecycle(AppState::Running)?;
+
+        // 托盘在图标列推完之后装：此时运行态计数已确定，悬停提示无需再补一次。
+        self.install_tray();
 
         self.publish(AppEvent::ThemeChanged);
 
@@ -370,6 +381,81 @@ impl App {
                 error = %err,
                 "手动配置写入被拒绝"
             ),
+        }
+    }
+
+    /// 装上系统托盘图标（`tray` feature 关闭时不注册任何托盘图标）。
+    ///
+    /// 失败只告警不阻断启动：托盘是入口之一，主栏本身仍可用。
+    fn install_tray(&mut self) {
+        #[cfg(feature = "tray")]
+        {
+            let (running, total) = self.bar_counts();
+            match crate::optional::tray::build(&self.messages, running, total) {
+                Ok(tray) => {
+                    tracing::debug!(running, total, "托盘图标已注册");
+                    self.tray = Some(tray);
+                }
+                Err(err) => {
+                    tracing::warn!(error = %err, "托盘注册失败，本次运行不注册托盘图标");
+                }
+            }
+        }
+    }
+
+    /// 当前运行态统计：`(运行中, 总数)`，托盘提示与日志共用同一口径。
+    #[cfg(feature = "tray")]
+    fn bar_counts(&self) -> (usize, usize) {
+        let items = self.registry.bar_items(&self.plugins_root);
+        let total = items.len();
+        let running = items.iter().filter(|item| item.running).count();
+        (running, total)
+    }
+
+    /// 运行态变化后刷新悬停提示；托盘未注册时为空操作。
+    fn refresh_tray_tooltip(&mut self, running: usize, total: usize) {
+        let Some(tray) = self.tray.as_ref() else {
+            return;
+        };
+        #[cfg(feature = "tray")]
+        {
+            let tooltip = crate::optional::tray::tooltip(&self.messages, running, total);
+            if let Err(err) = tray.set_tooltip(&tooltip) {
+                tracing::warn!(error = %err, "托盘提示更新失败");
+            }
+        }
+        #[cfg(not(feature = "tray"))]
+        {
+            let _ = (tray, running, total);
+        }
+    }
+
+    /// 排空托盘命令队列：左键单击 / 菜单「打开设置」开面板，菜单「退出」走优雅关闭。
+    fn handle_tray_commands(&mut self) {
+        let Some(tray) = self.tray.as_ref() else {
+            return;
+        };
+        for command in tray.poll_commands() {
+            match command {
+                TrayCommand::OpenSettings => {
+                    tracing::debug!("托盘命令：打开设置面板");
+                    self.open_settings_panel();
+                }
+                TrayCommand::Quit => {
+                    tracing::info!("托盘命令：退出");
+                    self.request_quit();
+                }
+            }
+        }
+    }
+
+    /// 请求退出：向主栏窗口投 `WM_CLOSE`，走系统默认关闭链路
+    /// （销毁窗口 → 撤销 AppBar 保留区 → 消息循环收到 `WM_QUIT`）。
+    #[allow(unsafe_code)]
+    fn request_quit(&self) {
+        // SAFETY: main_hwnd 属于本进程 UI 线程；PostMessageW 只入队，不阻塞调用方。
+        unsafe {
+            let _ = PostMessageW(self.main_hwnd, WM_CLOSE, WPARAM(0), LPARAM(0));
         }
     }
 
@@ -499,6 +585,8 @@ impl App {
             tracing::warn!("主栏表面不存在，跳过图标列刷新");
         }
         tracing::debug!(items = total, running = running_count, "主栏图标列已刷新");
+        // 托盘悬停提示跟着运行态走，图标列与托盘口径始终一致。
+        self.refresh_tray_tooltip(running_count, total);
     }
 
     /// 比对当前系统主题与已应用快照；有变化则重算主栏令牌并重排队重绘，再派发主题变更。
@@ -859,6 +947,8 @@ impl App {
                 }
                 // 边栏右键等窗口交互事件：打开设置面板。
                 self.handle_window_events();
+                // 托盘左键 / 右键菜单：打开设置面板或退出。
+                self.handle_tray_commands();
                 // 事件队列在 UI 线程排空；配置变更由后台配置泵线程写入收件箱并投递唤醒任务。
                 self.dispatch_pending_events();
                 self.dispatch_config_changes();
@@ -892,6 +982,8 @@ impl App {
 
 impl Drop for App {
     fn drop(&mut self) {
+        // 先撤托盘图标：托盘窗口独立于主栏，早撤能保证通知区域立刻腾出位置。
+        self.tray = None;
         // 先取消已注册周期任务；再关闭调度器线程兜底停止周期回调，随后统一取消后台任务
         // 并按预算回收（超时项标记 Abandoned 后放弃），避免后台线程继续向已退出消息循环投递。
         self.cancel_scheduled_tasks();

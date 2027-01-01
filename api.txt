@@ -179,6 +179,7 @@ pub const deskmat_core::FORWARD_TIMEOUT: core::time::Duration
 pub const deskmat_core::REDACTED: &str
 pub const deskmat_core::SAFE_MODE_THRESHOLD: u32
 pub const deskmat_core::SHUTDOWN_ACTION_TIMEOUT: core::time::Duration
+pub const deskmat_core::TOOLTIP_MAX_CHARS: usize
 pub const deskmat_core::background::BACKGROUND_COLLECT_BUDGET: core::time::Duration
 pub const deskmat_core::bus::EVENT_QUEUE_CAPACITY: usize
 pub const deskmat_core::crash::SAFE_MODE_THRESHOLD: u32
@@ -191,6 +192,7 @@ pub const deskmat_core::plugin::STORAGE_QUOTA_BYTES: u64
 pub const deskmat_core::shutdown::SHUTDOWN_ACTION_TIMEOUT: core::time::Duration
 pub const deskmat_core::single_instance::FORWARD_TIMEOUT: core::time::Duration
 pub const deskmat_core::theme::Theme::DARK: Self
+pub const deskmat_core::tray::TOOLTIP_MAX_CHARS: usize
 pub const fn deskmat_core::request::RequestId::as_u64(self) -> u64
 pub const fn deskmat_core::request::RequestId::as_u64(self) -> u64
 pub const fn deskmat_core::request::RequestId::from_u64(u64) -> Self
@@ -344,6 +346,11 @@ pub deskmat_core::SystemInfo::arch: alloc::string::String
 pub deskmat_core::SystemInfo::os: alloc::string::String
 pub deskmat_core::ThemeMode::Dark
 pub deskmat_core::ThemeMode::Light
+pub deskmat_core::TrayCommand::OpenSettings
+pub deskmat_core::TrayCommand::Quit
+pub deskmat_core::TrayLabels::open_settings: alloc::string::String
+pub deskmat_core::TrayLabels::quit: alloc::string::String
+pub deskmat_core::TrayLabels::tooltip: alloc::string::String
 pub deskmat_core::ValueRange::Free
 pub deskmat_core::ValueRange::MinMax
 pub deskmat_core::ValueRange::MinMax::max: f64
@@ -578,6 +585,11 @@ pub deskmat_core::theme::Theme::mode: deskmat_core::types::ThemeMode
 pub deskmat_core::theme::ThemePreference::Auto
 pub deskmat_core::theme::ThemePreference::Dark
 pub deskmat_core::theme::ThemePreference::Light
+pub deskmat_core::tray::TrayCommand::OpenSettings
+pub deskmat_core::tray::TrayCommand::Quit
+pub deskmat_core::tray::TrayLabels::open_settings: alloc::string::String
+pub deskmat_core::tray::TrayLabels::quit: alloc::string::String
+pub deskmat_core::tray::TrayLabels::tooltip: alloc::string::String
 pub deskmat_core::types::Edge::Bottom
 pub deskmat_core::types::Edge::Left
 pub deskmat_core::types::Edge::Right
@@ -601,6 +613,7 @@ pub enum deskmat_core::PromptDecision
 pub enum deskmat_core::ShutdownStatus
 pub enum deskmat_core::StepStatus
 pub enum deskmat_core::ThemeMode
+pub enum deskmat_core::TrayCommand
 pub enum deskmat_core::ValueRange
 pub enum deskmat_core::background::BackgroundOutcome
 pub enum deskmat_core::background::BackgroundState
@@ -615,6 +628,7 @@ pub enum deskmat_core::single_instance::HandshakeOutcome
 pub enum deskmat_core::single_instance::InstanceLock
 pub enum deskmat_core::startup::StepStatus
 pub enum deskmat_core::theme::ThemePreference
+pub enum deskmat_core::tray::TrayCommand
 pub enum deskmat_core::types::Edge
 pub enum deskmat_core::types::ThemeMode
 pub fn deskmat_core::BackgroundRegistry::active_count(&self) -> usize
@@ -642,6 +656,9 @@ pub fn deskmat_core::Scheduler::cancel(&mut self, deskmat_core::scheduler::TaskI
 pub fn deskmat_core::Scheduler::register(&mut self, core::time::Duration, deskmat_core::scheduler::ScheduledJob) -> deskmat_core::error::Result<deskmat_core::scheduler::TaskId>
 pub fn deskmat_core::SingleInstanceGuard::acquire(&mut self) -> deskmat_core::error::Result<deskmat_core::single_instance::InstanceLock>
 pub fn deskmat_core::SingleInstanceGuard::poll_intent(&self) -> core::option::Option<deskmat_core::single_instance::AppIntent>
+pub fn deskmat_core::TrayHost::install(&self, &deskmat_core::tray::TrayLabels) -> deskmat_core::error::Result<()>
+pub fn deskmat_core::TrayHost::poll_commands(&self) -> alloc::vec::Vec<deskmat_core::tray::TrayCommand>
+pub fn deskmat_core::TrayHost::set_tooltip(&self, &str) -> deskmat_core::error::Result<()>
 pub fn deskmat_core::UiDispatcher::detach(&self)
 pub fn deskmat_core::UiDispatcher::drain(&self, &mut dyn deskmat_core::dispatch::UiHost) -> deskmat_core::error::Result<usize>
 pub fn deskmat_core::UiDispatcher::is_ui_thread(&self) -> bool
@@ -994,6 +1011,7 @@ pub fn deskmat_core::plugin::StorageNamespace::scoped_key(&self, &str) -> alloc:
 pub fn deskmat_core::plugin::StorageWriteDecision::allowed(self) -> bool
 pub fn deskmat_core::plugin::check_storage_quota(u64, u64, u64) -> deskmat_core::plugin::StorageWriteDecision
 pub fn deskmat_core::plugin::compatibility(&deskmat_core::plugin::SemVer, &deskmat_core::plugin::Manifest) -> deskmat_core::plugin::CompatibilityStatus
+pub fn deskmat_core::render_tooltip(&str, usize, usize) -> alloc::string::String
 pub fn deskmat_core::request::Request<Req, Resp>::new(deskmat_core::request::RequestId, core::time::Duration, Req) -> Self
 pub fn deskmat_core::request::Request<Req, Resp>::new(deskmat_core::request::RequestId, core::time::Duration, Req) -> Self
 pub fn deskmat_core::request::Request<Req, Resp>::respond(self, deskmat_core::request::RequestCode, core::option::Option<Resp>) -> deskmat_core::request::Response<Resp>
@@ -1068,6 +1086,10 @@ pub fn deskmat_core::theme::ThemePreference::as_str(self) -> &'static str
 pub fn deskmat_core::theme::ThemePreference::parse(&str) -> core::option::Option<Self>
 pub fn deskmat_core::theme::ThemeSource::current(&self) -> deskmat_core::theme::Theme
 pub fn deskmat_core::theme::ThemeSource::has_changed(&self) -> bool
+pub fn deskmat_core::tray::TrayHost::install(&self, &deskmat_core::tray::TrayLabels) -> deskmat_core::error::Result<()>
+pub fn deskmat_core::tray::TrayHost::poll_commands(&self) -> alloc::vec::Vec<deskmat_core::tray::TrayCommand>
+pub fn deskmat_core::tray::TrayHost::set_tooltip(&self, &str) -> deskmat_core::error::Result<()>
+pub fn deskmat_core::tray::render_tooltip(&str, usize, usize) -> alloc::string::String
 pub fn deskmat_core::types::Rect::area(&self) -> i64
 pub fn deskmat_core::types::Rect::area(&self) -> i64
 pub fn deskmat_core::types::Rect::new(i32, i32, i32, i32) -> Self
@@ -1093,6 +1115,7 @@ pub mod deskmat_core::single_instance
 pub mod deskmat_core::startup
 pub mod deskmat_core::surface
 pub mod deskmat_core::theme
+pub mod deskmat_core::tray
 pub mod deskmat_core::types
 pub struct deskmat_core::AppBarHandle
 pub struct deskmat_core::AppIntent
@@ -1127,6 +1150,7 @@ pub struct deskmat_core::StepRecord
 pub struct deskmat_core::StepResult
 pub struct deskmat_core::SurfaceHandle
 pub struct deskmat_core::SystemInfo
+pub struct deskmat_core::TrayLabels
 pub struct deskmat_core::ValidatingConfigStore<S>
 pub struct deskmat_core::VersionedConfig
 pub struct deskmat_core::background::BackgroundCloseReport
@@ -1173,6 +1197,7 @@ pub struct deskmat_core::startup::StartupOutcome
 pub struct deskmat_core::startup::StartupStep
 pub struct deskmat_core::startup::StepRecord
 pub struct deskmat_core::startup::StepResult
+pub struct deskmat_core::tray::TrayLabels
 pub trait deskmat_core::BackgroundRegistry: core::marker::Send
 pub trait deskmat_core::ConfigChangeSubscriber: core::marker::Send
 pub trait deskmat_core::ConfigMigration: core::marker::Send
@@ -1182,6 +1207,7 @@ pub trait deskmat_core::PermissionAuthorizer: core::marker::Send
 pub trait deskmat_core::PermissionPrompter: core::marker::Send + core::marker::Sync
 pub trait deskmat_core::Scheduler: core::marker::Send
 pub trait deskmat_core::SingleInstanceGuard
+pub trait deskmat_core::TrayHost
 pub trait deskmat_core::UiDispatcher: core::marker::Send + core::marker::Sync
 pub trait deskmat_core::UiHost
 pub trait deskmat_core::appbar::AppBarHost
@@ -1203,6 +1229,7 @@ pub trait deskmat_core::single_instance::IntentForwarder
 pub trait deskmat_core::single_instance::SingleInstanceGuard
 pub trait deskmat_core::surface::Surface
 pub trait deskmat_core::theme::ThemeSource: core::marker::Send + core::marker::Sync
+pub trait deskmat_core::tray::TrayHost
 pub type deskmat_core::BackgroundJob = alloc::boxed::Box<(dyn core::ops::function::FnOnce(&deskmat_core::background::CancellationToken) + core::marker::Send + 'static)>
 pub type deskmat_core::Result<T> = core::result::Result<T, deskmat_core::error::Error>
 pub type deskmat_core::ScheduledJob = alloc::boxed::Box<(dyn core::ops::function::Fn() + core::marker::Send + 'static)>

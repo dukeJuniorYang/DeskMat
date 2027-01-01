@@ -11,6 +11,7 @@
 //! | [`theme`] | [`deskmat_core::theme::ThemeSource`] |
 //! | [`dispatcher`] | [`deskmat_core::dispatch::UiDispatcher`] |
 //! | [`single_instance`] | [`deskmat_core::single_instance::SingleInstanceGuard`] / [`deskmat_core::single_instance::IntentForwarder`] |
+//! | [`tray`] | [`deskmat_core::tray::TrayHost`] |
 //! | [`dialog`] | 原生消息框（面向用户提示） |
 //! | `icon`（内部模块） | 图标资源加载（按 DPI 选档） |
 //! | [`error`] | Win32 错误 → 统一错误 |
@@ -41,6 +42,7 @@ pub mod settings_panel;
 pub mod single_instance;
 pub mod theme;
 pub mod time;
+pub mod tray;
 pub mod window;
 
 /// 串行化创建顶层窗口的平台单测，避免并行测试相互抢占前台窗口与焦点。
@@ -59,4 +61,5 @@ pub use settings_panel::{
 pub use single_instance::{Win32IntentForwarder, Win32SingleInstanceGuard};
 pub use theme::RegistryThemeSource;
 pub use time::local_date;
+pub use tray::Win32TrayIcon;
 pub use window::{Win32Window, WindowEvent, WindowEvents};

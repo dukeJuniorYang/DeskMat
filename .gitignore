@@ -39,3 +39,4 @@ installer/out/
 *.log
 crash/
 docs/acceptance/
+artifacts/

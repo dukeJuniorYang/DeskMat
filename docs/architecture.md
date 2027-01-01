@@ -107,6 +107,10 @@ UI 线程内直接用 `&mut dyn UiHost`，不经句柄（否则自己等自己�
 
 **其他任何文件都不需要改。**
 
+> 上述五步已在 2027-01-01 的托盘切片中按原样落地（core `tray` / platform `Win32TrayIcon` /
+> shell `App::install_tray`），可作为后续新增可选能力的模板；验收口径见
+> `docs/checklists/tray-acceptance.md`。
+
 ---
 
 ## 五、测试策略

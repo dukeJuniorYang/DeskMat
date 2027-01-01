@@ -33,6 +33,7 @@
 //! | [`startup`] | 声明式启动计划与执行记录 |
 //! | [`shutdown`] | 逆序关闭编排与幂等控制器 |
 //! | [`single_instance`] | 单实例守卫与意图转发 |
+//! | [`tray`] | 系统托盘图标与菜单命令 |
 //!
 //! ## 线程模型
 //!
@@ -60,6 +61,7 @@ pub mod single_instance;
 pub mod startup;
 pub mod surface;
 pub mod theme;
+pub mod tray;
 pub mod types;
 
 #[cfg(any(test, feature = "testing"))]
@@ -98,4 +100,5 @@ pub use single_instance::{
     SingleInstanceGuard, FORWARD_TIMEOUT,
 };
 pub use startup::{run_plan, StartupOutcome, StartupStep, StepRecord, StepResult, StepStatus};
+pub use tray::{render_tooltip, TrayCommand, TrayHost, TrayLabels, TOOLTIP_MAX_CHARS};
 pub use types::{Edge, Rect, ThemeMode};

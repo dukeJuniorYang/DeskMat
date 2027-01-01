@@ -382,7 +382,9 @@ impl SettingsPanel {
             let y = tokens.scale(WINDOW_TOP);
             let title_wide = wide(&strings.title);
             let hwnd = crate::error::map_result(CreateWindowExW(
-                WINDOW_EX_STYLE(0),
+                // 工具窗口样式：面板只在托盘 / 主栏右键唤起，不进任务栏、不参与 Alt+Tab。
+                // 不加 `WS_EX_NOACTIVATE`——面板要拿键盘焦点才能用 Tab / Enter / Esc。
+                WINDOW_EX_STYLE(windows::Win32::UI::WindowsAndMessaging::WS_EX_TOOLWINDOW.0),
                 PANEL_CLASS_NAME,
                 PCWSTR(title_wide.as_ptr()),
                 WS_POPUP | WS_CAPTION | WS_SYSMENU,

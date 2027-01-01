@@ -1,6 +1,10 @@
 //! DeskMat 入口。
 //!
 //! 只负责调用组装层，不做任何其他事情。
+//!
+//! 二进制固定按 **GUI 子系统**链接：双击 / 命令行启动都不会弹出控制台窗口，
+//! 日志一律落文件（`%LOCALAPPDATA%\DeskMat\logs`）。调试靠日志与崩溃转储，不靠 stdout。
+#![cfg_attr(windows, windows_subsystem = "windows")]
 
 mod app;
 mod archive;
