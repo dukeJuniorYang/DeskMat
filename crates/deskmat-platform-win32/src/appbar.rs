@@ -99,6 +99,13 @@ impl Win32AppBar {
         // 系统把任务栏与其它 AppBar 已占的边扣掉后回填 rc，我们只在本边收缩自己的厚度。
         let available = from_rect(abd.rc);
         let submitted = shrink_to_thickness(edge, thickness, available);
+        // 可用区已被别人占满时 `ABM_QUERYPOS` 会回填空矩形；此时提交零宽保留区既没有意义，
+        // 又会让系统把工作区压成一条缝。明确报错并交给调用方回滚，避免留下「看不见的占位」。
+        if !has_area(edge, submitted) {
+            return Err(Error::Platform(format!(
+                "同边缘已被其它 AppBar 或任务栏占满，ABM_QUERYPOS 未协商出可用区域（{edge:?}）"
+            )));
+        }
         abd.rc = to_rect(submitted);
         // SAFETY: 同上，SETPOS 使用已收缩的 rc。
         unsafe {
@@ -106,10 +113,22 @@ impl Win32AppBar {
                 return Err(Error::Platform("SHAppBarMessage(ABM_SETPOS) 失败".into()));
             }
         }
-        Ok(Negotiated {
-            submitted,
-            applied: from_rect(abd.rc),
-        })
+        let applied = from_rect(abd.rc);
+        // SETPOS 成功但系统把矩形再收窄成零：同样视为无法占位，免得上层拿零矩形去定位窗口。
+        if !has_area(edge, applied) {
+            return Err(Error::Platform(format!(
+                "系统把保留区收窄为 0（{edge:?}），本边缘已无可用区域"
+            )));
+        }
+        Ok(Negotiated { submitted, applied })
+    }
+}
+
+/// 协商出来的矩形在本边上是否还有可用厚度（`Left/Right` 看宽，`Top/Bottom` 看高）。
+fn has_area(edge: Edge, rect: Rect) -> bool {
+    match edge {
+        Edge::Left | Edge::Right => rect.w > 0 && rect.h > 0,
+        Edge::Top | Edge::Bottom => rect.h > 0 && rect.w > 0,
     }
 }
 
@@ -297,5 +316,18 @@ impl Drop for Win32AppBar {
     fn drop(&mut self) {
         // 兜底：即使调用方忘记 unregister，也不留下僵尸占位。
         let _ = self.unregister();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn has_area_rejects_empty_negotiated_rects() {
+        assert!(has_area(Edge::Right, Rect::new(2184, 0, 72, 1432)));
+        assert!(!has_area(Edge::Right, Rect::new(2256, 0, 0, 1432)));
+        assert!(has_area(Edge::Bottom, Rect::new(0, 1384, 2256, 48)));
+        assert!(!has_area(Edge::Bottom, Rect::new(0, 1432, 2256, 0)));
     }
 }

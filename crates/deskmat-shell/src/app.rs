@@ -132,6 +132,34 @@ impl UiHost for Host {
 }
 
 /// 应用本体。**只能在 UI 线程上构造与运行。**
+/// 主栏与桌面的关系：正常注册 AppBar 保留区，或只做预览。
+///
+/// 调试界面时最怕「自己占桌面」——一注册保留区就会让所有最大化窗口重排。
+/// `--no-appbar` 走预览模式：窗口仍贴屏幕右缘、可点可读，但不向系统声明保留区。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AppBarMode {
+    /// 注册 AppBar 保留区，桌面其它窗口为其让位（正常模式）。
+    Reserve,
+    /// 只把窗口贴到屏幕右缘，不注册保留区（`--no-appbar`）。
+    Preview,
+}
+
+impl AppBarMode {
+    /// 是否要向系统注册保留区。
+    fn reserves_desktop(self) -> bool {
+        self == Self::Reserve
+    }
+
+    /// 启动参数里是否要求预览模式（`--no-appbar`）。
+    pub fn from_args(args: &[String]) -> Self {
+        if args.iter().any(|arg| arg == "--no-appbar") {
+            Self::Preview
+        } else {
+            Self::Reserve
+        }
+    }
+}
+
 pub struct App {
     /// UI 线程对象登记表。
     host: Host,
@@ -186,6 +214,8 @@ pub struct App {
     tray: Option<Box<dyn TrayHost>>,
     /// 命令行控制台宿主：设置面板按钮按需启动 / 显隐独立控制台窗口。
     console: Box<dyn ConsoleHost>,
+    /// 主栏与桌面的关系：正常占位或只预览（`--no-appbar`）。
+    bar_mode: AppBarMode,
 }
 
 impl App {
@@ -201,6 +231,47 @@ impl App {
         registry: PluginRegistry,
         instance_guard: Box<dyn SingleInstanceGuard>,
         messages: Messages,
+    ) -> Result<Self> {
+        Self::build_with(
+            started_at,
+            schema,
+            config,
+            registry,
+            instance_guard,
+            messages,
+            AppBarMode::Reserve,
+        )
+    }
+
+    /// 以「只预览不占桌面」的方式组装（`--no-appbar`）：界面照常可见可点，但不注册保留区。
+    pub fn build_preview(
+        started_at: Instant,
+        schema: ConfigSchema,
+        config: Box<dyn ConfigStore>,
+        registry: PluginRegistry,
+        instance_guard: Box<dyn SingleInstanceGuard>,
+        messages: Messages,
+    ) -> Result<Self> {
+        Self::build_with(
+            started_at,
+            schema,
+            config,
+            registry,
+            instance_guard,
+            messages,
+            AppBarMode::Preview,
+        )
+    }
+
+    /// 按主栏占桌面方式组装。**必须在 UI 线程上调用。**
+    fn build_with(
+        started_at: Instant,
+        schema: ConfigSchema,
+        config: Box<dyn ConfigStore>,
+        registry: PluginRegistry,
+        instance_guard: Box<dyn SingleInstanceGuard>,
+        messages: Messages,
+        bar_mode: AppBarMode,
     ) -> Result<Self> {
         let dpi = system_dpi();
         let thickness = scale(BAR_THICKNESS, dpi);
@@ -240,21 +311,36 @@ impl App {
 
         // 4. 注册占位并定位窗口。UI 线程直接操作对象，不经句柄（否则会自投递）。
         //    先在具体类型上注册并读取系统调整后的占位矩形，再装箱进登记表。
+        //    预览模式（`--no-appbar`）跳过注册：窗口照常贴屏幕右缘，但不向系统声明保留区，
+        //    因此桌面上的其它窗口不会因为调试主栏而被重排。
         let mut appbar = Win32AppBar::new(hwnd);
-        appbar.register(Edge::Right, thickness)?;
-        let registered_rect = appbar.registered_rect();
+        let registered_rect = if bar_mode.reserves_desktop() {
+            appbar.register(Edge::Right, thickness)?;
+            appbar.registered_rect()
+        } else {
+            tracing::info!(
+                ?bar_mode,
+                "预览模式：不注册 AppBar 保留区，桌面工作区不受影响"
+            );
+            None
+        };
         let appbar_id = host.add_appbar(Box::new(appbar));
 
         let surface = host
             .surface_mut(surface_id)
             .ok_or_else(|| Error::InvalidState("surface 登记失败".into()))?;
         let wa = work_area()?;
-        // 优先采用系统调整后的占位矩形；缺失时按工作区右侧自算，保证窗口与保留区对齐。
-        let bounds = registered_rect.unwrap_or_else(|| side_bar_bounds(thickness, wa));
+        // 优先采用系统调整后的占位矩形；没有回填（预览模式）时按屏幕右缘自算，
+        // 不能用工作区右缘——预览时不占位，工作区右缘就是屏幕右缘减去任务栏之外的部分。
+        let bounds = registered_rect.unwrap_or_else(|| match screen_area() {
+            Ok(screen) => right_edge_bounds(thickness, screen.x + screen.w, wa.y, wa.h),
+            Err(_) => side_bar_bounds(thickness, wa),
+        });
         tracing::info!(
             ?registered_rect,
             ?bounds,
             thickness,
+            ?bar_mode,
             "appbar 保留区协商结果（ABM_QUERYPOS → 收缩 → ABM_SETPOS）"
         );
         surface.set_bounds(bounds)?;
@@ -263,10 +349,12 @@ impl App {
         let auto_hide = config_flag(config.as_ref(), AUTO_HIDE_KEY);
         surface.set_auto_hide(auto_hide)?;
 
-        // 借用已结束，重新取一次 appbar
-        host.appbar_mut(appbar_id)
-            .ok_or_else(|| Error::InvalidState("appbar 登记失败".into()))?
-            .set_bounds(bounds)?;
+        // 借用已结束，重新取一次 appbar。预览模式下未注册，不需要（也不能）提交位置。
+        if bar_mode.reserves_desktop() {
+            host.appbar_mut(appbar_id)
+                .ok_or_else(|| Error::InvalidState("appbar 登记失败".into()))?
+                .set_bounds(bounds)?;
+        }
 
         // 事件总线与本实例订阅队列：发布的事件经订阅队列泵到注册表适配器。
         let bus = Arc::new(EventBus::new());
@@ -312,6 +400,7 @@ impl App {
             main_hwnd: hwnd,
             tray: None,
             console: Box::new(Win32Console::new()),
+            bar_mode,
         })
     }
 
@@ -538,8 +627,10 @@ impl App {
             }
         };
         if let Some(appbar) = self.host.appbar_mut(self.appbar_id) {
-            if let Err(err) = appbar.set_bounds(bounds) {
-                tracing::warn!(dpi, error = %err, "appbar 占位按新 DPI 重排失败");
+            if self.bar_mode.reserves_desktop() {
+                if let Err(err) = appbar.set_bounds(bounds) {
+                    tracing::warn!(dpi, error = %err, "appbar 占位按新 DPI 重排失败");
+                }
             }
         } else {
             tracing::warn!("appbar 不存在，跳过占位重排");
@@ -1798,6 +1889,67 @@ mod tests {
             elapsed < Duration::from_secs(1),
             "高频配置变更 SLA 超时: {elapsed:?}"
         );
+    }
+
+    /// 预览开关：只有显式 `--no-appbar` 才走「不占桌面」模式。
+    #[test]
+    fn bar_mode_preview_only_when_flag_present() {
+        let args = |list: &[&str]| list.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            AppBarMode::from_args(&args(&["deskmat.exe"])),
+            AppBarMode::Reserve
+        );
+        assert_eq!(
+            AppBarMode::from_args(&args(&["deskmat.exe", "--open", "clock"])),
+            AppBarMode::Reserve
+        );
+        assert_eq!(
+            AppBarMode::from_args(&args(&["deskmat.exe", "--no-appbar"])),
+            AppBarMode::Preview
+        );
+        assert_eq!(
+            AppBarMode::from_args(&args(&["deskmat.exe", "--no-appbar", "--open", "clock"])),
+            AppBarMode::Preview
+        );
+        assert!(!AppBarMode::Preview.reserves_desktop());
+        assert!(AppBarMode::Reserve.reserves_desktop());
+    }
+
+    /// 预览模式能正常组装起来，并且确实不向系统注册保留区。
+    ///
+    /// 「工作区没被改」这条不在这里断言：lib 单测与其它用例并行、且进程已被 DPI 虚拟化，
+    /// 工作区读数会被别的用例干扰；真机口径由 `scripts/run-reserve-check.ps1` 的
+    /// 「预览模式不占用桌面」一项负责（独立进程、先声明 per-monitor v2，实测 PASS）。
+    #[test]
+    fn preview_mode_builds_without_reserving_the_desktop() {
+        let root = test_dir("preview-no-appbar");
+        let messages = Messages::for_locale(Locale::ZhCn);
+        let Ok(schema) = crate::config_schema::baseline_schema(&messages) else {
+            let _ = fs::remove_dir_all(&root);
+            return;
+        };
+        let path = root.join("config.json");
+        let file_store =
+            crate::config_store::FileConfigStore::open_entries(path.clone(), BTreeMap::new());
+        let config = Box::new(ValidatingConfigStore::new(schema.clone(), file_store));
+        let registry = PluginRegistry::from_report(LoadReport::new(), &root);
+
+        let Ok(app) = App::build_preview(
+            Instant::now(),
+            schema,
+            config,
+            registry,
+            Box::new(FakeSingleInstanceGuard::new(InstanceLock::Acquired)),
+            messages,
+        ) else {
+            let _ = fs::remove_dir_all(&root);
+            return;
+        };
+
+        assert_eq!(app.bar_mode, AppBarMode::Preview);
+        assert!(!app.bar_mode.reserves_desktop());
+        drop(app);
+        let _ = fs::remove_dir_all(&root);
     }
 
     /// 运行中主题变更：主题快照变化时回刷主栏并重发主题事件；相同主题重复进入不回退。

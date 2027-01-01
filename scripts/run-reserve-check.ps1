@@ -4,11 +4,13 @@
 # 每次贴边都让工作区宽度摆动一次，系统随即向所有窗口广播位置变化，桌面上每个最大化
 # 窗口都跟着重排——反复几次窗口尺寸就乱了。现在保留区恒定，收起只滑动窗口本身。
 #
-# 本脚本用真实进程 + 真实指针动作验证这条口径：
+# 本脚本用真实进程 + 真实指针动作验证四条口径：
 #   1. 临时把配置 `bar.auto_hide` 置为 true（结束后原样恢复）；
 #   2. 启动 deskmat.exe，等主栏出现，记录工作区与屏宽、栏厚；
-#   3. 指针贴到屏幕右缘 10 次、每次离开，逐轮记录工作区；
-#   4. 断言：工作区宽度与左右边界自始至终不变，且收起时栏体确实滑出了屏幕。
+#   3. 断言：保留区宽 = 屏宽 − 栏厚、显示态贴住屏幕右缘、收起时滑出只剩细条；
+#   4. 指针贴右缘 10 次、每次离开，逐轮记录工作区，断言自始至终不变；
+#   5. 强杀进程，断言工作区在 1 秒内自动回到基线（不留僵尸保留区）；
+#   6. 以 `--no-appbar` 预览模式启动，断言工作区与基线一致（调试期不占桌面）。
 #
 # 退出码即结论；结束时关闭 DeskMat、恢复配置与指针位置。
 [CmdletBinding()]
@@ -140,15 +142,13 @@ try {
     $pointerBackup = [ReserveCheck]::Pointer()
     $screenW = [ReserveCheck]::ScreenWidth()
     $screenH = [ReserveCheck]::ScreenHeight()
+    # DeskMat 未运行时的工作区：没有任何保留区，只有系统任务栏。
+    $baseline = [ReserveCheck]::WorkArea()
 
     $process = Start-Process -FilePath $exePath -PassThru
     $bar = Wait-Until { $h = [ReserveCheck]::FindBar(); if ($h -ne [IntPtr]::Zero) { $h } else { $null } } 120000
     Add-Result '主栏出现' ($null -ne $bar) $(if ($bar) { "pid=$($process.Id)" } else { '等不到 DeskMatBarWindow' })
     if (-not $bar) { throw '主栏未出现' }
-
-    $edgeX = $screenW - 1
-    $midY = [int]($screenH / 2)
-    $midX = [int]($screenW / 2)
 
     # 自动隐藏开启后，指针不在栏内时栏体会立刻收起；栏厚从隐藏态矩形取更稳妥。
     $work0 = [ReserveCheck]::WorkArea()
@@ -164,6 +164,9 @@ try {
         "工作区宽 $workW · 屏宽 $screenW · 栏厚 $thickness"
 
     # 贴边唤出后为「显示态」：栏体右缘应与屏幕右缘重合。
+    $edgeX = $screenW - 1
+    $midY = [int]($screenH / 2)
+    $midX = [int]($screenW / 2)
     [ReserveCheck]::MovePointer($edgeX, $midY)
     $shown = Wait-Until {
         $r = ([ReserveCheck]::BarRect($bar)) -split ','
@@ -200,9 +203,35 @@ try {
     Add-Result "贴边 $Rounds 轮工作区不变" ($drift.Count -eq 0) `
         $(if ($drift.Count -eq 0) { "始终为 $work0" } else { ($drift | Select-Object -First 3) -join '; ' })
 
-    [ReserveCheck]::Close($bar)
+    # 强杀（不走 WM_CLOSE、不给 ABM_REMOVE 机会）：系统应在窗口销毁后撤销保留区。
+    $process | Stop-Process -Force -ErrorAction SilentlyContinue
+    $restored = Wait-Until {
+        $now = [ReserveCheck]::WorkArea()
+        if ($now -eq $baseline) { $now } else { $null }
+    } 1500
+    Add-Result '强杀后工作区自动恢复' ($null -ne $restored) `
+        $(if ($restored) { "回到基线 $baseline（未留僵尸保留区）" } else { "1.5s 内未回到基线 $baseline，当前 $([ReserveCheck]::WorkArea())" })
+
+    # 预览模式（`--no-appbar`）：界面照常出现，但不注册保留区，桌面工作区不变。
+    # 这里把自动隐藏关掉，看的是「贴右缘的完整栏体」，避免收起态干扰几何断言。
+    $entries.'bar.auto_hide' = 'false'
+    ($json | ConvertTo-Json -Depth 8) | Set-Content -LiteralPath $ConfigPath -Encoding utf8
+    $preview = Start-Process -FilePath $exePath -ArgumentList '--no-appbar' -PassThru
+    $previewBar = Wait-Until { $h = [ReserveCheck]::FindBar(); if ($h -ne [IntPtr]::Zero) { $h } else { $null } } 120000
+    Start-Sleep -Milliseconds 600
+    $previewWork = [ReserveCheck]::WorkArea()
+    Add-Result '预览模式不占用桌面（--no-appbar）' ($null -ne $previewBar -and $previewWork -eq $baseline) `
+        $(if ($null -eq $previewBar) { '预览进程未出现主栏' } else { "主栏已出现 · 工作区 $previewWork（基线 $baseline）" })
+    if ($previewBar -ne [IntPtr]::Zero) {
+        $previewRect = ([ReserveCheck]::BarRect($previewBar)) -split ','
+        $previewThickness = [int]$previewRect[2] - [int]$previewRect[0]
+        Add-Result '预览模式栏体仍贴屏幕右缘' ([int]$previewRect[2] -eq $screenW) `
+            "栏体右缘 $($previewRect[2]) · 屏宽 $screenW · 栏厚 $previewThickness"
+        [ReserveCheck]::Close($previewBar)
+    }
     Start-Sleep -Milliseconds 700
-    if (-not $process.HasExited) { $process | Stop-Process -ErrorAction SilentlyContinue }
+    if (-not $preview.HasExited) { $preview | Stop-Process -ErrorAction SilentlyContinue }
+
     [ReserveCheck]::MovePointer(([int]($pointerBackup -split ',')[0]), ([int]($pointerBackup -split ',')[1]))
 }
 finally {

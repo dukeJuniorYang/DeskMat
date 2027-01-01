@@ -223,14 +223,26 @@ fn run(messages: &i18n::Messages) -> deskmat_core::error::Result<()> {
         }
     }
 
-    let mut app = app::App::build(
-        started,
-        schema,
-        config,
-        registry,
-        Box::new(guard),
-        messages.clone(),
-    )?;
+    // 调试 / 预览：`--no-appbar` 只把主栏贴到屏幕右缘，不注册保留区，桌面不被重排。
+    let bar_mode = app::AppBarMode::from_args(&std::env::args().collect::<Vec<_>>());
+    let mut app = match bar_mode {
+        app::AppBarMode::Preview => app::App::build_preview(
+            started,
+            schema,
+            config,
+            registry,
+            Box::new(guard),
+            messages.clone(),
+        )?,
+        app::AppBarMode::Reserve => app::App::build(
+            started,
+            schema,
+            config,
+            registry,
+            Box::new(guard),
+            messages.clone(),
+        )?,
+    };
     app.run()?;
 
     // 正常完成一个会话后清零连续崩溃计数（B5.2 恢复判定）。
