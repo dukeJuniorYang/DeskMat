@@ -46,6 +46,15 @@ pub fn baseline_schema(messages: &Messages) -> Result<ConfigSchema> {
         messages.text("config.enabled.label"),
     ))?;
 
+    // 主栏自动显示/隐藏（仿 Win11 任务栏「自动隐藏」）：默认关闭，与任务栏默认一致。
+    schema.register(ConfigSchemaEntry::new(
+        "bar.auto_hide",
+        ConfigType::Bool,
+        Some("false".into()),
+        ValueRange::Free,
+        messages.text("config.bar_auto_hide.label"),
+    ))?;
+
     Ok(schema)
 }
 
@@ -64,6 +73,7 @@ mod tests {
         schema.validate("locale", "en-US")?;
         schema.validate("opacity", "0.5")?;
         schema.validate("enabled", "false")?;
+        schema.validate("bar.auto_hide", "true")?;
         Ok(())
     }
 
@@ -75,6 +85,7 @@ mod tests {
         assert!(schema.validate("locale", "fr-FR").is_err());
         assert!(schema.validate("opacity", "1.5").is_err());
         assert!(schema.validate("enabled", "yes").is_err());
+        assert!(schema.validate("bar.auto_hide", "sometimes").is_err());
         assert!(schema.validate("missing", "x").is_err());
         Ok(())
     }

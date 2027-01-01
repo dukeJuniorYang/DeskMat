@@ -19,6 +19,9 @@
 //! | [`types`] | 跨模块共享的值对象 |
 //! | [`appbar`] | 桌面边缘占位（AppBar） |
 //! | [`bar`] | 主栏图标列的视图模型与纯布局 |
+//! | [`skin`] | 主栏皮肤（对齐 Win11 任务栏的配色令牌） |
+//! | [`backdrop`] | 栏体背景快照的模糊与压色 |
+//! | [`autohide`] | 主栏自动隐藏状态机（仿任务栏自动隐藏） |
 //! | [`surface`] | 可绘制表面（窗口） |
 //! | [`theme`] | 系统主题来源 |
 //! | [`plugin`] | 插件契约与宿主上下文 |
@@ -42,6 +45,8 @@
 //! [`dispatch::AppBarHandle`] 投递，详见 [`dispatch`] 模块文档。
 
 pub mod appbar;
+pub mod autohide;
+pub mod backdrop;
 pub mod background;
 pub mod bar;
 pub mod bus;
@@ -58,6 +63,7 @@ pub mod request;
 pub mod scheduler;
 pub mod shutdown;
 pub mod single_instance;
+pub mod skin;
 pub mod startup;
 pub mod surface;
 pub mod theme;
@@ -67,6 +73,7 @@ pub mod types;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
 
+pub use autohide::{AutoHide, AutoHidePhase, HIDE_DELAY_MS, STRIP_LOGICAL};
 pub use background::{
     BackgroundCloseReport, BackgroundId, BackgroundJob, BackgroundOutcome, BackgroundRecord,
     BackgroundRegistry, BackgroundState, CancellationToken, BACKGROUND_COLLECT_BUDGET,
@@ -99,6 +106,7 @@ pub use single_instance::{
     decide, AppIntent, ForwardResult, HandshakeOutcome, InstanceLock, IntentForwarder,
     SingleInstanceGuard, FORWARD_TIMEOUT,
 };
+pub use skin::BarSkin;
 pub use startup::{run_plan, StartupOutcome, StartupStep, StepRecord, StepResult, StepStatus};
 pub use tray::{render_tooltip, TrayCommand, TrayHost, TrayLabels, TOOLTIP_MAX_CHARS};
 pub use types::{Edge, Rect, ThemeMode};

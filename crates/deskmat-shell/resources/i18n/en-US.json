@@ -12,6 +12,7 @@
   "config.locale.label": "Language",
   "config.opacity.label": "Opacity",
   "config.enabled.label": "Enable switch",
+  "config.bar_auto_hide.label": "Auto-hide the bar",
   "config.theme.option.auto": "Follow system",
   "config.theme.option.dark": "Dark",
   "config.theme.option.light": "Light",

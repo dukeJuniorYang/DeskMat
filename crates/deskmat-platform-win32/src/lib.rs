@@ -32,6 +32,7 @@
 
 mod a11y;
 pub mod appbar;
+mod backdrop;
 pub mod crash_dump;
 pub mod dialog;
 pub mod dispatcher;

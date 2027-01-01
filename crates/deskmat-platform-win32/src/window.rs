@@ -2,22 +2,21 @@
 //!
 //! 对应 [`deskmat_core::surface::Surface`]。
 
+use deskmat_core::autohide::{AutoHide, AutoHidePhase, HIDE_DELAY_MS};
 use deskmat_core::bar::{BarItem, BarLayout, BarMetrics, BarTile};
 use deskmat_core::error::{Error, Result};
+use deskmat_core::skin::BarSkin;
 use deskmat_core::surface::Surface;
 use deskmat_core::theme::Theme;
-use deskmat_core::types::{Rect, ThemeMode};
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use deskmat_core::types::Rect;
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::ThreadId;
 use windows::core::{w, Interface, PCWSTR};
 use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
-use windows::Win32::Graphics::Dwm::{
-    DwmSetWindowAttribute, DWMSBT_TRANSIENTWINDOW, DWMWA_SYSTEMBACKDROP_TYPE,
-};
 use windows::Win32::Graphics::Gdi::{
-    BeginPaint, ClientToScreen, CreateSolidBrush, DeleteObject, EndPaint, FillRect, InvalidateRect,
-    HDC, PAINTSTRUCT,
+    BeginPaint, ClientToScreen, CreateRoundRectRgn, CreateSolidBrush, DeleteObject, EndPaint,
+    FillRect, FillRgn, InvalidateRect, HDC, HGDIOBJ, PAINTSTRUCT,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Accessibility::{IAccessible, LresultFromObject, NotifyWinEvent};
@@ -29,12 +28,13 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DrawIconEx, GetClientRect, GetWindowLongPtrW,
-    GetWindowRect, LoadCursorW, PostQuitMessage, RegisterClassExW, SetWindowLongPtrW, SetWindowPos,
-    ShowWindow, DI_NORMAL, EVENT_OBJECT_FOCUS, EVENT_OBJECT_NAMECHANGE, EVENT_OBJECT_STATECHANGE,
-    GWLP_USERDATA, IDC_ARROW, OBJID_CLIENT, SWP_NOACTIVATE, SWP_NOZORDER, SW_HIDE, SW_SHOWNA,
-    WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND, WM_GETOBJECT,
-    WM_KEYDOWN, WM_KILLFOCUS, WM_LBUTTONUP, WM_MOUSEMOVE, WM_NCDESTROY, WM_PAINT, WM_RBUTTONUP,
-    WM_SETFOCUS, WNDCLASSEXW,
+    GetWindowRect, KillTimer, LoadCursorW, PostQuitMessage, RegisterClassExW, SetTimer,
+    SetWindowLongPtrW, SetWindowPos, ShowWindow, DI_NORMAL, EVENT_OBJECT_FOCUS,
+    EVENT_OBJECT_NAMECHANGE, EVENT_OBJECT_STATECHANGE, GWLP_USERDATA, IDC_ARROW, OBJID_CLIENT,
+    SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE, SW_SHOWNA, WINDOW_EX_STYLE, WINDOW_STYLE,
+    WM_APP, WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND, WM_GETOBJECT, WM_KEYDOWN, WM_KILLFOCUS,
+    WM_LBUTTONUP, WM_MOUSEMOVE, WM_NCDESTROY, WM_PAINT, WM_RBUTTONUP, WM_SETFOCUS, WM_TIMER,
+    WNDCLASSEXW,
 };
 
 use crate::a11y::{A11yChild, A11yCommand, A11yShared, A11ySnapshot, BarAccessible};
@@ -46,8 +46,19 @@ const WM_BAR_A11Y: u32 = WM_APP + 0x23;
 /// 窗口类名。
 const CLASS_NAME: PCWSTR = w!("DeskMatBarWindow");
 
-/// 栏体与桌面交界侧分隔线宽度（物理像素，96 DPI 基准）。
-const SEPARATOR_WIDTH: i32 = 1;
+/// 自动隐藏动画定时器（16ms ≈ 60fps）。
+const TIMER_SLIDE: usize = 1;
+
+/// 自动隐藏的延迟收起定时器（指针离开栏体后等一段时间再滑出）。
+const TIMER_HIDE_DELAY: usize = 2;
+
+/// 自动隐藏每帧推进的物理像素；按 DPI 换算后约 300ms 走完整个栏厚。
+const SLIDE_STEP_LOGICAL: i32 = 5;
+
+/// 一帧滑动（16ms）推进的物理像素。
+fn slide_step(dpi: u32) -> i32 {
+    crate::dpi::scale(SLIDE_STEP_LOGICAL, dpi).max(1)
+}
 
 /// AppBar 使用的窗口样式：不抢焦点、不进任务栏、无边框。
 const EX_STYLE: WINDOW_EX_STYLE = WINDOW_EX_STYLE(
@@ -55,56 +66,52 @@ const EX_STYLE: WINDOW_EX_STYLE = WINDOW_EX_STYLE(
         | windows::Win32::UI::WindowsAndMessaging::WS_EX_NOACTIVATE.0,
 );
 
-/// 主栏皮肤令牌，配色对齐 Win11 任务栏（浅色/深色两套）。
+/// 主栏绘制令牌：由 [`BarSkin`] 折算成的 GDI 颜色，外加圆角半径。
 ///
-/// 栏体背景走 Desktop Acrylic 合成透出壁纸；`background` 仅作为合成背景
-/// 不可用时的纯色兜底，以及亚克力色调的参考基色。`separator` 用于栏体与
-/// 桌面交界侧轮廓线；`foreground` 用于运行指示条与占位块文字，`hover` 为图标悬停底色。
-#[derive(Debug, Clone, Copy)]
+/// 半透明的悬停/按下色在这里就折算成「叠在栏体上之后」的实色——GDI 的 `FillRect`
+/// 不吃 alpha，先算好再画，观感与任务栏的半透明胶囊一致。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct BarTokens {
-    /// 栏体背景兜底色（亚克力不可用时填充）。
-    background: COLORREF,
-    /// 图标 / 前景文字。
+    /// 栏体兜底纯色（背景快照不可用时填这条）。
+    surface: COLORREF,
+    /// 图标占位块文字 / 「更多」省略号。
     foreground: COLORREF,
-    /// 图标悬停底色。
+    /// 悬停胶囊（已叠成实色）。
     hover: COLORREF,
-    /// 栏体与桌面交界侧轮廓线。
-    separator: COLORREF,
-    /// 键盘焦点环颜色（强调色）。
+    /// 按下胶囊（已叠成实色）。
+    pressed: COLORREF,
+    /// 运行指示条：运行中但不在前台。
+    indicator: COLORREF,
+    /// 运行指示条：前台项（强调色）。
+    indicator_active: COLORREF,
+    /// 键盘焦点环（强调色）。
     focus: COLORREF,
+    /// 悬停 / 指示条的圆角半径（96 DPI 基准，绘制时按 DPI 缩放）。
+    radius: i32,
 }
 
 impl BarTokens {
-    /// 按深浅模式与高对比度取一套令牌；强调色暂不参与栏体背景。
-    ///
-    /// 高对比度下不使用柔和中间色，改用纯黑底 / 纯白前景 / 纯白分隔线，
-    /// 悬停用深灰底保证白字对比；此时亚克力合成层也应关闭，强制纯色兜底。
+    /// 按主题取一套绘制令牌；深浅与高对比度口径全部由 [`BarSkin`] 决定。
     fn for_theme(theme: &Theme) -> Self {
-        if theme.high_contrast {
-            return Self {
-                background: rgb(0x00_0000),
-                foreground: rgb(0xFF_FFFF),
-                hover: rgb(0x2A_2A2A),
-                separator: rgb(0xFF_FFFF),
-                focus: rgb(0xFF_FFFF),
-            };
+        let skin = BarSkin::for_theme(theme);
+        Self {
+            surface: rgb(skin.surface),
+            foreground: rgb(skin.foreground),
+            hover: rgb(skin.hover_solid()),
+            pressed: rgb(skin.pressed_solid()),
+            indicator: rgb(skin.indicator),
+            indicator_active: rgb(skin.indicator_active),
+            focus: rgb(skin.focus),
+            radius: skin.radius,
         }
-        match theme.mode {
-            // Win11 浅色任务栏：浅灰白底、近黑前景、浅灰悬停。前景口径与设置面板文字令牌一致。
-            ThemeMode::Light => Self {
-                background: rgb(0xF3_F3F3),
-                foreground: rgb(0x20_2020),
-                hover: rgb(0xE5_E5E5),
-                separator: rgb(0xDA_DADA),
-                focus: rgb(0x00_67C0),
-            },
-            ThemeMode::Dark => Self {
-                background: rgb(0x20_2020),
-                foreground: rgb(0xF0_F0F0),
-                hover: rgb(0x2D_2D2D),
-                separator: rgb(0x3A_3A3A),
-                focus: rgb(0x60_CDFF),
-            },
+    }
+
+    /// 运行指示条颜色：前台项取强调色。
+    fn indicator_for(&self, active: bool) -> COLORREF {
+        if active {
+            self.indicator_active
+        } else {
+            self.indicator
         }
     }
 }
@@ -114,21 +121,52 @@ fn rgb(rgb: u32) -> COLORREF {
     COLORREF(((rgb & 0xFF) << 16) | (rgb & 0xFF00) | ((rgb >> 16) & 0xFF))
 }
 
-/// 为窗口启用 Desktop Acrylic（桌面亚克力）合成背景，材质对齐 Win11 任务栏。
+/// 抓一次栏体背后的屏幕像素并压色，作为栏体底色。
 ///
-/// 返回 DWM 调用是否成功；失败时窗口过程回退纯色兜底填充，不报错中断启动。
+/// **必须在窗口显示之前调用**：此时目标区域还是壁纸，抓到的才是“栏体背后”的像素；
+/// 窗口已经显示时抓到的会是自己。主题变化不重抓，只按缓存原图重新压色（见
+/// [`refresh_backdrop_tint`]）。
 #[allow(unsafe_code)]
-unsafe fn enable_desktop_acrylic(hwnd: HWND) -> bool {
-    // SAFETY: hwnd 由调用方保证有效；`backdrop` 为局部枚举值，下面传入的
-    // 指针指向其内存，大小与类型一致。
-    let backdrop = DWMSBT_TRANSIENTWINDOW;
-    DwmSetWindowAttribute(
-        hwnd,
-        DWMWA_SYSTEMBACKDROP_TYPE,
-        &backdrop as *const _ as *const core::ffi::c_void,
-        std::mem::size_of_val(&backdrop) as u32,
-    )
-    .is_ok()
+unsafe fn capture_backdrop(hwnd: HWND, state: *mut WindowProcState) {
+    if state.is_null() {
+        return;
+    }
+    let mut rc = RECT::default();
+    let _ = GetWindowRect(hwnd, &mut rc);
+    let rect = Rect::new(rc.left, rc.top, rc.right - rc.left, rc.bottom - rc.top);
+    let skin = *(*state)
+        .skin
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut captured = crate::backdrop::Backdrop::capture(rect).map(|mut shot| {
+        shot.retint(&skin);
+        shot
+    });
+    // 抓不到（远程会话、区域被遮挡）时留空：绘制退回纯色兜底，不影响启动。
+    let mut slot = (*state)
+        .snapshot
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    *slot = captured.take();
+}
+
+/// 按当前皮肤重新压色已有快照（主题切换时调用，不重抓屏幕）。
+#[allow(unsafe_code)]
+unsafe fn refresh_backdrop_tint(state: *mut WindowProcState) {
+    if state.is_null() {
+        return;
+    }
+    let skin = *(*state)
+        .skin
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut slot = (*state)
+        .snapshot
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some(shot) = slot.as_mut() {
+        shot.retint(&skin);
+    }
 }
 
 /// 窗口交互事件：由窗口过程写入，UI 线程消息循环在每轮开头取走处理。
@@ -147,6 +185,14 @@ pub enum WindowEvent {
     MetricsChanged {
         /// 新显示器的 DPI（96 = 100% 缩放）。
         dpi: u32,
+    },
+    /// 自动隐藏状态变化（仿任务栏自动隐藏）。
+    ///
+    /// `hidden` 为真表示栏体已完全滑出屏幕、只剩贴边细条，编排层应把 AppBar 保留区
+    /// 一并收窄；为假表示已（或即将）完全展开，保留区恢复完整厚度。
+    AutoHideChanged {
+        /// 是否已完全隐藏。
+        hidden: bool,
     },
 }
 
@@ -205,24 +251,24 @@ impl BarState {
 /// 每个边栏窗口在 `GWLP_USERDATA` 中挂接的窗口过程状态。
 struct WindowProcState {
     events: WindowEvents,
-    /// 栏体背景色（GDI COLORREF，存为 u32，亚克力不可用时兜底填充）。
-    background: AtomicU32,
-    /// 栏体与桌面交界侧的分隔线颜色（GDI COLORREF，存为 u32）。
-    separator: AtomicU32,
-    /// 图标 / 运行指示条前景色（GDI COLORREF，存为 u32）。
-    foreground: AtomicU32,
-    /// 图标悬停底色（GDI COLORREF，存为 u32）。
-    hover: AtomicU32,
-    /// 键盘焦点环颜色（GDI COLORREF，存为 u32）。
-    focus_ring: AtomicU32,
-    /// Desktop Acrylic 合成背景是否启用成功（DWM 能力判定）。
-    backdrop: AtomicBool,
-    /// 当前是否高对比度模式；为真时即使 DWM 可用也强制纯色兜底。
+    /// 绘制令牌（GDI 颜色），随主题刷新。
+    tokens: Mutex<BarTokens>,
+    /// 皮肤令牌（含 alpha 口径），压色背景快照时要用完整版本。
+    skin: Mutex<BarSkin>,
+    /// 栏体背景快照：模糊后的壁纸 + 主题压色。`None` 表示抓取失败，绘制退回纯色。
+    snapshot: Mutex<Option<crate::backdrop::Backdrop>>,
+    /// 自动隐藏状态机（仿 Win11 任务栏自动隐藏）。
+    autohide: Mutex<AutoHide>,
+    /// 栏体完全展开时贴着屏幕边缘的右边界（物理像素），滑动时据此换算横坐标。
+    anchor_right: AtomicI32,
+    /// 当前是否高对比度模式；为真时不做模糊，栏体压成不透明纯色。
     high_contrast: AtomicBool,
     /// 是否已登记鼠标离开跟踪（`TrackMouseEvent` 只需登记一次）。
     tracking_leave: AtomicBool,
     /// 窗口当前是否持有键盘焦点；为真时才绘制焦点环。
     has_focus: AtomicBool,
+    /// 焦点是否由键盘输入引起（Tab / Enter）。鼠标点击不算，框与任务栏一致不画焦点环。
+    focus_visible: AtomicBool,
     /// 主栏图标列状态。
     bar: Mutex<BarState>,
     /// 图标资源缓存。
@@ -260,8 +306,6 @@ impl Win32Window {
     ) -> Result<(Self, WindowEvents)> {
         let events = WindowEvents::default();
         let tokens = BarTokens::for_theme(theme);
-        let background = tokens.background.0;
-        let separator = tokens.separator.0;
         // SAFETY: 传入的指针均指向有效静态字符串，尺寸参数由调用方保证非负。
         unsafe {
             let hinstance = crate::error::map_result(GetModuleHandleW(None))?;
@@ -293,19 +337,23 @@ impl Win32Window {
                 HINSTANCE::from(hinstance),
                 None,
             ))?;
-            // 先判定 DWM 亚克力能力；高对比度是叠加条件，绘制时再按模式决定是否铺合成层。
-            let backdrop_available = enable_desktop_acrylic(hwnd);
+            // 皮肤与绘制令牌都由主题折算；亚克力改走背景快照，不再依赖 DWM 未公开属性。
+            let skin = BarSkin::for_theme(theme);
             let state = Box::into_raw(Box::new(WindowProcState {
                 events: events.clone(),
-                background: AtomicU32::new(background),
-                separator: AtomicU32::new(separator),
-                foreground: AtomicU32::new(tokens.foreground.0),
-                hover: AtomicU32::new(tokens.hover.0),
-                focus_ring: AtomicU32::new(tokens.focus.0),
-                backdrop: AtomicBool::new(backdrop_available),
+                tokens: Mutex::new(tokens),
+                skin: Mutex::new(skin),
+                snapshot: Mutex::new(None),
+                autohide: Mutex::new(AutoHide::new(
+                    bounds.w,
+                    crate::dpi::scale(deskmat_core::autohide::STRIP_LOGICAL, 96),
+                    false,
+                )),
+                anchor_right: AtomicI32::new(bounds.x + bounds.w),
                 high_contrast: AtomicBool::new(theme.high_contrast),
                 tracking_leave: AtomicBool::new(false),
                 has_focus: AtomicBool::new(false),
+                focus_visible: AtomicBool::new(false),
                 bar: Mutex::new(BarState::new()),
                 icons: Mutex::new(IconCache::new()),
                 a11y: A11yShared::new(),
@@ -459,8 +507,20 @@ impl Win32Window {
 impl Surface for Win32Window {
     fn show(&self) -> Result<()> {
         self.ensure_ui_thread()?;
-        // SAFETY: hwnd 有效；SW_SHOWNA 表示显示但不激活。
+        // SAFETY: hwnd 有效；state 指针在 WM_NCDESTROY 前一直有效。
         unsafe {
+            let state = GetWindowLongPtrW(self.hwnd, GWLP_USERDATA) as *mut WindowProcState;
+            // 显示前抓背景：此刻窗口还没盖住目标区域，抓到的是它背后的壁纸。
+            if !state.is_null()
+                && (*state)
+                    .snapshot
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .is_none()
+            {
+                capture_backdrop(self.hwnd, state);
+            }
+            // SW_SHOWNA 表示显示但不激活。
             let _ = ShowWindow(self.hwnd, SW_SHOWNA);
         }
         self.visible.store(true, Ordering::Release);
@@ -490,6 +550,29 @@ impl Surface for Win32Window {
                 bounds.h,
                 SWP_NOZORDER,
             ))?;
+            let state = GetWindowLongPtrW(self.hwnd, GWLP_USERDATA) as *mut WindowProcState;
+            if !state.is_null() {
+                // 几何变了：记下新的贴边右界（自动隐藏按它换算横坐标），
+                // 并丢掉旧快照——尺寸不符会被 `blit` 拒掉，等下次显示前重抓。
+                (*state)
+                    .anchor_right
+                    .store(bounds.x + bounds.w, Ordering::Release);
+                *(*state)
+                    .snapshot
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+                (*state)
+                    .autohide
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .set_thickness(
+                        bounds.w,
+                        crate::dpi::scale(
+                            deskmat_core::autohide::STRIP_LOGICAL,
+                            self.current_dpi(),
+                        ),
+                    );
+            }
         }
         Ok(())
     }
@@ -524,22 +607,24 @@ impl Surface for Win32Window {
     fn apply_theme(&self, theme: &Theme) -> Result<()> {
         self.ensure_ui_thread()?;
         let tokens = BarTokens::for_theme(theme);
-        let background = tokens.background.0;
-        let separator = tokens.separator.0;
+        let skin = BarSkin::for_theme(theme);
         // SAFETY: hwnd 有效；state 指针在 WM_NCDESTROY 前一直有效。
         unsafe {
             let state = GetWindowLongPtrW(self.hwnd, GWLP_USERDATA) as *mut WindowProcState;
             if !state.is_null() {
-                (*state).background.store(background, Ordering::Release);
-                (*state).separator.store(separator, Ordering::Release);
-                (*state)
-                    .foreground
-                    .store(tokens.foreground.0, Ordering::Release);
-                (*state).hover.store(tokens.hover.0, Ordering::Release);
-                (*state).focus_ring.store(tokens.focus.0, Ordering::Release);
+                *(*state)
+                    .tokens
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner()) = tokens;
+                *(*state)
+                    .skin
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner()) = skin;
                 (*state)
                     .high_contrast
                     .store(theme.high_contrast, Ordering::Release);
+                // 背景快照不重抓屏幕（此时已被自己盖住），只按新皮肤重新压色。
+                refresh_backdrop_tint(state);
             }
             let _ = InvalidateRect(self.hwnd, None, true);
         }
@@ -563,6 +648,33 @@ impl Surface for Win32Window {
                 .more_label = Some(template.to_owned());
             publish_bar_a11y(self.hwnd, state);
             let _ = InvalidateRect(self.hwnd, None, true);
+        }
+        Ok(())
+    }
+
+    fn set_auto_hide(&self, enabled: bool) -> Result<()> {
+        self.ensure_ui_thread()?;
+        let state = self.proc_state()?;
+        // SAFETY: state 非空且由本窗口持有；只改状态机与窗口位置。
+        unsafe {
+            let dpi = window_dpi(self.hwnd);
+            let strip = crate::dpi::scale(deskmat_core::autohide::STRIP_LOGICAL, dpi);
+            let mut autohide = (*state)
+                .autohide
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let mut rc = RECT::default();
+            let _ = GetWindowRect(self.hwnd, &mut rc);
+            autohide.set_thickness(rc.right - rc.left, strip);
+            let moved = autohide.set_enabled(enabled);
+            let offset = autohide.offset();
+            drop(autohide);
+            // 关闭自动隐藏时若栏体正在屏幕外，立刻滑回原位。
+            if moved || offset != 0 {
+                slide_bar(self.hwnd, state, offset);
+            }
+            let _ = KillTimer(self.hwnd, TIMER_SLIDE);
+            let _ = KillTimer(self.hwnd, TIMER_HIDE_DELAY);
         }
         Ok(())
     }
@@ -698,20 +810,24 @@ unsafe fn bar_layout(hwnd: HWND, state: *mut WindowProcState) -> Option<BarLayou
     ))
 }
 
-/// 绘制主栏图标列：悬停底色、图标（或占位块）、运行指示条、键盘焦点环。
+/// 绘制主栏图标列：悬停胶囊、图标（或占位块）、运行指示条、键盘焦点环。
 ///
-/// 按当前页码的页内单元逐格绘制；页内最后一个单元可能是「更多」入口（三个小方块），
-/// 点击它翻页而不是激活插件。
+/// 几何全部取自 [`BarLayout`] 的 `icon_rect` / `hover_rect` / `indicator_rect`，
+/// 本函数只负责把矩形落成像素——图标 24、格距 44、指示条贴内侧等口径都在 core。
 #[allow(unsafe_code)]
 unsafe fn paint_bar_items(hdc: HDC, hwnd: HWND, state: *mut WindowProcState) {
     let Some(layout) = bar_layout(hwnd, state) else {
         return;
     };
     let metrics = layout.metrics();
-    let foreground = COLORREF((*state).foreground.load(Ordering::Acquire));
-    let hover_color = COLORREF((*state).hover.load(Ordering::Acquire));
-    let focus_color = COLORREF((*state).focus_ring.load(Ordering::Acquire));
+    let dpi = window_dpi(hwnd);
+    let tokens = *(*state)
+        .tokens
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let radius = crate::dpi::scale(tokens.radius, dpi);
     let has_focus = (*state).has_focus.load(Ordering::Acquire);
+    let focus_visible = (*state).focus_visible.load(Ordering::Acquire);
     let mut client = RECT::default();
     let _ = GetClientRect(hwnd, &mut client);
 
@@ -723,37 +839,32 @@ unsafe fn paint_bar_items(hdc: HDC, hwnd: HWND, state: *mut WindowProcState) {
     let tiles = layout.page_tiles(page);
     // 页内最后一个单元可能是「更多」入口：溢出层的翻页手柄。
     for (slot, tile) in tiles.iter().enumerate() {
-        let Some(rect) = layout.tile_rect(page, slot) else {
+        let Some(slot_rect) = layout.tile_rect(page, slot) else {
             continue;
         };
-        if rect.y < 0 || rect.y + rect.h > client.bottom {
+        if slot_rect.y < 0 || slot_rect.y + slot_rect.h > client.bottom {
             continue;
         }
-        let slot_rc = RECT {
-            left: rect.x,
-            top: rect.y,
-            right: rect.x + rect.w,
-            bottom: rect.y + rect.h,
-        };
-        let x = rect.x + (rect.w - metrics.icon) / 2;
-        let y = rect.y;
+        let hover_rect = to_rect(layout.hover_rect(slot_rect));
+        let icon_rect = layout.icon_rect(slot_rect);
+        let icon_side = icon_rect.w.min(icon_rect.h);
         match tile {
             BarTile::Item(index) => {
                 let Some(item) = bar.items.get(*index) else {
                     continue;
                 };
                 if item.enabled && bar.hover == Some(slot) {
-                    fill(hdc, &slot_rc, hover_color);
+                    fill_round(hdc, &hover_rect, radius, tokens.hover);
                 }
                 match bar.icons.get(*index).copied().flatten() {
                     Some(icon) => {
                         let _ = DrawIconEx(
                             hdc,
-                            x,
-                            y,
+                            icon_rect.x,
+                            icon_rect.y,
                             icon,
-                            metrics.icon,
-                            metrics.icon,
+                            icon_side,
+                            icon_side,
                             0,
                             None,
                             DI_NORMAL,
@@ -761,46 +872,36 @@ unsafe fn paint_bar_items(hdc: HDC, hwnd: HWND, state: *mut WindowProcState) {
                     }
                     None => {
                         // 无效 / 未提供图标：画确定性配色的占位块，避免出现空洞。
-                        let tile_rc = RECT {
-                            left: x,
-                            top: y,
-                            right: x + metrics.icon,
-                            bottom: y + metrics.icon,
-                        };
-                        fill(hdc, &tile_rc, placeholder_color(&item.key));
-                        let inset = (metrics.icon / 4).max(1);
+                        let tile_rc = to_rect(icon_rect);
+                        fill_round(hdc, &tile_rc, radius, placeholder_color(&item.key));
+                        let inset = (icon_side / 4).max(1);
                         let inner = RECT {
-                            left: x + inset,
-                            top: y + inset,
-                            right: x + metrics.icon - inset,
-                            bottom: y + metrics.icon - inset,
+                            left: tile_rc.left + inset,
+                            top: tile_rc.top + inset,
+                            right: tile_rc.right - inset,
+                            bottom: tile_rc.bottom - inset,
                         };
-                        fill(hdc, &inner, rgb(0xFF_FFFF));
+                        fill_round(hdc, &inner, radius, rgb(0xFF_FFFF));
                     }
                 }
                 if item.running {
-                    // 运行指示条：图标正下方居中，宽度取图标一半（对齐 Win11 任务栏观感）。
-                    let width = (metrics.icon / 2).max(3);
-                    let indicator = RECT {
-                        left: x + (metrics.icon - width) / 2,
-                        top: y + metrics.icon + 1,
-                        right: x + (metrics.icon - width) / 2 + width,
-                        bottom: y + metrics.icon + 3,
-                    };
-                    fill(hdc, &indicator, foreground);
+                    // 运行指示条：贴图标内侧的细长圆角胶囊；前台项取强调色。
+                    let indicator = to_rect(layout.indicator_rect(slot_rect));
+                    let pill = (indicator.bottom - indicator.top) / 2;
+                    fill_round(hdc, &indicator, pill, tokens.indicator_for(item.active));
                 }
             }
             BarTile::More { .. } => {
                 if bar.hover == Some(slot) {
-                    fill(hdc, &slot_rc, hover_color);
+                    fill_round(hdc, &hover_rect, radius, tokens.hover);
                 }
                 // 「更多」格：三个并排小方块（省略号），沿用前景色；
                 // 具体剩余项数由读屏与后续浮出列表承担，这里只做可点入口。
                 let dot = (metrics.icon / 6).max(2);
                 let gap = (dot * 3 / 2).max(1);
                 let total = dot * 3 + gap * 2;
-                let left = x + (metrics.icon - total) / 2;
-                let top = y + (metrics.icon - dot) / 2;
+                let left = icon_rect.x + (icon_side - total) / 2;
+                let top = icon_rect.y + (icon_side - dot) / 2;
                 for step in 0..3 {
                     let dot_rc = RECT {
                         left: left + step * (dot + gap),
@@ -808,7 +909,7 @@ unsafe fn paint_bar_items(hdc: HDC, hwnd: HWND, state: *mut WindowProcState) {
                         right: left + step * (dot + gap) + dot,
                         bottom: top + dot,
                     };
-                    fill(hdc, &dot_rc, foreground);
+                    fill_round(hdc, &dot_rc, dot / 2, tokens.foreground);
                 }
             }
             // 新增单元类型默认不绘制，避免未实现时画出错位内容。
@@ -816,10 +917,52 @@ unsafe fn paint_bar_items(hdc: HDC, hwnd: HWND, state: *mut WindowProcState) {
             _ => {}
         }
         // 焦点环画在最上层：仅窗口持有键盘焦点时显示，颜色取强调色令牌。
-        if has_focus && bar.focus == Some(slot) {
-            stroke(hdc, &slot_rc, (metrics.icon / 14).max(1), focus_color);
+        if has_focus && focus_visible && bar.focus == Some(slot) {
+            stroke(hdc, &hover_rect, (metrics.icon / 14).max(1), tokens.focus);
         }
     }
+}
+
+/// `core` 的 [`Rect`] 转成 GDI 的 `RECT`。
+fn to_rect(rect: Rect) -> RECT {
+    RECT {
+        left: rect.x,
+        top: rect.y,
+        right: rect.x + rect.w,
+        bottom: rect.y + rect.h,
+    }
+}
+
+/// 画圆角实心矩形（悬停胶囊 / 指示条 / 占位块）。
+///
+/// GDI 的 `FillRect` 只能画直角，圆角走 `CreateRoundRectRgn` + `FillRgn`；
+/// `radius <= 0` 时退回直角填充，避免退化路径上多建一次 region。
+#[allow(unsafe_code)]
+unsafe fn fill_round(hdc: HDC, rect: &RECT, radius: i32, color: COLORREF) {
+    if radius <= 0 || rect.right <= rect.left || rect.bottom <= rect.top {
+        fill(hdc, rect, color);
+        return;
+    }
+    // SAFETY: rect 由调用方给出有效矩形；region 与 brush 都是本函数创建的临时对象，
+    // 用完立即释放，不会泄漏。
+    let rgn = CreateRoundRectRgn(
+        rect.left,
+        rect.top,
+        rect.right,
+        rect.bottom,
+        radius * 2,
+        radius * 2,
+    );
+    if rgn.is_invalid() {
+        fill(hdc, rect, color);
+        return;
+    }
+    let brush = CreateSolidBrush(color);
+    if !brush.is_invalid() {
+        let _ = FillRgn(hdc, rgn, brush);
+        let _ = DeleteObject(brush);
+    }
+    let _ = DeleteObject(HGDIOBJ(rgn.0));
 }
 
 /// 命中的页内单元与槽位（按栏内纵坐标）；未命中返回 `None`。
@@ -1105,6 +1248,119 @@ unsafe fn bar_accessibility_lresult(
     Some(LresultFromObject(&IAccessible::IID, wparam, accessible))
 }
 
+/// 按自动隐藏的当前偏移把栏体横移到新位置：贴右缘，向左让出 `offset` 像素。
+#[allow(unsafe_code)]
+unsafe fn slide_bar(hwnd: HWND, state: *mut WindowProcState, offset: i32) {
+    if state.is_null() {
+        return;
+    }
+    let anchor = (*state).anchor_right.load(Ordering::Acquire);
+    let mut rc = RECT::default();
+    if GetWindowRect(hwnd, &mut rc).is_err() {
+        return;
+    }
+    let thickness = rc.right - rc.left;
+    let x = anchor - thickness + offset;
+    if x == rc.left {
+        return;
+    }
+    // 只移动不改变尺寸，也不激活窗口：与任务栏自动隐藏的「滑出」观感一致。
+    let _ = SetWindowPos(
+        hwnd,
+        None,
+        x,
+        rc.top,
+        0,
+        0,
+        SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+    );
+}
+
+/// 指针贴边或收到展开请求：进入滑出阶段并起动画定时器。
+#[allow(unsafe_code)]
+unsafe fn request_bar_reveal(hwnd: HWND, state: *mut WindowProcState) {
+    if state.is_null() {
+        return;
+    }
+    let started = {
+        let mut autohide = (*state)
+            .autohide
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        autohide.request_reveal()
+    };
+    if !started {
+        return;
+    }
+    // 先通知编排层恢复完整保留区，再开始滑动：否则滑入过程中栏体会压住工作区内容。
+    (*state)
+        .events
+        .push(WindowEvent::AutoHideChanged { hidden: false });
+    let _ = SetTimer(hwnd, TIMER_SLIDE, 16, None);
+}
+
+/// 指针离开栏体：等 [`HIDE_DELAY_MS`] 后再收起（避免贴边误触）。
+#[allow(unsafe_code)]
+unsafe fn schedule_bar_hide(hwnd: HWND, state: *mut WindowProcState) {
+    if state.is_null() {
+        return;
+    }
+    let enabled = (*state)
+        .autohide
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .enabled();
+    if enabled {
+        let _ = SetTimer(hwnd, TIMER_HIDE_DELAY, HIDE_DELAY_MS as u32, None);
+    }
+}
+
+/// 处理自动隐藏的两个定时器：延迟收起与逐帧滑动。
+#[allow(unsafe_code)]
+unsafe fn handle_autohide_timer(hwnd: HWND, state: *mut WindowProcState, id: usize) {
+    if state.is_null() {
+        return;
+    }
+    match id {
+        TIMER_HIDE_DELAY => {
+            let _ = KillTimer(hwnd, TIMER_HIDE_DELAY);
+            let started = {
+                let mut autohide = (*state)
+                    .autohide
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                autohide.request_hide()
+            };
+            if started {
+                let _ = SetTimer(hwnd, TIMER_SLIDE, 16, None);
+            }
+        }
+        TIMER_SLIDE => {
+            let step = slide_step(window_dpi(hwnd));
+            let (terminal, offset) = {
+                let mut autohide = (*state)
+                    .autohide
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                let terminal = autohide.tick(step);
+                (terminal, autohide.offset())
+            };
+            slide_bar(hwnd, state, offset);
+            if let Some(phase) = terminal {
+                let _ = KillTimer(hwnd, TIMER_SLIDE);
+                // 收起到端点时通知编排层收窄保留区；展开到端点无需再通知（前进已通知过）。
+                if phase == AutoHidePhase::Hidden {
+                    (*state)
+                        .events
+                        .push(WindowEvent::AutoHideChanged { hidden: true });
+                }
+                let _ = InvalidateRect(hwnd, None, false);
+            }
+        }
+        _ => {}
+    }
+}
+
 /// 窗口过程。
 ///
 /// # Safety
@@ -1149,49 +1405,33 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             let mut ps = PAINTSTRUCT::default();
             let hdc = BeginPaint(hwnd, &mut ps);
             if !hdc.is_invalid() {
-                let (backdrop, high_contrast) = if state.is_null() {
-                    (false, false)
+                let tokens = if state.is_null() {
+                    BarTokens::for_theme(&Theme::DARK)
                 } else {
-                    (
-                        (*state).backdrop.load(Ordering::Acquire),
-                        (*state).high_contrast.load(Ordering::Acquire),
-                    )
-                };
-                // 高对比度下强制纯色兜底，不铺半透明合成层。
-                let acrylic = backdrop && !high_contrast;
-                let separator = if state.is_null() {
-                    rgb(0xDA_DADA).0
-                } else {
-                    (*state).separator.load(Ordering::Acquire)
+                    *(*state)
+                        .tokens
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner())
                 };
                 let mut rc = RECT::default();
                 let _ = GetClientRect(hwnd, &mut rc);
-                // 亚克力合成成功时不铺不透明底色，留出合成层透出壁纸；失败时用兜底纯色填充。
-                if !acrylic {
-                    let background = if state.is_null() {
-                        rgb(0xF3_F3F3).0
-                    } else {
-                        (*state).background.load(Ordering::Acquire)
-                    };
-                    let brush = CreateSolidBrush(COLORREF(background));
-                    if !brush.is_invalid() {
-                        let _ = FillRect(hdc, &rc, brush);
-                        let _ = DeleteObject(brush);
+                // 先铺底：贴背景快照（壁纸模糊 + 主题压色），与任务栏同源；
+                // 快照缺失或尺寸不符时退回皮肤基色，保证任何情况下都有底色。
+                let mut painted = false;
+                if !state.is_null() {
+                    let snapshot = (*state)
+                        .snapshot
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    if let Some(shot) = snapshot.as_ref() {
+                        painted =
+                            shot.blit(hdc, Rect::new(0, 0, rc.right - rc.left, rc.bottom - rc.top));
                     }
                 }
-                // 左缘是与桌面交界侧：浅色 / 浅色壁纸背景对比偏弱时，靠这条分隔线勾勒栏体轮廓。
-                let sep_brush = CreateSolidBrush(COLORREF(separator));
-                if !sep_brush.is_invalid() {
-                    let sep_rc = RECT {
-                        left: 0,
-                        top: 0,
-                        right: SEPARATOR_WIDTH,
-                        bottom: rc.bottom,
-                    };
-                    let _ = FillRect(hdc, &sep_rc, sep_brush);
-                    let _ = DeleteObject(sep_brush);
+                if !painted {
+                    fill(hdc, &rc, tokens.surface);
                 }
-                // 图标列叠在栏体之上绘制（悬停底色 / 图标 / 运行指示条）。
+                // 图标列叠在栏体之上绘制（悬停胶囊 / 图标 / 运行指示条）。
                 paint_bar_items(hdc, hwnd, state);
                 let _ = EndPaint(hwnd, &ps);
             }
@@ -1201,6 +1441,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         }
         WM_MOUSEMOVE => {
             if !state.is_null() {
+                // 指针进到栏体上：取消待收起、并（隐藏态时）滑出。
+                // 收到 WM_MOUSEMOVE 本身就说明指针落在窗口内，隐藏态下窗口只剩一条边条。
+                let _ = KillTimer(hwnd, TIMER_HIDE_DELAY);
+                request_bar_reveal(hwnd, state);
                 let y = ((lparam.0 >> 16) & 0xFFFF) as u16 as i16 as i32;
                 let hovered = bar_tile_at(hwnd, state, y).map(|(slot, _tile)| slot);
                 let changed = {
@@ -1244,15 +1488,22 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 if changed {
                     let _ = InvalidateRect(hwnd, None, false);
                 }
+                // 指针离开栏体：按任务栏口径等 400ms 再收起（自动隐藏关闭时是空操作）。
+                schedule_bar_hide(hwnd, state);
             }
+            LRESULT(0)
+        }
+        WM_TIMER => {
+            handle_autohide_timer(hwnd, state, wparam.0);
             LRESULT(0)
         }
         WM_LBUTTONUP => {
             if !state.is_null() {
                 let y = ((lparam.0 >> 16) & 0xFFFF) as u16 as i16 as i32;
                 if let Some((slot, tile)) = bar_tile_at(hwnd, state, y) {
-                    // 点击既激活单元，也把键盘焦点落在该格上（不激活窗口，保持不抢前台）。
+                    // 鼠标点击：焦点落在该格，但不画焦点环（与任务栏一致，框只在键盘操作时出现）。
                     let _ = SetFocus(hwnd);
+                    (*state).focus_visible.store(false, Ordering::Release);
                     let _ = set_bar_focus(hwnd, state, Some(slot));
                     match tile {
                         BarTile::Item(index) => {
@@ -1317,6 +1568,8 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         WM_KEYDOWN => {
             // 只有持有键盘焦点的窗口才消费按键；失焦时交回系统默认处理。
             if !state.is_null() && (*state).has_focus.load(Ordering::Acquire) {
+                // 键盘一动就把焦点环显出来：任务栏也只在键盘操作时画那圈。
+                (*state).focus_visible.store(true, Ordering::Release);
                 let forward = GetKeyState(VK_SHIFT.0 as i32) >= 0;
                 let key = wparam.0 as u32;
                 if key == VK_TAB.0 as u32 {
@@ -1403,18 +1656,23 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use deskmat_core::types::ThemeMode;
 
     #[test]
     fn light_bar_matches_win11_taskbar_palette() {
         let light = BarTokens::for_theme(&Theme::new(ThemeMode::Light, 0x0078D4));
-        assert_eq!(light.background, rgb(0xF3_F3F3));
-        assert_eq!(light.foreground, rgb(0x20_2020));
-        assert_eq!(light.separator, rgb(0xDA_DADA));
-        assert_eq!(light.focus, rgb(0x00_67C0));
+        // 栏体基色对齐任务栏的 #F3F3F3；悬停/按下按 alpha 叠成实色，比基色略深。
+        assert_eq!(light.surface, rgb(0xF3_F3F3));
+        assert_eq!(light.foreground, rgb(0x1A_1A1A));
+        assert_ne!(light.hover, light.surface, "悬停必须是可见的一层");
+        assert_ne!(light.pressed, light.hover, "按下比悬停更明显");
+        // 焦点环 / 前台指示条取系统强调色（本用例强调色为 #0078D4）。
+        assert_eq!(light.focus, rgb(0x00_78_D4));
+        assert_eq!(light.indicator_active, rgb(0x00_78_D4));
+
         let dark = BarTokens::for_theme(&Theme::DARK);
-        assert_eq!(dark.background, rgb(0x20_2020));
-        assert_eq!(dark.foreground, rgb(0xF0_F0F0));
-        assert_eq!(dark.separator, rgb(0x3A_3A3A));
+        assert_eq!(dark.surface, rgb(0x20_2020));
+        assert_eq!(dark.foreground, rgb(0xFF_FFFF));
         assert_eq!(dark.focus, rgb(0x60_CDFF));
     }
 
@@ -1422,10 +1680,18 @@ mod tests {
     fn high_contrast_bar_uses_solid_black_and_white_tokens() {
         let contrast = Theme::with_contrast(ThemeMode::Light, 0x0078D4, true);
         let tokens = BarTokens::for_theme(&contrast);
-        assert_eq!(tokens.background, rgb(0x00_0000));
+        assert_eq!(tokens.surface, rgb(0x00_0000));
         assert_eq!(tokens.foreground, rgb(0xFF_FFFF));
-        assert_eq!(tokens.separator, rgb(0xFF_FFFF));
+        // 高对比度下悬停 alpha 不透明，直接取悬停基色。
         assert_eq!(tokens.hover, rgb(0x2A_2A2A));
+        assert_eq!(tokens.indicator, rgb(0xFF_FFFF));
+    }
+
+    #[test]
+    fn indicator_color_follows_active_state() {
+        let tokens = BarTokens::for_theme(&Theme::new(ThemeMode::Light, 0x0078D4));
+        assert_eq!(tokens.indicator_for(false), tokens.indicator);
+        assert_eq!(tokens.indicator_for(true), tokens.indicator_active);
     }
 
     #[test]
@@ -1438,29 +1704,31 @@ mod tests {
         let (window, _events) =
             Win32Window::create_with_events("令牌刷新", Rect::new(0, 0, 48, 100), &light)?;
 
-        // 切到深色后，窗口过程状态中的兜底背景与分隔色应更新为深色令牌。
+        // 切到深色后，窗口过程的绘制令牌应换成深色一套。
         window.apply_theme(&Theme::DARK)?;
         unsafe {
             let state = GetWindowLongPtrW(window.hwnd(), GWLP_USERDATA) as *mut WindowProcState;
             assert!(!state.is_null());
-            assert_eq!(
-                (*state).background.load(Ordering::Acquire),
-                rgb(0x20_2020).0
-            );
-            assert_eq!((*state).separator.load(Ordering::Acquire), rgb(0x3A_3A3A).0);
+            let tokens = *(*state)
+                .tokens
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            assert_eq!(tokens.surface, rgb(0x20_2020));
+            assert_eq!(tokens.foreground, rgb(0xFF_FFFF));
         }
 
-        // 切到高对比度后，应记录 HC 标记并换成纯黑底 / 纯白分隔线令牌。
+        // 切到高对比度后，应记录 HC 标记并换成纯黑底 / 纯白前景。
         window.apply_theme(&Theme::with_contrast(ThemeMode::Dark, 0x0078D4, true))?;
         unsafe {
             let state = GetWindowLongPtrW(window.hwnd(), GWLP_USERDATA) as *mut WindowProcState;
             assert!(!state.is_null());
             assert!((*state).high_contrast.load(Ordering::Acquire));
-            assert_eq!(
-                (*state).background.load(Ordering::Acquire),
-                rgb(0x00_0000).0
-            );
-            assert_eq!((*state).separator.load(Ordering::Acquire), rgb(0xFF_FFFF).0);
+            let tokens = *(*state)
+                .tokens
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            assert_eq!(tokens.surface, rgb(0x00_0000));
+            assert_eq!(tokens.foreground, rgb(0xFF_FFFF));
         }
         Ok(())
     }
@@ -1517,9 +1785,9 @@ mod tests {
                 window_dpi(window.hwnd()),
             );
             let rect = layout.item_rect(1).unwrap_or_default();
-            // 间距坐标：两项之间的缝隙应命中不到任何项。
-            let gap_y = rect.y + rect.h + layout.metrics().gap / 2;
-            (rect.y + rect.h / 2, gap_y)
+            // 「未命中」坐标：新布局格子紧贴（pitch = 整格），取栏内首项上方的留白。
+            let blank_y = layout.item_rect(0).map(|first| first.y / 2).unwrap_or(0);
+            (rect.y + rect.h / 2, blank_y)
         };
 
         unsafe {
@@ -1916,6 +2184,234 @@ mod tests {
         assert!(
             matches!(events.try_pop(), Some(WindowEvent::BarItemActivated { key }) if key == "clock")
         );
+        Ok(())
+    }
+
+    /// 把图标列画进一张内存位图并返回 BGRA 像素（自上而下）。
+    ///
+    /// 用来断言「画出来的像素」而不是「算出来的矩形」：悬停胶囊、运行指示条这类观感
+    /// 只有落到像素上才说明与任务栏一致。顺手落一张 BMP 供人工比对（`DESKMAT_BAR_PREVIEW`
+    /// 环境变量给出路径时才写，正常测试不产生文件）。
+    #[allow(unsafe_code)]
+    unsafe fn render_bar_pixels(
+        hwnd: HWND,
+        state: *mut WindowProcState,
+        width: i32,
+        height: i32,
+    ) -> Vec<u8> {
+        use windows::Win32::Graphics::Gdi::{
+            CreateCompatibleDC, CreateDIBSection, DeleteDC, GetDC, ReleaseDC, SelectObject,
+            BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS,
+        };
+
+        // SAFETY: 屏幕 DC 由系统给出，内存 DC 与 DIB 均在本函数内创建并释放。
+        let screen = GetDC(hwnd);
+        let dc = CreateCompatibleDC(screen);
+        let info = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: width,
+                biHeight: -height,
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB.0,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut raw: *mut core::ffi::c_void = std::ptr::null_mut();
+        let Ok(bitmap) = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &mut raw, None, 0) else {
+            let _ = DeleteDC(dc);
+            ReleaseDC(hwnd, screen);
+            return Vec::new();
+        };
+        SelectObject(dc, HGDIOBJ(bitmap.0));
+
+        // 先铺栏体基色（真实绘制时这一层是背景快照），再画图标列。
+        let tokens = *(*state)
+            .tokens
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let client = RECT {
+            left: 0,
+            top: 0,
+            right: width,
+            bottom: height,
+        };
+        fill(dc, &client, tokens.surface);
+        paint_bar_items(dc, hwnd, state);
+
+        let len = (width as usize) * (height as usize) * 4;
+        let pixels = std::slice::from_raw_parts(raw as *const u8, len).to_vec();
+
+        if let Ok(base) = std::env::var("DESKMAT_BAR_PREVIEW") {
+            // 悬停 + 运行态就是当前这一张；再补一张「无悬停」的静止态，方便并排比对。
+            let base = std::path::Path::new(&base);
+            write_bmp(base, width, height, &pixels);
+            let mut bar = (*state)
+                .bar
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            bar.hover = None;
+            drop(bar);
+            fill(dc, &client, tokens.surface);
+            paint_bar_items(dc, hwnd, state);
+            let idle = std::slice::from_raw_parts(raw as *const u8, len).to_vec();
+            if let Some(parent) = base.parent() {
+                let _ = std::fs::create_dir_all(parent);
+                write_bmp(&parent.join("bar-idle.bmp"), width, height, &idle);
+            }
+        }
+        let _ = DeleteDC(dc);
+        let _ = DeleteObject(HGDIOBJ(bitmap.0));
+        ReleaseDC(hwnd, screen);
+        pixels
+    }
+
+    /// 写一张 32 位 BMP（自上而下），仅供人工查看渲染结果。
+    fn write_bmp(path: &std::path::Path, width: i32, height: i32, bgra: &[u8]) {
+        let stride = width as usize * 4;
+        let mut out = Vec::with_capacity(54 + stride * height as usize);
+        let file_size = (54 + stride * height as usize) as u32;
+        out.extend_from_slice(b"BM");
+        out.extend_from_slice(&file_size.to_le_bytes());
+        out.extend_from_slice(&0u32.to_le_bytes());
+        out.extend_from_slice(&54u32.to_le_bytes());
+        out.extend_from_slice(&40u32.to_le_bytes());
+        out.extend_from_slice(&width.to_le_bytes());
+        out.extend_from_slice(&(-height).to_le_bytes());
+        out.extend_from_slice(&1u16.to_le_bytes());
+        out.extend_from_slice(&32u16.to_le_bytes());
+        out.extend_from_slice(&0u32.to_le_bytes());
+        out.extend_from_slice(&(stride * height as usize).to_le_bytes());
+        out.extend_from_slice(&2835i32.to_le_bytes());
+        out.extend_from_slice(&2835i32.to_le_bytes());
+        out.extend_from_slice(&0u32.to_le_bytes());
+        out.extend_from_slice(&0u32.to_le_bytes());
+        out.extend_from_slice(bgra);
+        let _ = std::fs::write(path, out);
+    }
+
+    /// 取像素（BGRA → `(b, g, r)`）。
+    fn pixel_at(pixels: &[u8], width: i32, x: i32, y: i32) -> (u8, u8, u8) {
+        let offset = ((y * width + x) * 4) as usize;
+        (pixels[offset], pixels[offset + 1], pixels[offset + 2])
+    }
+
+    #[test]
+    #[allow(unsafe_code)]
+    fn painted_bar_draws_hover_pill_and_accent_indicator_like_taskbar() -> Result<()> {
+        let _guard = crate::UI_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        // 与真机同口径：150% DPI（144）、栏厚 72 物理像素。
+        let theme = Theme::new(ThemeMode::Light, 0x0078D4);
+        let (window, _events) =
+            Win32Window::create_with_events("像素校验", Rect::new(-400, -400, 72, 300), &theme)?;
+        let items = vec![
+            // 前台项：指示条应取强调色。
+            BarItem::new("front", "前台项", None).with_active(true),
+            // 运行但不在前台：指示条应取中性灰。
+            BarItem::new("back", "后台项", None).with_running(true),
+            BarItem::new("idle", "空闲项", None),
+        ];
+        window.set_bar_items(&items)?;
+
+        // 布局取窗口自己算出来的那份，避免测试进程 DPI 与断言里写死的 144 不一致。
+        // SAFETY: 窗口刚创建，USERDATA 指向存活的状态。
+        let state =
+            unsafe { GetWindowLongPtrW(window.hwnd(), GWLP_USERDATA) as *mut WindowProcState };
+        assert!(!state.is_null());
+        let layout = unsafe { bar_layout(window.hwnd(), state) }
+            .ok_or_else(|| Error::InvalidState("取不到栏布局".into()))?;
+        let metrics = layout.metrics();
+        // 格距与图标同比例：24→44、36→66（与任务栏按钮 pitch 一致）。\n        assert_eq!(metrics.slot * 6, metrics.icon * 11, "格距按图标等比");
+        assert!(metrics.width >= metrics.icon, "栏厚足以容纳图标");
+
+        // 悬停第一格：胶囊底色应出现在内缩矩形的左内边。
+        let slot0 = layout
+            .tile_rect(0, 0)
+            .ok_or_else(|| Error::InvalidState("布局缺格".into()))?;
+        let hover = layout.hover_rect(slot0);
+        unsafe {
+            windows::Win32::UI::WindowsAndMessaging::SendMessageW(
+                window.hwnd(),
+                WM_MOUSEMOVE,
+                WPARAM(0),
+                LPARAM(((slot0.y + slot0.h / 2) as isize) << 16),
+            );
+        }
+
+        let pixels = unsafe { render_bar_pixels(window.hwnd(), state, 72, 300) };
+
+        let tokens = BarTokens::for_theme(&theme);
+        // 悬停胶囊：内缩矩形的左边缘（避开圆角），颜色是「叠在栏体上之后的实色」。
+        let (b, g, r) = pixel_at(&pixels, 72, hover.x + 1, hover.y + hover.h / 2);
+        // COLORREF 是 0x00BBGGRR，拆成 (r, g, b) 与像素比对。
+        let expected = tokens.hover.0;
+        assert_eq!(
+            (r, g, b),
+            (
+                (expected & 0xFF) as u8,
+                ((expected >> 8) & 0xFF) as u8,
+                ((expected >> 16) & 0xFF) as u8
+            ),
+            "悬停胶囊未按皮肤色绘制"
+        );
+
+        // 前台项指示条：强调色，位置贴图标内侧、竖向细长胶囊。
+        let indicator0 = layout.indicator_rect(slot0);
+        let (b, g, r) = pixel_at(
+            &pixels,
+            72,
+            indicator0.x + indicator0.w / 2,
+            indicator0.y + indicator0.h / 2,
+        );
+        let accent = tokens.indicator_active.0;
+        assert_eq!(
+            (r, g, b),
+            (
+                (accent & 0xFF) as u8,
+                ((accent >> 8) & 0xFF) as u8,
+                ((accent >> 16) & 0xFF) as u8
+            ),
+            "前台项指示条应取强调色"
+        );
+
+        // 后台项指示条：中性灰。
+        let slot1 = layout
+            .tile_rect(0, 1)
+            .ok_or_else(|| Error::InvalidState("布局缺格".into()))?;
+        let indicator1 = layout.indicator_rect(slot1);
+        let (b, g, r) = pixel_at(
+            &pixels,
+            72,
+            indicator1.x + indicator1.w / 2,
+            indicator1.y + indicator1.h / 2,
+        );
+        let neutral = tokens.indicator.0;
+        assert_eq!(
+            (r, g, b),
+            (
+                (neutral & 0xFF) as u8,
+                ((neutral >> 8) & 0xFF) as u8,
+                ((neutral >> 16) & 0xFF) as u8
+            ),
+            "未聚焦的运行项用中性灰"
+        );
+
+        // 空闲项没有指示条：同一位置应是栏体基色。
+        let slot2 = layout
+            .tile_rect(0, 2)
+            .ok_or_else(|| Error::InvalidState("布局缺格".into()))?;
+        let indicator2 = layout.indicator_rect(slot2);
+        let (b, g, r) = pixel_at(
+            &pixels,
+            72,
+            indicator2.x + indicator2.w / 2,
+            indicator2.y + indicator2.h / 2,
+        );
+        assert_eq!((r, g, b), (0xF3, 0xF3, 0xF3), "未运行项不应有指示条");
         Ok(())
     }
 }

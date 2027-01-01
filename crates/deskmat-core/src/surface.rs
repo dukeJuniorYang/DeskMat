@@ -51,4 +51,11 @@ pub trait Surface {
     fn set_bar_more_label(&self, _template: &str) -> Result<()> {
         Ok(())
     }
+
+    /// 开关「仿任务栏自动隐藏」：开启后栏体在指针离开时滑出屏幕，仅留一条贴边细条。
+    ///
+    /// 纯展示表面（测试替身等）默认忽略；实现方需保证再次关闭时栏体立即滑回原位。
+    fn set_auto_hide(&self, _enabled: bool) -> Result<()> {
+        Ok(())
+    }
 }

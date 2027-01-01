@@ -12,6 +12,7 @@
   "config.locale.label": "界面语言",
   "config.opacity.label": "不透明度",
   "config.enabled.label": "启用开关",
+  "config.bar_auto_hide.label": "自动隐藏主栏",
   "config.theme.option.auto": "跟随系统",
   "config.theme.option.dark": "深色",
   "config.theme.option.light": "浅色",

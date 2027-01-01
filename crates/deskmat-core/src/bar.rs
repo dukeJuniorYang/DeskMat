@@ -4,8 +4,10 @@
 //! 主栏上有哪些项（[`BarItem`]）、这一列如何排布（[`BarLayout`]）、
 //! 某个坐标落在第几项（[`BarLayout::index_at`]）。
 //!
-//! **几何口径**：所有尺寸都是物理像素，按 DPI 从 96 基准派生；栏内图标整列垂直居中，
-//! 超出栏厚（需要折叠进"更多"层）的项只计数，不在本模块裁剪。
+//! **几何口径**：所有尺寸都是物理像素，按 DPI 从 96 基准派生，数值对齐 Win11 任务栏
+//! （48 厚、44 格距、24 图标），只是把任务栏的横条整体旋转 90° 贴到屏幕右缘——
+//! 因此格子沿栏的**纵向**排布，运行指示条是竖向胶囊、贴在图标靠屏幕内侧的一边。
+//! 栏内整列垂直居中，超出栏长（需要折叠进"更多"层）的项只计数，不在本模块裁剪。
 
 use crate::types::Rect;
 
@@ -13,24 +15,46 @@ use crate::types::Rect;
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BarMetrics {
-    /// 图标绘制边长。
+    /// 图标绘制边长（Win11 任务栏口径：96 DPI 下 24）。
     pub icon: i32,
-    /// 相邻图标之间的垂直间距。
-    pub gap: i32,
-    /// 图标可点击宽度（栏厚扣除两侧留白）。
+    /// 单个格子的纵向步距（含图标与上下留白；96 DPI 下 44）。
+    pub slot: i32,
+    /// 格子宽度，等于栏厚（Win11 任务栏里格子横向占满栏高）。
     pub width: i32,
+    /// 悬停 / 按下底色的内缩量（96 DPI 下 2）。
+    pub inset: i32,
 }
 
 impl BarMetrics {
     /// 按栏厚与 DPI 派生几何令牌。
     ///
-    /// 96 DPI 基准：48 厚栏 → 28 图标 / 8 间距 / 40 宽。DPI 为 0 时按 96 处理。
+    /// 96 DPI 基准：48 厚栏 → 24 图标 / 44 格距 / 48 宽 / 2 内缩。
+    /// DPI 为 0 时按 96 处理。
     pub fn for_thickness(thickness: i32, dpi: u32) -> Self {
-        let icon = scale(28, dpi);
-        let gap = scale(8, dpi);
-        let padding = scale(4, dpi);
-        let width = (thickness - padding * 2).max(icon);
-        Self { icon, gap, width }
+        let icon = scale(24, dpi);
+        let slot = scale(44, dpi);
+        let inset = scale(2, dpi);
+        Self {
+            icon,
+            slot,
+            width: thickness.max(icon),
+            inset,
+        }
+    }
+
+    /// 运行指示条的长边（胶囊沿栏方向，96 DPI 下 16）。
+    pub fn indicator_len(self) -> i32 {
+        (self.icon * 2 / 3).max(scale(3, 96))
+    }
+
+    /// 运行指示条的短边（胶囊厚度，96 DPI 下 3）。
+    pub fn indicator_thickness(self) -> i32 {
+        ((self.icon * 3 + 12) / 24).max(2)
+    }
+
+    /// 图标与运行指示条之间的留白（96 DPI 下 4）。
+    pub fn indicator_gap(self) -> i32 {
+        (self.icon / 6).max(2)
     }
 }
 
@@ -53,23 +77,28 @@ pub struct BarItem {
     pub label: String,
     /// 图标资源路径（相对插件根）；`None` 表示用占位块。
     pub icon: Option<String>,
-    /// 是否处于运行（激活成功）状态，决定图标下方指示条。
+    /// 是否处于运行（激活成功）状态，决定图标下方的指示条。
     pub running: bool,
     /// 是否可交互；加载失败 / 版本不兼容时为 `false`，平台层绘禁用态。
     pub enabled: bool,
+    /// 是否处于前台（焦点窗口属于该插件），决定指示条用强调色。
+    ///
+    /// 与任务栏同口径：运行中但未聚焦用中性色，前台窗口对应的项用强调色。
+    pub active: bool,
     /// 本地化的运行状态文案（如"正在运行"/"已停止"），由编排层按当前语言填入；
     /// 为空时读屏名称只报 [`Self::label`]。平台层不感知语言，只做拼接。
     pub status: String,
 }
 
 impl BarItem {
-    /// 构造一项，默认 `running = false`、`enabled = true`、无状态文案。
+    /// 构造一项，默认 `running = false`、`active = false`、`enabled = true`、无状态文案。
     pub fn new(key: impl Into<String>, label: impl Into<String>, icon: Option<String>) -> Self {
         Self {
             key: key.into(),
             label: label.into(),
             icon,
             running: false,
+            active: false,
             enabled: true,
             status: String::new(),
         }
@@ -78,6 +107,15 @@ impl BarItem {
     /// 设置运行状态（链式）。
     pub fn with_running(mut self, running: bool) -> Self {
         self.running = running;
+        self
+    }
+
+    /// 设置前台状态（链式）；前台项隐含运行中。
+    pub fn with_active(mut self, active: bool) -> Self {
+        self.active = active;
+        if active {
+            self.running = true;
+        }
         self
     }
 
@@ -124,8 +162,8 @@ pub enum BarTile {
 /// 一列图标在栏内的垂直布局。
 ///
 /// 整列在栏的**纵向长度**（`length`）内垂直居中；`count` 为 0 时没有任何矩形。
-/// 项高等于图标边长，项间距取 [`BarMetrics::gap`]，因此第 `i` 项的顶边是
-/// `top + i * (icon + gap)`。横向位置由栏厚（`thickness`）决定：图标列在栏宽内居中。
+/// 格子高度取 [`BarMetrics::slot`]，因此第 `i` 格的顶边是 `top + i * slot`。
+/// 横向位置直接铺满栏厚（Win11 任务栏里格子也占满栏的横向厚度）。
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BarLayout {
@@ -175,23 +213,23 @@ impl BarLayout {
     }
 
     /// 按给定格数算顶端坐标：整列垂直居中，放不下时贴顶。
+    ///
+    /// 与 Win11 任务栏的居中一组同口径：格子之间没有额外间距，只有首尾各半格留白。
     fn top_for(&self, slots: usize) -> i32 {
         if slots == 0 {
             return 0;
         }
-        let pitch = self.metrics.icon + self.metrics.gap;
-        let total = slots as i32 * pitch - self.metrics.gap;
+        let total = slots as i32 * self.metrics.slot;
         ((self.length - total) / 2).max(0)
     }
 
-    /// 一列能完整放下的项数（不含「更多」占位）；纵向长度不足一个图标时为 0。
+    /// 一列能完整放下的项数（不含「更多」占位）；纵向长度不足一格时为 0。
     pub fn capacity(&self) -> usize {
-        let icon = self.metrics.icon;
-        if icon <= 0 || icon > self.length {
+        let slot = self.metrics.slot;
+        if slot <= 0 || slot > self.length {
             return 0;
         }
-        let pitch = (icon + self.metrics.gap).max(1);
-        (1 + (self.length - icon) / pitch) as usize
+        (self.length / slot) as usize
     }
 
     /// 是否溢出出页：容量至少 2（留得出「更多」格）且项数超过整列容量。
@@ -253,23 +291,61 @@ impl BarLayout {
         tiles
     }
 
-    /// 某页第 `slot` 个单元的点击矩形；越界或该格放不下时返回 `None`。
+    /// 某个单元在栏内的**格子**矩形（占满栏厚、高度为格距）；越界返回 `None`。
     pub fn tile_rect(&self, page: usize, slot: usize) -> Option<Rect> {
         let slots = self.page_tiles(page).len();
         if slot >= slots {
             return None;
         }
-        let pitch = self.metrics.icon + self.metrics.gap;
-        let x = ((self.thickness - self.metrics.width) / 2).max(0);
-        let y = self.top_for(slots) + slot as i32 * pitch;
-        let rect = Rect::new(x, y, self.metrics.width, self.metrics.icon);
+        let y = self.top_for(slots) + slot as i32 * self.metrics.slot;
+        let rect = Rect::new(0, y, self.metrics.width, self.metrics.slot);
         if rect.y + rect.h > self.length {
             return None;
         }
         Some(rect)
     }
 
-    /// 某页按栏内纵坐标命中的单元；落在间距、栏外或折叠格返回 `None`。
+    /// 格子里的图标矩形：在格子内水平、垂直居中（Win11 任务栏口径）。
+    pub fn icon_rect(&self, slot: Rect) -> Rect {
+        let icon = self.metrics.icon.min(slot.w).min(slot.h);
+        Rect::new(
+            slot.x + (slot.w - icon) / 2,
+            slot.y + (slot.h - icon) / 2,
+            icon,
+            icon,
+        )
+    }
+
+    /// 悬停 / 按下底色矩形：格子内缩，Win11 任务栏的圆角胶囊感由平台层描圆角。
+    pub fn hover_rect(&self, slot: Rect) -> Rect {
+        let inset = self.metrics.inset.min(slot.w / 2).min(slot.h / 2);
+        Rect::new(
+            slot.x + inset,
+            slot.y + inset,
+            (slot.w - inset * 2).max(1),
+            (slot.h - inset * 2).max(1),
+        )
+    }
+
+    /// 运行指示条矩形：竖向胶囊，贴在图标靠屏幕内侧（左）的一边，与任务栏横条旋转同构。
+    ///
+    /// 96 DPI 下：图标左边 12，指示条右边 12-4=8，宽 3，长 16，与图标同中心。
+    pub fn indicator_rect(&self, slot: Rect) -> Rect {
+        let icon = self.icon_rect(slot);
+        let len = self.metrics.indicator_len().min(slot.h);
+        let thickness = self.metrics.indicator_thickness();
+        let gap = self.metrics.indicator_gap();
+        let right = (icon.x - gap).max(slot.x + 1);
+        let left = (right - thickness).max(slot.x);
+        Rect::new(
+            left,
+            icon.y + (icon.h - len) / 2,
+            (right - left).max(1),
+            len,
+        )
+    }
+
+    /// 某页按栏内纵坐标命中的单元；落在栏外或折叠格返回 `None`。
     pub fn tile_at(&self, page: usize, y: i32) -> Option<BarTile> {
         if y < 0 || y >= self.length {
             return None;
@@ -281,20 +357,18 @@ impl BarLayout {
         })
     }
 
-    /// 第 `index` 项的点击矩形；越界返回 `None`。
+    /// 第 `index` 项的格子矩形；越界返回 `None`。
     pub fn item_rect(&self, index: usize) -> Option<Rect> {
         if index >= self.count {
             return None;
         }
-        let pitch = self.metrics.icon + self.metrics.gap;
-        let x = ((self.thickness - self.metrics.width) / 2).max(0);
-        let y = self.top() + index as i32 * pitch;
-        Some(Rect::new(x, y, self.metrics.width, self.metrics.icon))
+        let y = self.top() + index as i32 * self.metrics.slot;
+        Some(Rect::new(0, y, self.metrics.width, self.metrics.slot))
     }
 
-    /// 按栏内纵坐标命中的项下标；落在间距或栏外返回 `None`。
+    /// 按栏内纵坐标命中的项下标；落在栏外返回 `None`。
     ///
-    /// 只命中完整落在栏厚内的项：折叠进"更多"层的项不响应点击。
+    /// 只命中完整落在栏内的项：折叠进"更多"层的项不响应点击。
     pub fn index_at(&self, y: i32) -> Option<usize> {
         if y < 0 || y >= self.length {
             return None;
@@ -306,7 +380,7 @@ impl BarLayout {
         })
     }
 
-    /// 超出栏厚、需要折叠进"更多"层的项数（B2 溢出层后置，此处只给计数）。
+    /// 超出栏长、需要折叠进"更多"层的项数（B2 溢出层后置，此处只给计数）。
     pub fn overflow(&self) -> usize {
         (0..self.count)
             .filter(|&index| {
@@ -363,37 +437,79 @@ mod tests {
     use super::*;
 
     #[test]
-    fn metrics_follow_dpi() {
+    fn metrics_follow_taskbar_and_dpi() {
         let base = BarMetrics::for_thickness(48, 96);
-        assert_eq!(base.icon, 28);
-        assert_eq!(base.gap, 8);
-        assert_eq!(base.width, 40);
+        assert_eq!(base.icon, 24, "96 DPI 图标对齐 Win11 任务栏的 24");
+        assert_eq!(base.slot, 44, "格距对齐任务栏按钮的 44");
+        assert_eq!(base.width, 48, "格子横向铺满栏厚");
+        assert_eq!(base.inset, 2);
 
-        // 150% 缩放：图标 42 / 间距 12 / 栏厚 72 → 宽 60。
+        // 150% 缩放：图标 36 / 格距 66 / 栏厚 72。
         let scaled = BarMetrics::for_thickness(72, 144);
-        assert_eq!(scaled.icon, 42);
-        assert_eq!(scaled.gap, 12);
-        assert_eq!(scaled.width, 60);
+        assert_eq!(scaled.icon, 36);
+        assert_eq!(scaled.slot, 66);
+        assert_eq!(scaled.width, 72);
+        assert_eq!(scaled.inset, 3);
+        assert_eq!(scaled.indicator_len(), 24);
+        assert_eq!(scaled.indicator_thickness(), 5);
     }
 
     #[test]
     fn zero_dpi_falls_back_to_baseline() {
-        assert_eq!(BarMetrics::for_thickness(48, 0).icon, 28);
+        assert_eq!(BarMetrics::for_thickness(48, 0).icon, 24);
     }
 
     #[test]
-    fn tile_rect_is_horizontal_centered_inside_thickness() {
-        // 150%：栏厚 72 → 图标 42 / 宽 60；栏的纵向长度 1432 只影响纵向排布，
-        // 绝不能参与横向居中（否则格子会算成 1420 宽，图标被画到窗口外）。
+    fn slot_rect_fills_thickness_and_icon_is_centered() -> crate::Result<()> {
+        // 150%：栏厚 72 → 格距 66 / 图标 36；栏的纵向长度只影响纵向排布。
         let layout = BarLayout::new(33, 72, 1432, 144);
-        let rect = layout.tile_rect(0, 0);
-        assert_eq!(rect.map(|r| r.x), Some((72 - 60) / 2));
-        assert_eq!(rect.map(|r| r.w), Some(60));
-        assert_eq!(rect.map(|r| r.h), Some(42));
-        assert!(rect.is_some_and(|r| r.x + r.w <= 72), "格子必须落在栏宽内");
+        let Some(rect) = layout.tile_rect(0, 0) else {
+            return Err(crate::Error::InvalidState("首格应存在".into()));
+        };
+        assert_eq!(rect.x, 0);
+        assert_eq!(rect.w, 72);
+        assert_eq!(rect.h, 66);
+        let icon = layout.icon_rect(rect);
+        assert_eq!(icon.x, (72 - 36) / 2, "图标横向居中");
+        assert_eq!(icon.y, rect.y + (66 - 36) / 2, "图标纵向居中");
+        assert_eq!(icon.w, 36);
+        assert!(icon.x + icon.w <= 72, "图标必须落在栏宽内");
         assert_eq!(layout.thickness(), 72);
         assert_eq!(layout.length(), 1432);
         assert!(layout.has_overflow());
+        Ok(())
+    }
+
+    #[test]
+    fn indicator_is_vertical_pill_on_inner_side() -> crate::Result<()> {
+        // 96 DPI：格子 48x44、图标 24 居中（x 12..36）；指示条贴左侧、竖放。
+        let layout = BarLayout::new(1, 48, 44, 96);
+        let Some(slot) = layout.item_rect(0) else {
+            return Err(crate::Error::InvalidState("单项应存在".into()));
+        };
+        let icon = layout.icon_rect(slot);
+        let pill = layout.indicator_rect(slot);
+        assert_eq!(icon.x, 12);
+        assert_eq!(pill.w, 3, "胶囊厚度 3");
+        assert_eq!(pill.h, 16, "胶囊长边 16");
+        assert_eq!(pill.x + pill.w, icon.x - 4, "与图标留白 4");
+        assert_eq!(pill.x, icon.x - 4 - 3);
+        assert_eq!(pill.y + pill.h / 2, icon.y + icon.h / 2, "胶囊与图标同中心");
+        Ok(())
+    }
+
+    #[test]
+    fn hover_rect_is_inset_within_slot() -> crate::Result<()> {
+        let layout = BarLayout::new(1, 48, 44, 96);
+        let Some(slot) = layout.item_rect(0) else {
+            return Err(crate::Error::InvalidState("单项应存在".into()));
+        };
+        let hover = layout.hover_rect(slot);
+        assert_eq!(hover.x, 2);
+        assert_eq!(hover.y, slot.y + 2);
+        assert_eq!(hover.w, 44);
+        assert_eq!(hover.h, 40);
+        Ok(())
     }
 
     #[test]
@@ -402,100 +518,100 @@ mod tests {
         assert!(layout.item_rect(0).is_none());
         assert_eq!(layout.index_at(0), None);
         assert_eq!(layout.overflow(), 0);
+        assert_eq!(layout.capacity(), 1);
     }
 
     #[test]
-    fn single_item_is_vertically_centered() {
+    fn single_item_is_vertically_centered() -> crate::Result<()> {
         let layout = BarLayout::new(1, 48, 48, 96);
-        let rect = layout.item_rect(0);
-        assert_eq!(rect.map(|rect| rect.y), Some((48 - 28) / 2));
-        assert_eq!(rect.map(|rect| rect.w), Some(40));
-        assert_eq!(rect.map(|rect| rect.x), Some((48 - 40) / 2));
+        let Some(rect) = layout.item_rect(0) else {
+            return Err(crate::Error::InvalidState("单项应存在".into()));
+        };
+        assert_eq!(rect.y, (48 - 44) / 2);
+        assert_eq!(rect.w, 48);
+        Ok(())
     }
 
     #[test]
-    fn items_are_pitch_apart_and_centered() {
+    fn items_are_slot_pitch_apart_and_centered() {
         let layout = BarLayout::new(3, 48, 144, 96);
-        let pitch = 28 + 8;
-        let total = 3 * pitch - 8;
+        let total = 3 * 44;
         let top = (144 - total) / 2;
         for index in 0..3 {
             assert_eq!(
                 layout.item_rect(index).map(|rect| rect.y),
-                Some(top + index as i32 * pitch)
+                Some(top + index as i32 * 44)
             );
         }
         assert_eq!(layout.overflow(), 0);
     }
 
     #[test]
-    fn hit_test_distinguishes_gaps_and_outside() {
+    fn hit_test_distinguishes_outside() {
         let layout = BarLayout::new(2, 48, 144, 96);
         let first_y = layout.item_rect(0).map(|rect| rect.y).unwrap_or(-1);
-        let first_h = layout.item_rect(0).map(|rect| rect.h).unwrap_or(0);
         assert_eq!(layout.index_at(first_y), Some(0));
-        assert_eq!(layout.index_at(first_y + first_h - 1), Some(0));
-        // 落在两项之间的间距：不命中。
-        assert_eq!(layout.index_at(first_y + first_h), None);
+        assert_eq!(layout.index_at(first_y + 43), Some(0));
+        assert_eq!(layout.index_at(first_y + 44), Some(1), "相邻格无空隙");
         assert_eq!(layout.index_at(-1), None);
         assert_eq!(layout.index_at(144), None);
     }
 
     #[test]
-    fn overflow_counts_items_past_thickness() {
-        // 48 厚只放得下 1 项（28 + 8 间距后第 2 项已越界）。
+    fn overflow_counts_items_past_bar_length() {
+        // 48 长只放得下 1 格（44），第 2 项已越界。
         let layout = BarLayout::new(3, 48, 48, 96);
-        assert_eq!(layout.item_rect(0).map(|rect| rect.y), Some(0));
+        assert_eq!(layout.capacity(), 1);
+        assert_eq!(
+            layout.item_rect(0).map(|rect| rect.y),
+            Some(0),
+            "放不下时贴顶"
+        );
         assert!(layout.overflow() >= 2);
     }
 
     #[test]
-    fn capacity_follows_pitch_and_thickness() {
-        // 96 DPI：图标 28 + 间距 8 → 步距 36；栏厚 144 放得下 4 项（28+36*3=136）。
-        assert_eq!(BarLayout::new(0, 48, 144, 96).capacity(), 4);
-        // 刚好一格：28 → 1 项。
-        assert_eq!(BarLayout::new(0, 48, 28, 96).capacity(), 1);
-        // 比一个图标还矮：0 项。
-        assert_eq!(BarLayout::new(0, 48, 20, 96).capacity(), 0);
+    fn capacity_follows_slot() {
+        // 96 DPI：格距 44；栏长 144 放得下 3 项。
+        assert_eq!(BarLayout::new(0, 48, 144, 96).capacity(), 3);
+        assert_eq!(BarLayout::new(0, 48, 44, 96).capacity(), 1);
+        // 比一格还短：0 项。
+        assert_eq!(BarLayout::new(0, 48, 40, 96).capacity(), 0);
     }
 
     #[test]
     fn pagination_splits_items_into_layers() {
-        // 栏厚 144 → 容量 4；溢出时每页 3 项 + 1 个「更多」。
+        // 栏长 144 → 容量 3；溢出时每页 2 项 + 1 个「更多」。
         let layout = BarLayout::new(10, 48, 144, 96);
         assert!(layout.has_overflow());
-        assert_eq!(layout.page_len(), 3);
-        assert_eq!(layout.page_count(), 4);
-        assert_eq!(layout.page_items(0), (0, 3));
-        assert_eq!(layout.page_items(1), (3, 6));
-        assert_eq!(layout.page_items(3), (9, 10));
+        assert_eq!(layout.page_len(), 2);
+        assert_eq!(layout.page_count(), 5);
+        assert_eq!(layout.page_items(0), (0, 2));
+        assert_eq!(layout.page_items(1), (2, 4));
+        assert_eq!(layout.page_items(4), (8, 10));
 
-        // 第 0 页：3 项 + 更多（指向第 1 页，剩 7 项）。
         let first = layout.page_tiles(0);
-        assert_eq!(first.len(), 4);
+        assert_eq!(first.len(), 3);
         assert_eq!(first[0], BarTile::Item(0));
-        assert_eq!(first[3], BarTile::More { page: 1, hidden: 7 });
-        // 末页刚好放完：没有「更多」。
-        let last = layout.page_tiles(3);
-        assert_eq!(last, vec![BarTile::Item(9)]);
+        assert_eq!(first[2], BarTile::More { page: 1, hidden: 8 });
+        let last = layout.page_tiles(4);
+        assert_eq!(last, vec![BarTile::Item(8), BarTile::Item(9)]);
     }
 
     #[test]
     fn non_overflow_column_is_single_page_without_more_tile() {
-        let layout = BarLayout::new(4, 48, 144, 96);
+        let layout = BarLayout::new(3, 48, 144, 96);
         assert!(!layout.has_overflow());
         assert_eq!(layout.page_count(), 1);
-        assert_eq!(layout.page_items(0), (0, 4));
-        assert_eq!(layout.page_tiles(0).len(), 4);
-        // 页码越界回卷到 0；空列 0 页。
+        assert_eq!(layout.page_items(0), (0, 3));
+        assert_eq!(layout.page_tiles(0).len(), 3);
         assert_eq!(layout.normalize_page(5), 0);
         assert_eq!(BarLayout::new(0, 48, 144, 96).page_count(), 0);
     }
 
     #[test]
     fn single_slot_column_keeps_item_and_skips_more_tile() {
-        // 容量只剩 1 格时不显示「更多」，否则唯一可见项也会被挤掉。
-        let layout = BarLayout::new(3, 48, 28, 96);
+        let layout = BarLayout::new(3, 48, 44, 96);
         assert_eq!(layout.capacity(), 1);
         assert!(!layout.has_overflow());
         assert_eq!(layout.page_tiles(0).len(), 3);
@@ -507,24 +623,21 @@ mod tests {
         let layout = BarLayout::new(10, 48, 144, 96);
         let first = layout.tile_rect(0, 0).map(|r| r.y + r.h / 2).unwrap_or(-1);
         assert_eq!(layout.tile_at(0, first), Some(BarTile::Item(0)));
-        // 第 4 格是「更多」；它之后没有第 5 格。
-        let more = layout.tile_rect(0, 3).map(|r| r.y + r.h / 2).unwrap_or(-1);
+        let more = layout.tile_rect(0, 2).map(|r| r.y + r.h / 2).unwrap_or(-1);
         assert_eq!(
             layout.tile_at(0, more),
-            Some(BarTile::More { page: 1, hidden: 7 })
+            Some(BarTile::More { page: 1, hidden: 8 })
         );
-        assert!(layout.tile_rect(0, 4).is_none());
-        // 第 1 页首格对应全局第 4 项。
+        assert!(layout.tile_rect(0, 3).is_none());
         let page_one = layout.tile_rect(1, 0).map(|r| r.y + r.h / 2).unwrap_or(-1);
-        assert_eq!(layout.tile_at(1, page_one), Some(BarTile::Item(3)));
+        assert_eq!(layout.tile_at(1, page_one), Some(BarTile::Item(2)));
     }
 
     #[test]
     fn step_in_walks_page_slots() {
-        // 溢出页里最后一个单元是「更多」，Tab 也要能走到它。
-        assert_eq!(BarLayout::step_in(4, Some(2), true), Some(3));
-        assert_eq!(BarLayout::step_in(4, Some(3), true), Some(0));
-        assert_eq!(BarLayout::step_in(4, None, false), Some(3));
+        assert_eq!(BarLayout::step_in(3, Some(1), true), Some(2));
+        assert_eq!(BarLayout::step_in(3, Some(2), true), Some(0));
+        assert_eq!(BarLayout::step_in(3, None, false), Some(2));
         assert_eq!(BarLayout::step_in(0, None, true), None);
     }
 
@@ -535,7 +648,17 @@ mod tests {
             .with_enabled(false);
         assert_eq!(item.key, "clock");
         assert!(item.running);
+        assert!(!item.active, "默认非前台");
         assert!(!item.enabled);
+    }
+
+    #[test]
+    fn active_item_implies_running() {
+        let item = BarItem::new("clock", "时钟", None).with_active(true);
+        assert!(item.active);
+        assert!(item.running, "前台项必须同时计入运行中");
+        let cleared = item.with_running(false);
+        assert!(!cleared.running, "显式停用仍以显式值为准");
     }
 
     #[test]
@@ -549,15 +672,12 @@ mod tests {
     #[test]
     fn step_wraps_in_both_directions() {
         let layout = BarLayout::new(3, 48, 144, 96);
-        // 无焦点时从两端进入。
         assert_eq!(layout.step(None, true), Some(0));
         assert_eq!(layout.step(None, false), Some(2));
-        // 首尾循环。
         assert_eq!(layout.step(Some(0), false), Some(2));
         assert_eq!(layout.step(Some(2), true), Some(0));
         assert_eq!(layout.step(Some(1), true), Some(2));
         assert_eq!(layout.step(Some(1), false), Some(0));
-        // 越界下标回到首项；空列无焦点。
         assert_eq!(layout.step(Some(9), true), Some(0));
         assert_eq!(BarLayout::new(0, 48, 48, 96).step(None, true), None);
     }

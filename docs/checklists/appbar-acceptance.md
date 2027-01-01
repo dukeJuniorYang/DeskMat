@@ -88,3 +88,33 @@ pwsh scripts/run-appbar-acceptance.ps1 -Capture
 
 只铺场景不启动：加上 `-NoLaunch`；验完清理场景插件：加上 `-Clean`（只清 `accept*` 目录）。
 若中途强杀 DeskMat、工作区右侧少了栏厚那么多，说明残留了陈旧 AppBar 保留区：重跑并让它优雅关闭，或重启桌面会话。
+
+## 六、外观对齐系统任务栏（2027-01-01）
+
+目标：同壁纸背景下，主栏与 Win11 任务栏在**颜色、图标尺寸、图标位置、运行指示、自动隐藏**上一致。
+
+### 对照基线（本机 1 显示器 150%，DPI 144，屏幕 2256×1504）
+
+| 观察项 | Win11 任务栏实测 | DeskMat 主栏目标值 | 令牌/实现位置 |
+| --- | --- | --- | --- |
+| 栏厚 | 72 物理 = 48 逻辑 | 72 物理（`BAR_THICKNESS=48` × 1.5） | `core/autohide` + shell `scale()` |
+| 按钮格 | 66×72 物理，pitch 无空隙 | 66×72（`BarMetrics::slot` = 72，格宽 = 栏厚） | `core/bar.rs` |
+| 图标 | 36 物理 = 24 逻辑，双向居中 | 36×36，`x=18`、格内垂直居中 | `core/bar.rs::icon_rect` |
+| 背景 | 壁纸模糊 + 主题压色（采样 `#D0E5F4` 一类） | `BitBlt` 快照 → 盒式模糊 → 压色（浅 `#F3F3F3`/0xCC） | `platform/backdrop.rs`、`core/backdrop.rs`、`core/skin.rs` |
+| 悬停 | 半透明胶囊（内缩、圆角） | `hover_rect` 内缩、圆角 4，`hover_solid()` 预混实色 | `core/skin.rs::hover_solid` |
+| 运行指示 | 贴图标靠屏幕内侧的竖向细胶囊 | 16×3（150% 得 24×5），中性 `#5C5C5C`；前台项取强调色 | `core/bar.rs::indicator_rect`、`core/skin.rs::indicator_for` |
+| 焦点环 | 仅键盘操作时出现 | 仅 `WM_KEYDOWN` 后绘制，鼠标点击不画 | `platform/window.rs::focus_visible` |
+| 自动隐藏 | 默认关闭；开启后指针贴边唤出、延迟 400ms 收起 | 同口径，`bar.auto_hide` 配置开关，隐藏后保留区收成 2 逻辑像素贴边条 | `core/autohide.rs`、shell `apply_auto_hide_reserve` |
+
+### 无人工自动覆盖
+
+- **像素级绘制断言**（platform 单测 `painted_bar_draws_hover_pill_and_accent_indicator_like_taskbar`）：把图标列画进内存 DIB 后逐像素核对——悬停胶囊色 = `tokens.hover`、前台项指示条 = 强调色、后台项 = 中性灰、未运行项该位置仍是栏体基色。设 `DESKMAT_BAR_PREVIEW=<路径>.bmp` 时还会落一张渲染图（含无悬停的静止态）供人工比对，正常测试不产生文件。
+- **几何与配色单测**：`core/bar.rs`（图标/格距/胶囊位置/内缩）、`core/skin.rs`（三套皮肤、实色混叠、指示条取色）、`core/backdrop.rs`（模糊与压色）、`core/autohide.rs`（状态机与延迟）。
+- **对照图**：`artifacts/bar-vs-taskbar.png`（同壁纸任务栏 1:1 条带 + 主栏渲染图并排），另 `artifacts/bar-physical.png` 为真机整栏截图（含背景快照底色）。
+
+### 仍需真机目视 / 特定条件
+
+- [ ] **悬停胶囊与运行指示条的真机像素**：本机唯一插件 `hello` 扫描结果为 `loaded:1 failed:1`（wasm 未挂载），项 `enabled=false` 时按设计不画悬停、点击不激活，因此指示条只在像素单测里验过；需一个能真正挂载的插件观察真机效果
+- [ ] **自动隐藏动态过程**：开启 `bar.auto_hide` 后观察「指针贴边唤出 → 移出 400ms 收起 → 保留区收窄到 2 逻辑像素」，以及滑出进入「隐藏的图标」溢出区友好性
+- [ ] **壁纸更换后的底色**：背景快照在窗口显示前抓取，换壁纸后需重启进程才重抓（同主题切换只重压色、不重抓屏）
+

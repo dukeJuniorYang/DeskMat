@@ -22,13 +22,16 @@
 #[non_exhaustive] pub enum deskmat_core::plugin::PreviewKind
 #[non_exhaustive] pub enum deskmat_core::plugin::StorageWriteDecision
 #[non_exhaustive] pub enum deskmat_core::request::RequestCode
+#[non_exhaustive] pub struct deskmat_core::AutoHide
 #[non_exhaustive] pub struct deskmat_core::BackgroundId(pub u64)
 #[non_exhaustive] pub struct deskmat_core::BarItem
 #[non_exhaustive] pub struct deskmat_core::BarLayout
 #[non_exhaustive] pub struct deskmat_core::BarMetrics
+#[non_exhaustive] pub struct deskmat_core::BarSkin
 #[non_exhaustive] pub struct deskmat_core::ConfigChange
 #[non_exhaustive] pub struct deskmat_core::Rect
 #[non_exhaustive] pub struct deskmat_core::TaskId(pub u64)
+#[non_exhaustive] pub struct deskmat_core::autohide::AutoHide
 #[non_exhaustive] pub struct deskmat_core::background::BackgroundId(pub u64)
 #[non_exhaustive] pub struct deskmat_core::bar::BarItem
 #[non_exhaustive] pub struct deskmat_core::bar::BarLayout
@@ -43,6 +46,7 @@
 #[non_exhaustive] pub struct deskmat_core::plugin::PluginSource
 #[non_exhaustive] pub struct deskmat_core::plugin::StorageNamespace
 #[non_exhaustive] pub struct deskmat_core::scheduler::TaskId(pub u64)
+#[non_exhaustive] pub struct deskmat_core::skin::BarSkin
 #[non_exhaustive] pub struct deskmat_core::theme::Theme
 #[non_exhaustive] pub struct deskmat_core::types::Rect
 impl core::default::Default for deskmat_core::bus::EventBus
@@ -63,6 +67,8 @@ impl core::fmt::Debug for deskmat_core::startup::StartupOutcome
 impl core::fmt::Display for deskmat_core::plugin::SemVer
 impl core::str::traits::FromStr for deskmat_core::log::Level
 impl core::str::traits::FromStr for deskmat_core::log::Level
+impl deskmat_core::autohide::AutoHide
+impl deskmat_core::autohide::AutoHide
 impl deskmat_core::background::BackgroundCloseReport
 impl deskmat_core::background::BackgroundCloseReport
 impl deskmat_core::background::BackgroundId
@@ -156,6 +162,8 @@ impl deskmat_core::shutdown::ShutdownController
 impl deskmat_core::single_instance::AppIntent
 impl deskmat_core::single_instance::AppIntent
 impl deskmat_core::single_instance::ConfigAssignment
+impl deskmat_core::skin::BarSkin
+impl deskmat_core::skin::BarSkin
 impl deskmat_core::startup::StartupStep
 impl deskmat_core::startup::StartupStep
 impl deskmat_core::startup::StepResult
@@ -176,10 +184,14 @@ impl<S: deskmat_core::config::ConfigStore> deskmat_core::config::ValidatingConfi
 impl<S: deskmat_core::config::ConfigStore> deskmat_core::config::ValidatingConfigStore<S>
 pub const deskmat_core::BACKGROUND_COLLECT_BUDGET: core::time::Duration
 pub const deskmat_core::FORWARD_TIMEOUT: core::time::Duration
+pub const deskmat_core::HIDE_DELAY_MS: u64
 pub const deskmat_core::REDACTED: &str
 pub const deskmat_core::SAFE_MODE_THRESHOLD: u32
 pub const deskmat_core::SHUTDOWN_ACTION_TIMEOUT: core::time::Duration
+pub const deskmat_core::STRIP_LOGICAL: i32
 pub const deskmat_core::TOOLTIP_MAX_CHARS: usize
+pub const deskmat_core::autohide::HIDE_DELAY_MS: u64
+pub const deskmat_core::autohide::STRIP_LOGICAL: i32
 pub const deskmat_core::background::BACKGROUND_COLLECT_BUDGET: core::time::Duration
 pub const deskmat_core::bus::EVENT_QUEUE_CAPACITY: usize
 pub const deskmat_core::crash::SAFE_MODE_THRESHOLD: u32
@@ -205,6 +217,10 @@ pub deskmat_core::AppState::SafeMode
 pub deskmat_core::AppState::ShuttingDown
 pub deskmat_core::AppState::Starting
 pub deskmat_core::AppState::Suspended
+pub deskmat_core::AutoHidePhase::Hidden
+pub deskmat_core::AutoHidePhase::Hiding
+pub deskmat_core::AutoHidePhase::Revealing
+pub deskmat_core::AutoHidePhase::Shown
 pub deskmat_core::BackgroundCloseReport::abandoned: alloc::vec::Vec<deskmat_core::background::BackgroundId>
 pub deskmat_core::BackgroundCloseReport::records: alloc::vec::Vec<deskmat_core::background::BackgroundRecord>
 pub deskmat_core::BackgroundCloseReport::succeeded: bool
@@ -221,15 +237,28 @@ pub deskmat_core::BackgroundState::Cancelling
 pub deskmat_core::BackgroundState::Joined
 pub deskmat_core::BackgroundState::Queued
 pub deskmat_core::BackgroundState::Running
+pub deskmat_core::BarItem::active: bool
 pub deskmat_core::BarItem::enabled: bool
 pub deskmat_core::BarItem::icon: core::option::Option<alloc::string::String>
 pub deskmat_core::BarItem::key: alloc::string::String
 pub deskmat_core::BarItem::label: alloc::string::String
 pub deskmat_core::BarItem::running: bool
 pub deskmat_core::BarItem::status: alloc::string::String
-pub deskmat_core::BarMetrics::gap: i32
 pub deskmat_core::BarMetrics::icon: i32
+pub deskmat_core::BarMetrics::inset: i32
+pub deskmat_core::BarMetrics::slot: i32
 pub deskmat_core::BarMetrics::width: i32
+pub deskmat_core::BarSkin::focus: u32
+pub deskmat_core::BarSkin::foreground: u32
+pub deskmat_core::BarSkin::hover: u32
+pub deskmat_core::BarSkin::hover_alpha: u8
+pub deskmat_core::BarSkin::indicator: u32
+pub deskmat_core::BarSkin::indicator_active: u32
+pub deskmat_core::BarSkin::pressed: u32
+pub deskmat_core::BarSkin::pressed_alpha: u8
+pub deskmat_core::BarSkin::radius: i32
+pub deskmat_core::BarSkin::surface: u32
+pub deskmat_core::BarSkin::surface_alpha: u8
 pub deskmat_core::ConfigChange::key: alloc::string::String
 pub deskmat_core::ConfigChange::new_value: core::option::Option<alloc::string::String>
 pub deskmat_core::ConfigChange::old_value: core::option::Option<alloc::string::String>
@@ -358,6 +387,10 @@ pub deskmat_core::ValueRange::MinMax::min: f64
 pub deskmat_core::ValueRange::Variants(alloc::vec::Vec<alloc::string::String>)
 pub deskmat_core::VersionedConfig::entries: alloc::collections::btree::map::BTreeMap<alloc::string::String, alloc::string::String>
 pub deskmat_core::VersionedConfig::version: u32
+pub deskmat_core::autohide::AutoHidePhase::Hidden
+pub deskmat_core::autohide::AutoHidePhase::Hiding
+pub deskmat_core::autohide::AutoHidePhase::Revealing
+pub deskmat_core::autohide::AutoHidePhase::Shown
 pub deskmat_core::background::BackgroundCloseReport::abandoned: alloc::vec::Vec<deskmat_core::background::BackgroundId>
 pub deskmat_core::background::BackgroundCloseReport::records: alloc::vec::Vec<deskmat_core::background::BackgroundRecord>
 pub deskmat_core::background::BackgroundCloseReport::succeeded: bool
@@ -374,14 +407,16 @@ pub deskmat_core::background::BackgroundState::Cancelling
 pub deskmat_core::background::BackgroundState::Joined
 pub deskmat_core::background::BackgroundState::Queued
 pub deskmat_core::background::BackgroundState::Running
+pub deskmat_core::bar::BarItem::active: bool
 pub deskmat_core::bar::BarItem::enabled: bool
 pub deskmat_core::bar::BarItem::icon: core::option::Option<alloc::string::String>
 pub deskmat_core::bar::BarItem::key: alloc::string::String
 pub deskmat_core::bar::BarItem::label: alloc::string::String
 pub deskmat_core::bar::BarItem::running: bool
 pub deskmat_core::bar::BarItem::status: alloc::string::String
-pub deskmat_core::bar::BarMetrics::gap: i32
 pub deskmat_core::bar::BarMetrics::icon: i32
+pub deskmat_core::bar::BarMetrics::inset: i32
+pub deskmat_core::bar::BarMetrics::slot: i32
 pub deskmat_core::bar::BarMetrics::width: i32
 pub deskmat_core::bar::BarTile::Item(usize)
 pub deskmat_core::bar::BarTile::More
@@ -567,6 +602,17 @@ pub deskmat_core::single_instance::HandshakeOutcome::Forwarded
 pub deskmat_core::single_instance::HandshakeOutcome::PrimaryUnresponsive
 pub deskmat_core::single_instance::InstanceLock::Acquired
 pub deskmat_core::single_instance::InstanceLock::AlreadyRunning
+pub deskmat_core::skin::BarSkin::focus: u32
+pub deskmat_core::skin::BarSkin::foreground: u32
+pub deskmat_core::skin::BarSkin::hover: u32
+pub deskmat_core::skin::BarSkin::hover_alpha: u8
+pub deskmat_core::skin::BarSkin::indicator: u32
+pub deskmat_core::skin::BarSkin::indicator_active: u32
+pub deskmat_core::skin::BarSkin::pressed: u32
+pub deskmat_core::skin::BarSkin::pressed_alpha: u8
+pub deskmat_core::skin::BarSkin::radius: i32
+pub deskmat_core::skin::BarSkin::surface: u32
+pub deskmat_core::skin::BarSkin::surface_alpha: u8
 pub deskmat_core::startup::StartupOutcome::cleanups: alloc::vec::Vec<alloc::boxed::Box<(dyn core::ops::function::FnOnce() + core::marker::Send)>>
 pub deskmat_core::startup::StartupOutcome::completed: alloc::vec::Vec<alloc::string::String>
 pub deskmat_core::startup::StartupOutcome::failed_step: core::option::Option<alloc::string::String>
@@ -600,6 +646,7 @@ pub deskmat_core::types::Rect::x: i32
 pub deskmat_core::types::Rect::y: i32
 pub deskmat_core::types::ThemeMode::Dark
 pub deskmat_core::types::ThemeMode::Light
+pub enum deskmat_core::AutoHidePhase
 pub enum deskmat_core::BackgroundOutcome
 pub enum deskmat_core::BackgroundState
 pub enum deskmat_core::ConfigType
@@ -615,6 +662,7 @@ pub enum deskmat_core::StepStatus
 pub enum deskmat_core::ThemeMode
 pub enum deskmat_core::TrayCommand
 pub enum deskmat_core::ValueRange
+pub enum deskmat_core::autohide::AutoHidePhase
 pub enum deskmat_core::background::BackgroundOutcome
 pub enum deskmat_core::background::BackgroundState
 pub enum deskmat_core::config::ConfigType
@@ -670,6 +718,40 @@ pub fn deskmat_core::appbar::AppBarHost::register(&mut self, deskmat_core::types
 pub fn deskmat_core::appbar::AppBarHost::set_auto_hide(&mut self, bool) -> deskmat_core::error::Result<()>
 pub fn deskmat_core::appbar::AppBarHost::set_bounds(&mut self, deskmat_core::types::Rect) -> deskmat_core::error::Result<()>
 pub fn deskmat_core::appbar::AppBarHost::unregister(&mut self) -> deskmat_core::error::Result<()>
+pub fn deskmat_core::autohide::AutoHide::enabled(&self) -> bool
+pub fn deskmat_core::autohide::AutoHide::enabled(&self) -> bool
+pub fn deskmat_core::autohide::AutoHide::hidden_offset(&self) -> i32
+pub fn deskmat_core::autohide::AutoHide::hidden_offset(&self) -> i32
+pub fn deskmat_core::autohide::AutoHide::hits_strip(&self, i32) -> bool
+pub fn deskmat_core::autohide::AutoHide::hits_strip(&self, i32) -> bool
+pub fn deskmat_core::autohide::AutoHide::inside_bar(&self, i32) -> bool
+pub fn deskmat_core::autohide::AutoHide::inside_bar(&self, i32) -> bool
+pub fn deskmat_core::autohide::AutoHide::is_animating(&self) -> bool
+pub fn deskmat_core::autohide::AutoHide::is_animating(&self) -> bool
+pub fn deskmat_core::autohide::AutoHide::is_fully_hidden(&self) -> bool
+pub fn deskmat_core::autohide::AutoHide::is_fully_hidden(&self) -> bool
+pub fn deskmat_core::autohide::AutoHide::new(i32, i32, bool) -> Self
+pub fn deskmat_core::autohide::AutoHide::new(i32, i32, bool) -> Self
+pub fn deskmat_core::autohide::AutoHide::offset(&self) -> i32
+pub fn deskmat_core::autohide::AutoHide::offset(&self) -> i32
+pub fn deskmat_core::autohide::AutoHide::phase(&self) -> deskmat_core::autohide::AutoHidePhase
+pub fn deskmat_core::autohide::AutoHide::phase(&self) -> deskmat_core::autohide::AutoHidePhase
+pub fn deskmat_core::autohide::AutoHide::request_hide(&mut self) -> bool
+pub fn deskmat_core::autohide::AutoHide::request_hide(&mut self) -> bool
+pub fn deskmat_core::autohide::AutoHide::request_reveal(&mut self) -> bool
+pub fn deskmat_core::autohide::AutoHide::request_reveal(&mut self) -> bool
+pub fn deskmat_core::autohide::AutoHide::set_enabled(&mut self, bool) -> bool
+pub fn deskmat_core::autohide::AutoHide::set_enabled(&mut self, bool) -> bool
+pub fn deskmat_core::autohide::AutoHide::set_thickness(&mut self, i32, i32)
+pub fn deskmat_core::autohide::AutoHide::set_thickness(&mut self, i32, i32)
+pub fn deskmat_core::autohide::AutoHide::strip(&self) -> i32
+pub fn deskmat_core::autohide::AutoHide::strip(&self) -> i32
+pub fn deskmat_core::autohide::AutoHide::thickness(&self) -> i32
+pub fn deskmat_core::autohide::AutoHide::thickness(&self) -> i32
+pub fn deskmat_core::autohide::AutoHide::tick(&mut self, i32) -> core::option::Option<deskmat_core::autohide::AutoHidePhase>
+pub fn deskmat_core::autohide::AutoHide::tick(&mut self, i32) -> core::option::Option<deskmat_core::autohide::AutoHidePhase>
+pub fn deskmat_core::backdrop::box_blur(&mut [u8], usize, usize, usize)
+pub fn deskmat_core::backdrop::tint(&mut [u8], usize, usize, u32, u8)
 pub fn deskmat_core::background::BackgroundCloseReport::from_records(alloc::vec::Vec<deskmat_core::background::BackgroundRecord>) -> Self
 pub fn deskmat_core::background::BackgroundCloseReport::from_records(alloc::vec::Vec<deskmat_core::background::BackgroundRecord>) -> Self
 pub fn deskmat_core::background::BackgroundId::new(u64) -> Self
@@ -691,6 +773,8 @@ pub fn deskmat_core::bar::BarItem::a11y_name(&self) -> alloc::string::String
 pub fn deskmat_core::bar::BarItem::a11y_name(&self) -> alloc::string::String
 pub fn deskmat_core::bar::BarItem::new(impl core::convert::Into<alloc::string::String>, impl core::convert::Into<alloc::string::String>, core::option::Option<alloc::string::String>) -> Self
 pub fn deskmat_core::bar::BarItem::new(impl core::convert::Into<alloc::string::String>, impl core::convert::Into<alloc::string::String>, core::option::Option<alloc::string::String>) -> Self
+pub fn deskmat_core::bar::BarItem::with_active(self, bool) -> Self
+pub fn deskmat_core::bar::BarItem::with_active(self, bool) -> Self
 pub fn deskmat_core::bar::BarItem::with_enabled(self, bool) -> Self
 pub fn deskmat_core::bar::BarItem::with_enabled(self, bool) -> Self
 pub fn deskmat_core::bar::BarItem::with_running(self, bool) -> Self
@@ -703,8 +787,14 @@ pub fn deskmat_core::bar::BarLayout::count(&self) -> usize
 pub fn deskmat_core::bar::BarLayout::count(&self) -> usize
 pub fn deskmat_core::bar::BarLayout::has_overflow(&self) -> bool
 pub fn deskmat_core::bar::BarLayout::has_overflow(&self) -> bool
+pub fn deskmat_core::bar::BarLayout::hover_rect(&self, deskmat_core::types::Rect) -> deskmat_core::types::Rect
+pub fn deskmat_core::bar::BarLayout::hover_rect(&self, deskmat_core::types::Rect) -> deskmat_core::types::Rect
+pub fn deskmat_core::bar::BarLayout::icon_rect(&self, deskmat_core::types::Rect) -> deskmat_core::types::Rect
+pub fn deskmat_core::bar::BarLayout::icon_rect(&self, deskmat_core::types::Rect) -> deskmat_core::types::Rect
 pub fn deskmat_core::bar::BarLayout::index_at(&self, i32) -> core::option::Option<usize>
 pub fn deskmat_core::bar::BarLayout::index_at(&self, i32) -> core::option::Option<usize>
+pub fn deskmat_core::bar::BarLayout::indicator_rect(&self, deskmat_core::types::Rect) -> deskmat_core::types::Rect
+pub fn deskmat_core::bar::BarLayout::indicator_rect(&self, deskmat_core::types::Rect) -> deskmat_core::types::Rect
 pub fn deskmat_core::bar::BarLayout::item_rect(&self, usize) -> core::option::Option<deskmat_core::types::Rect>
 pub fn deskmat_core::bar::BarLayout::item_rect(&self, usize) -> core::option::Option<deskmat_core::types::Rect>
 pub fn deskmat_core::bar::BarLayout::length(&self) -> i32
@@ -737,6 +827,12 @@ pub fn deskmat_core::bar::BarLayout::tile_rect(&self, usize, usize) -> core::opt
 pub fn deskmat_core::bar::BarLayout::tile_rect(&self, usize, usize) -> core::option::Option<deskmat_core::types::Rect>
 pub fn deskmat_core::bar::BarMetrics::for_thickness(i32, u32) -> Self
 pub fn deskmat_core::bar::BarMetrics::for_thickness(i32, u32) -> Self
+pub fn deskmat_core::bar::BarMetrics::indicator_gap(self) -> i32
+pub fn deskmat_core::bar::BarMetrics::indicator_gap(self) -> i32
+pub fn deskmat_core::bar::BarMetrics::indicator_len(self) -> i32
+pub fn deskmat_core::bar::BarMetrics::indicator_len(self) -> i32
+pub fn deskmat_core::bar::BarMetrics::indicator_thickness(self) -> i32
+pub fn deskmat_core::bar::BarMetrics::indicator_thickness(self) -> i32
 pub fn deskmat_core::bus::CustomEvent::new(impl core::convert::Into<alloc::string::String>, impl core::convert::Into<alloc::string::String>) -> Self
 pub fn deskmat_core::bus::EventBus::default() -> Self
 pub fn deskmat_core::bus::EventBus::dropped_count(&self) -> usize
@@ -1058,6 +1154,17 @@ pub fn deskmat_core::single_instance::IntentForwarder::forward(&self, &deskmat_c
 pub fn deskmat_core::single_instance::SingleInstanceGuard::acquire(&mut self) -> deskmat_core::error::Result<deskmat_core::single_instance::InstanceLock>
 pub fn deskmat_core::single_instance::SingleInstanceGuard::poll_intent(&self) -> core::option::Option<deskmat_core::single_instance::AppIntent>
 pub fn deskmat_core::single_instance::decide(deskmat_core::single_instance::InstanceLock, core::option::Option<deskmat_core::single_instance::ForwardResult>) -> deskmat_core::single_instance::HandshakeOutcome
+pub fn deskmat_core::skin::BarSkin::for_theme(&deskmat_core::theme::Theme) -> Self
+pub fn deskmat_core::skin::BarSkin::for_theme(&deskmat_core::theme::Theme) -> Self
+pub fn deskmat_core::skin::BarSkin::hover_solid(self) -> u32
+pub fn deskmat_core::skin::BarSkin::hover_solid(self) -> u32
+pub fn deskmat_core::skin::BarSkin::indicator_for(self, bool) -> u32
+pub fn deskmat_core::skin::BarSkin::indicator_for(self, bool) -> u32
+pub fn deskmat_core::skin::BarSkin::is_opaque(self) -> bool
+pub fn deskmat_core::skin::BarSkin::is_opaque(self) -> bool
+pub fn deskmat_core::skin::BarSkin::pressed_solid(self) -> u32
+pub fn deskmat_core::skin::BarSkin::pressed_solid(self) -> u32
+pub fn deskmat_core::skin::luminance(u32) -> u32
 pub fn deskmat_core::startup::StartupOutcome::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 pub fn deskmat_core::startup::StartupOutcome::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 pub fn deskmat_core::startup::StartupStep::name(&self) -> &str
@@ -1075,6 +1182,7 @@ pub fn deskmat_core::surface::Surface::bounds(&self) -> deskmat_core::types::Rec
 pub fn deskmat_core::surface::Surface::hide(&self) -> deskmat_core::error::Result<()>
 pub fn deskmat_core::surface::Surface::is_topmost(&self) -> bool
 pub fn deskmat_core::surface::Surface::is_visible(&self) -> bool
+pub fn deskmat_core::surface::Surface::set_auto_hide(&self, bool) -> deskmat_core::error::Result<()>
 pub fn deskmat_core::surface::Surface::set_bar_items(&self, &[deskmat_core::bar::BarItem]) -> deskmat_core::error::Result<()>
 pub fn deskmat_core::surface::Surface::set_bar_more_label(&self, &str) -> deskmat_core::error::Result<()>
 pub fn deskmat_core::surface::Surface::set_bounds(&self, deskmat_core::types::Rect) -> deskmat_core::error::Result<()>
@@ -1096,6 +1204,8 @@ pub fn deskmat_core::types::Rect::new(i32, i32, i32, i32) -> Self
 pub fn deskmat_core::types::Rect::new(i32, i32, i32, i32) -> Self
 pub mod deskmat_core
 pub mod deskmat_core::appbar
+pub mod deskmat_core::autohide
+pub mod deskmat_core::backdrop
 pub mod deskmat_core::background
 pub mod deskmat_core::bar
 pub mod deskmat_core::bus
@@ -1112,6 +1222,7 @@ pub mod deskmat_core::request
 pub mod deskmat_core::scheduler
 pub mod deskmat_core::shutdown
 pub mod deskmat_core::single_instance
+pub mod deskmat_core::skin
 pub mod deskmat_core::startup
 pub mod deskmat_core::surface
 pub mod deskmat_core::theme

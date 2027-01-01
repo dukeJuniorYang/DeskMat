@@ -59,6 +59,22 @@ use windows::Win32::UI::WindowsAndMessaging::{
 /// appbar 厚度（物理像素，接近 Win11 任务栏的 48px）。
 const BAR_THICKNESS: i32 = 48;
 
+/// 自动隐藏配置键：为真时主栏仿任务栏自动显示/隐藏。
+const AUTO_HIDE_KEY: &str = "bar.auto_hide";
+
+/// 从配置读一个布尔开关；缺失或非法值按 `false` 处理（默认与任务栏一致，即不自动隐藏）。
+fn config_flag(config: &dyn ConfigStore, key: &str) -> bool {
+    matches!(
+        config.get(key).as_deref().map(str::trim),
+        Some("true" | "1" | "yes")
+    )
+}
+
+/// 自动隐藏时留在屏幕边缘的细条宽度（物理像素）：与任务栏一样留 2 逻辑像素。
+fn auto_hide_strip(dpi: u32) -> i32 {
+    scale(deskmat_core::autohide::STRIP_LOGICAL, dpi)
+}
+
 /// 贴住工作区右缘的栏体矩形：厚度按 DPI 缩放，纵向取整个工作区高度。
 ///
 /// 工作区可能位于负坐标显示器（主屏左侧的副屏），因此不能用 `0` 作为左边界基准。
@@ -230,6 +246,10 @@ impl App {
         // 优先采用系统调整后的占位矩形；缺失时按工作区右侧自算，保证窗口与保留区对齐。
         let bounds = registered_rect.unwrap_or_else(|| side_bar_bounds(thickness, wa));
         surface.set_bounds(bounds)?;
+        // 自动隐藏默认关闭（与 Win11 任务栏默认一致），开关来自配置键 `bar.auto_hide`；
+        // 开启后栏体在指针离开时滑出屏幕，仅留贴边细条。
+        let auto_hide = config_flag(config.as_ref(), AUTO_HIDE_KEY);
+        surface.set_auto_hide(auto_hide)?;
 
         // 借用已结束，重新取一次 appbar
         host.appbar_mut(appbar_id)
@@ -468,7 +488,40 @@ impl App {
                 WindowEvent::BarItemActivated { key } => self.toggle_plugin(&key),
                 // 缩放变化：系统已按建议矩形动过窗口，这里把厚度与占位对齐到新 DPI。
                 WindowEvent::MetricsChanged { dpi } => self.apply_bar_metrics(dpi),
+                // 自动隐藏：隐藏后把保留区收窄成贴边细条，展开时恢复完整栏厚（与任务栏一致）。
+                WindowEvent::AutoHideChanged { hidden } => self.apply_auto_hide_reserve(hidden),
             }
+        }
+    }
+
+    /// 自动隐藏状态变化后调整 AppBar 保留区：隐藏时只留贴边细条，展开时恢复完整栏厚。
+    ///
+    /// 只动系统保留区（`ABM_SETPOS`），不动窗口本身——窗口的滑动由平台层按贴边锚点完成，
+    /// 这里再挪窗口会和动画抢位置。
+    fn apply_auto_hide_reserve(&mut self, hidden: bool) {
+        let dpi = system_dpi();
+        let thickness = if hidden {
+            auto_hide_strip(dpi)
+        } else {
+            scale(BAR_THICKNESS, dpi)
+        };
+        let wa = match work_area() {
+            Ok(wa) => wa,
+            Err(err) => {
+                tracing::warn!(error = %err, "取工作区失败，跳过自动隐藏保留区调整");
+                return;
+            }
+        };
+        let bounds = side_bar_bounds(thickness, wa);
+        match self.host.appbar_mut(self.appbar_id) {
+            Some(appbar) => {
+                if let Err(err) = appbar.set_bounds(bounds) {
+                    tracing::warn!(hidden, error = %err, "自动隐藏保留区调整失败");
+                } else {
+                    tracing::debug!(hidden, thickness, "自动隐藏保留区已调整");
+                }
+            }
+            None => tracing::warn!("appbar 不存在，跳过自动隐藏保留区调整"),
         }
     }
 
@@ -766,6 +819,22 @@ impl App {
             }
             if change.key == "locale" {
                 self.apply_locale();
+            }
+            // 自动隐藏开关：配置一改就落到平台层，关闭时立即滑回原位并恢复保留区。
+            if change.key == AUTO_HIDE_KEY {
+                let enabled = matches!(
+                    change.new_value.as_deref().map(str::trim),
+                    Some("true" | "1" | "yes")
+                );
+                if let Some(surface) = self.host.surface_mut(self.surface_id) {
+                    if let Err(err) = surface.set_auto_hide(enabled) {
+                        tracing::warn!(error = %err, "自动隐藏开关应用失败");
+                    } else if !enabled {
+                        self.apply_auto_hide_reserve(false);
+                    }
+                } else {
+                    tracing::warn!("主栏表面不存在，跳过自动隐藏开关");
+                }
             }
             let failures = self.registry.dispatch_config_changed(&change);
             let waited_ms = waited.as_millis() as u64;
