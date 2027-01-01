@@ -10,23 +10,17 @@ use deskmat_core::types::{Rect, ThemeMode};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::ThreadId;
-use windows::core::{w, PCWSTR};
-use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::core::{w, Interface, PCWSTR};
+use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{
     DwmSetWindowAttribute, DWMSBT_TRANSIENTWINDOW, DWMWA_SYSTEMBACKDROP_TYPE,
 };
 use windows::Win32::Graphics::Gdi::{
-    BeginPaint, CreateSolidBrush, DeleteObject, EndPaint, FillRect, InvalidateRect, HDC,
-    PAINTSTRUCT,
-};
-use windows::Win32::System::Com::{
-    CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER,
-    COINIT_APARTMENTTHREADED,
+    BeginPaint, ClientToScreen, CreateSolidBrush, DeleteObject, EndPaint, FillRect, InvalidateRect,
+    HDC, PAINTSTRUCT,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::UI::Accessibility::{
-    CLSID_AccPropServices, IAccPropServices, NotifyWinEvent, PROPID_ACC_NAME,
-};
+use windows::Win32::UI::Accessibility::{IAccessible, LresultFromObject, NotifyWinEvent};
 use windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
@@ -35,15 +29,19 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DrawIconEx, GetClientRect, GetWindowLongPtrW,
-    GetWindowRect, GetWindowTextW, LoadCursorW, PostQuitMessage, RegisterClassExW,
-    SetWindowLongPtrW, SetWindowPos, ShowWindow, DI_NORMAL, EVENT_OBJECT_FOCUS,
-    EVENT_OBJECT_NAMECHANGE, GWLP_USERDATA, IDC_ARROW, OBJID_CLIENT, SWP_NOACTIVATE, SWP_NOZORDER,
-    SW_HIDE, SW_SHOWNA, WINDOW_EX_STYLE, WINDOW_STYLE, WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND,
+    GetWindowRect, LoadCursorW, PostQuitMessage, RegisterClassExW, SetWindowLongPtrW, SetWindowPos,
+    ShowWindow, DI_NORMAL, EVENT_OBJECT_FOCUS, EVENT_OBJECT_NAMECHANGE, EVENT_OBJECT_STATECHANGE,
+    GWLP_USERDATA, IDC_ARROW, OBJID_CLIENT, SWP_NOACTIVATE, SWP_NOZORDER, SW_HIDE, SW_SHOWNA,
+    WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND, WM_GETOBJECT,
     WM_KEYDOWN, WM_KILLFOCUS, WM_LBUTTONUP, WM_MOUSEMOVE, WM_NCDESTROY, WM_PAINT, WM_RBUTTONUP,
     WM_SETFOCUS, WNDCLASSEXW,
 };
 
+use crate::a11y::{A11yChild, A11yCommand, A11yShared, A11ySnapshot, BarAccessible};
 use crate::icon::IconCache;
+
+/// 可访问对象投递命令用的自定义消息（`WM_APP` 段内，仅本窗口类使用）。
+const WM_BAR_A11Y: u32 = WM_APP + 0x23;
 
 /// 窗口类名。
 const CLASS_NAME: PCWSTR = w!("DeskMatBarWindow");
@@ -187,6 +185,8 @@ struct BarState {
     focus: Option<usize>,
     /// 当前溢出页（0 起）；不溢出时恒为 0。
     page: usize,
+    /// 「更多」格读屏名称模板（`{n}` 为剩余项数），由编排层按语言传入。
+    more_label: Option<String>,
 }
 
 impl BarState {
@@ -197,6 +197,7 @@ impl BarState {
             hover: None,
             focus: None,
             page: 0,
+            more_label: None,
         }
     }
 }
@@ -226,6 +227,10 @@ struct WindowProcState {
     bar: Mutex<BarState>,
     /// 图标资源缓存。
     icons: Mutex<IconCache>,
+    /// 逐项可访问对象的共享快照与命令队列。
+    a11y: A11yShared,
+    /// 已交给系统的可访问对象（`WM_GETOBJECT` 时惰性建立，之后复用同一实例）。
+    a11y_object: Mutex<Option<IAccessible>>,
 }
 
 /// Win32 窗口实现。
@@ -303,6 +308,8 @@ impl Win32Window {
                 has_focus: AtomicBool::new(false),
                 bar: Mutex::new(BarState::new()),
                 icons: Mutex::new(IconCache::new()),
+                a11y: A11yShared::new(),
+                a11y_object: Mutex::new(None),
             }));
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, state as isize);
             Ok((
@@ -542,6 +549,22 @@ impl Surface for Win32Window {
     fn set_bar_items(&self, items: &[BarItem]) -> Result<()> {
         self.ensure_ui_thread()?;
         self.set_bar_items_inner(items)
+    }
+
+    fn set_bar_more_label(&self, template: &str) -> Result<()> {
+        self.ensure_ui_thread()?;
+        let state = self.proc_state()?;
+        // SAFETY: state 非空且由本窗口持有；只改写字段后重播读屏名称并重绘。
+        unsafe {
+            (*state)
+                .bar
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .more_label = Some(template.to_owned());
+            publish_bar_a11y(self.hwnd, state);
+            let _ = InvalidateRect(self.hwnd, None, true);
+        }
+        Ok(())
     }
 }
 
@@ -853,71 +876,103 @@ unsafe fn stroke(hdc: HDC, rect: &RECT, thickness: i32, color: COLORREF) {
     }
 }
 
-/// 读屏播报用的主栏名称：窗口标题 + 焦点单元名称与状态；无焦点或焦点在「更多」格时返回 `None`。
+/// 渲染「更多」格的读屏名称：按编排层传入的语言模板替换 `{n}`。
 ///
-/// 「更多」格没有对应的 [`BarItem`]，逐项可访问对象补齐（UIA 片段）后再补文案；
-/// 当前返回 `None` 只是不刷新名称，不会播报错误内容。
+/// 模板未注入时退回内置中文模板（`更多 {n}`），保证任何情况下都有可播报的名称而不是空串。
+fn render_more_label(template: Option<&str>, hidden: usize) -> String {
+    let template = template.unwrap_or("更多 {n}");
+    template.replace("{n}", &hidden.to_string())
+}
+
+/// 按当前页与布局重建可访问快照，供逐项 `IAccessible` 读取。
+///
+/// 快照内容是**屏幕物理像素**矩形与当前状态，绘制后 / 项集变化后 / 翻页后重建；
+/// 多个线程只读同一份快照，避免可访问对象回调里再读窗口状态。
 #[allow(unsafe_code)]
-unsafe fn bar_a11y_name(hwnd: HWND, state: *mut WindowProcState) -> Option<String> {
+unsafe fn a11y_snapshot(hwnd: HWND, state: *mut WindowProcState) -> Option<A11ySnapshot> {
     if state.is_null() {
         return None;
     }
     let layout = bar_layout(hwnd, state)?;
-    let (focus, page) = {
+    let mut client = RECT::default();
+    let _ = GetClientRect(hwnd, &mut client);
+    // 客户区原点在屏幕上的位置：子元素要给 MSAA 客户端屏幕坐标。
+    let mut origin = POINT::default();
+    let _ = ClientToScreen(hwnd, &mut origin);
+    let has_focus = (*state).has_focus.load(Ordering::Acquire);
+    let mut children = Vec::new();
+    {
         let bar = (*state)
             .bar
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        (bar.focus, bar.page)
-    };
-    let slot = focus?;
-    let BarTile::Item(index) = layout.page_tiles(page).get(slot).copied()? else {
-        return None;
-    };
-    let label = {
-        let bar = (*state)
-            .bar
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        bar.items.get(index)?.a11y_name()
-    };
-    let mut buffer = [0u16; 128];
-    let len = GetWindowTextW(hwnd, &mut buffer).max(0) as usize;
-    let title = String::from_utf16_lossy(&buffer[..len.min(buffer.len())]);
-    Some(format!("{title} {label}").trim().to_string())
+        let page = bar.page;
+        for (slot, tile) in layout.page_tiles(page).iter().enumerate() {
+            let Some(rect) = layout.tile_rect(page, slot) else {
+                continue;
+            };
+            // 只暴露真正落在客户区内的单元：滚出可视区的项读屏不该念到。
+            if rect.y < 0 || rect.y + rect.h > client.bottom {
+                continue;
+            }
+            let (name, enabled, running) = match tile {
+                BarTile::Item(index) => match bar.items.get(*index) {
+                    Some(item) => (item.a11y_name(), item.enabled, item.running),
+                    None => continue,
+                },
+                BarTile::More { hidden, .. } => (
+                    render_more_label(bar.more_label.as_deref(), *hidden),
+                    true,
+                    false,
+                ),
+                // `BarTile` 非穷尽：新增单元类型暂不暴露，避免念错内容。
+                _ => continue,
+            };
+            children.push(A11yChild {
+                name,
+                rect: RECT {
+                    left: origin.x + rect.x,
+                    top: origin.y + rect.y,
+                    right: origin.x + rect.x + rect.w,
+                    bottom: origin.y + rect.y + rect.h,
+                },
+                focused: has_focus && bar.focus == Some(slot),
+                enabled,
+                running,
+            });
+        }
+    }
+    Some(A11ySnapshot { children })
 }
 
-/// 把主栏当前焦点项的名称写进 MSAA 可访问属性并通知读屏（best-effort）。
+/// 重建快照供可访问对象读取（不发事件；绘制路径也走这里）。
+#[allow(unsafe_code)]
+unsafe fn refresh_a11y(hwnd: HWND, state: *mut WindowProcState) {
+    if state.is_null() {
+        return;
+    }
+    if let Some(snapshot) = a11y_snapshot(hwnd, state) {
+        (*state).a11y.publish(snapshot);
+    }
+}
+
+/// 重建快照并通知读屏（best-effort）。
 ///
-/// 单窗口多图标的逐项可访问对象需要完整 `IAccessible` 子对象实现（待 UIA 片段接线），
-/// 本切片先用窗口级动态注记 + 焦点/名称变更事件，让讲述人念出"标题 + 焦点项名称与状态"。
+/// 事件里的子元素编号取 MSAA 的 1 起编号（槽位 + 1），无焦点时用 0 表示对象自身。
 #[allow(unsafe_code)]
 unsafe fn publish_bar_a11y(hwnd: HWND, state: *mut WindowProcState) {
-    let Some(name) = bar_a11y_name(hwnd, state) else {
+    if state.is_null() {
         return;
-    };
-    let init = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
-    let com_initialized = init.is_ok();
-    let services: std::result::Result<IAccPropServices, windows::core::Error> = CoCreateInstance(
-        &CLSID_AccPropServices,
-        None::<&windows::core::IUnknown>,
-        CLSCTX_INPROC_SERVER,
-    );
-    if let Ok(services) = services {
-        let wide: Vec<u16> = name.encode_utf16().chain(std::iter::once(0)).collect();
-        let _ = services.SetHwndPropStr(
-            hwnd,
-            OBJID_CLIENT.0 as u32,
-            0,
-            PROPID_ACC_NAME,
-            PCWSTR(wide.as_ptr()),
-        );
     }
-    if com_initialized {
-        CoUninitialize();
-    }
-    NotifyWinEvent(EVENT_OBJECT_FOCUS, hwnd, OBJID_CLIENT.0, 0);
-    NotifyWinEvent(EVENT_OBJECT_NAMECHANGE, hwnd, OBJID_CLIENT.0, 0);
+    refresh_a11y(hwnd, state);
+    let focus = (*state)
+        .a11y
+        .focused()
+        .map(|child| child as i32)
+        .unwrap_or(0);
+    NotifyWinEvent(EVENT_OBJECT_FOCUS, hwnd, OBJID_CLIENT.0, focus);
+    NotifyWinEvent(EVENT_OBJECT_STATECHANGE, hwnd, OBJID_CLIENT.0, focus);
+    NotifyWinEvent(EVENT_OBJECT_NAMECHANGE, hwnd, OBJID_CLIENT.0, focus);
 }
 
 /// 改写图标列焦点项：同步读屏播报与重绘；返回是否发生变化。
@@ -1027,6 +1082,29 @@ unsafe fn activate_bar_focus(hwnd: HWND, state: *mut WindowProcState) -> bool {
     }
 }
 
+/// 应答 `WM_GETOBJECT`：把（惰性建立并缓存的）逐项可访问对象交给系统。
+///
+/// 返回 `None` 表示建立对象失败，调用方退回 `DefWindowProcW`（系统给默认对象）。
+#[allow(unsafe_code)]
+unsafe fn bar_accessibility_lresult(
+    hwnd: HWND,
+    state: *mut WindowProcState,
+    wparam: WPARAM,
+) -> Option<LRESULT> {
+    let mut cache = (*state)
+        .a11y_object
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if cache.is_none() {
+        let accessible: IAccessible =
+            BarAccessible::new((*state).a11y.clone(), hwnd, WM_BAR_A11Y).into();
+        *cache = Some(accessible);
+    }
+    let accessible = cache.as_ref()?;
+    // SAFETY: 对象实现了 OLE 自由线程/套间要求的 IUnknown，且与窗口同线程；失败只表示系统拒绝。
+    Some(LresultFromObject(&IAccessible::IID, wparam, accessible))
+}
+
 /// 窗口过程。
 ///
 /// # Safety
@@ -1037,6 +1115,36 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
     let state = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut WindowProcState;
     match msg {
         WM_ERASEBKGND => LRESULT(1), // 自绘背景，避免闪烁
+        WM_GETOBJECT => {
+            // 客户端（讲述人 / NVDA / Inspect）要窗口的 MSAA 对象：给出逐项实现。
+            // 注意 lparam 里的对象编号按低 32 位比对：不同客户端分别以 `-4` 与
+            // `0xFFFFFFFC` 两种形式填写，只看符号扩展会漏掉后半类请求。
+            if !state.is_null() && lparam.0 as u32 == OBJID_CLIENT.0 as u32 {
+                if let Some(lresult) = bar_accessibility_lresult(hwnd, state, wparam) {
+                    return lresult;
+                }
+            }
+            DefWindowProcW(hwnd, msg, wparam, lparam)
+        }
+        WM_BAR_A11Y => {
+            // 可访问对象只入队命令，改窗口状态的动作统一回到 UI 线程执行。
+            if !state.is_null() {
+                for command in (*state).a11y.drain() {
+                    match command {
+                        A11yCommand::Activate(slot) => {
+                            let _ = set_bar_focus(hwnd, state, Some(slot));
+                            let _ = activate_bar_focus(hwnd, state);
+                        }
+                        A11yCommand::Focus(slot) => {
+                            // 读屏请求落焦点：窗口取焦点后再把焦点环移到该格。
+                            let _ = SetFocus(hwnd);
+                            let _ = set_bar_focus(hwnd, state, Some(slot));
+                        }
+                    }
+                }
+            }
+            LRESULT(0)
+        }
         WM_PAINT => {
             let mut ps = PAINTSTRUCT::default();
             let hdc = BeginPaint(hwnd, &mut ps);
@@ -1087,6 +1195,8 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 paint_bar_items(hdc, hwnd, state);
                 let _ = EndPaint(hwnd, &ps);
             }
+            // 绘制结束后内容与几何才是最终态：刷新可访问快照（不发事件，避免刷屏）。
+            refresh_a11y(hwnd, state);
             LRESULT(0)
         }
         WM_MOUSEMOVE => {
@@ -1650,7 +1760,7 @@ mod tests {
 
     #[test]
     #[allow(unsafe_code)]
-    fn window_focus_lands_on_first_item_and_publishes_a11y_name() -> Result<()> {
+    fn window_focus_lands_on_first_item_and_publishes_snapshot() -> Result<()> {
         let _guard = crate::UI_TEST_LOCK
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -1684,8 +1794,20 @@ mod tests {
                     .focus,
                 Some(0)
             );
-            let name = bar_a11y_name(window.hwnd(), state).unwrap_or_default();
-            assert!(name.ends_with("时钟 正在运行"), "实际读屏名称: {name}");
+            let snapshot = (*state).a11y.snapshot_for_test();
+            assert_eq!(snapshot.children.len(), 2);
+            assert!(snapshot.children[0].focused);
+            assert_eq!(snapshot.children[0].name, "时钟 正在运行");
+            assert_eq!(snapshot.children[1].name, "便签 已停止");
+            assert!(!snapshot.children[1].running);
+            // 子元素矩形是屏幕坐标，且横向落在栏厚内（回归 60px 格宽那次布局缺陷）。
+            let first = snapshot.children[0].rect;
+            assert!(
+                first.right - first.left <= 48,
+                "子元素宽度: {}",
+                first.right - first.left
+            );
+            assert!(first.left >= 0);
         }
 
         // 失焦后焦点环熄灭，Enter 不再激活。
@@ -1704,6 +1826,96 @@ mod tests {
             );
         }
         assert_eq!(events.try_pop(), None);
+        Ok(())
+    }
+
+    #[test]
+    #[allow(unsafe_code)]
+    fn accessible_object_exposes_items_and_dispatches_default_action() -> Result<()> {
+        use windows::core::VARIANT;
+
+        let _guard = crate::UI_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        // MSAA 客户端走 COM：本线程按 STA 初始化（若编排层已初始化会返回 CHANGED_MODE，忽略）。
+        unsafe {
+            let _ = windows::Win32::System::Com::CoInitializeEx(
+                None,
+                windows::Win32::System::Com::COINIT_APARTMENTTHREADED,
+            );
+        }
+        let theme = Theme::new(ThemeMode::Light, 0x0078D4);
+        let (window, events) =
+            Win32Window::create_with_events("主栏读屏", Rect::new(0, 0, 48, 160), &theme)?;
+        let items = vec![
+            BarItem::new("clock", "时钟", None)
+                .with_running(true)
+                .with_status("正在运行"),
+            BarItem::new("notes", "便签", None).with_status("已停止"),
+        ];
+        window.set_bar_items(&items)?;
+
+        unsafe {
+            // 先直连一次 WM_GETOBJECT：返回 0 说明对象没能交给系统（LresultFromObject 失败）。
+            let answered = windows::Win32::UI::WindowsAndMessaging::SendMessageW(
+                window.hwnd(),
+                WM_GETOBJECT,
+                WPARAM(0),
+                LPARAM(OBJID_CLIENT.0 as isize),
+            );
+            assert_ne!(answered.0, 0, "WM_GETOBJECT 应返回可访问对象的 lresult");
+            let state = GetWindowLongPtrW(window.hwnd(), GWLP_USERDATA) as *mut WindowProcState;
+            assert!(!state.is_null(), "窗口应挂接过程状态");
+            let mut raw: *mut std::ffi::c_void = std::ptr::null_mut();
+            crate::error::map_result(
+                windows::Win32::UI::Accessibility::AccessibleObjectFromWindow(
+                    window.hwnd(),
+                    OBJID_CLIENT.0 as u32,
+                    &IAccessible::IID,
+                    &mut raw,
+                ),
+            )?;
+            assert!(!raw.is_null(), "WM_GETOBJECT 应返回主栏的可访问对象");
+            let acc: IAccessible = Interface::from_raw(raw);
+            assert_eq!(
+                crate::error::map_result(acc.accChildCount())?,
+                2,
+                "两个插件项应对应两个简单子元素"
+            );
+            let first = VARIANT::from(1i32);
+            assert_eq!(
+                crate::error::map_result(acc.get_accName(&first))?.to_string(),
+                "时钟 正在运行"
+            );
+            assert_eq!(
+                crate::error::map_result(acc.get_accName(&VARIANT::from(2i32)))?.to_string(),
+                "便签 已停止"
+            );
+            // 命中测试取第一格中心点：应命回同一个子元素编号。
+            let (mut left, mut top, mut width, mut height) = (0i32, 0i32, 0i32, 0i32);
+            crate::error::map_result(acc.accLocation(
+                &mut left,
+                &mut top,
+                &mut width,
+                &mut height,
+                &first,
+            ))?;
+            assert!(width > 0 && height > 0, "子元素应有非空屏幕矩形");
+            let hit = crate::error::map_result(acc.accHitTest(left + width / 2, top + height / 2))?;
+            assert_eq!(i32::try_from(&hit).unwrap_or(0), 1);
+            // 默认动作：只入队命令，窗口过程消费后才出队一次激活事件。
+            crate::error::map_result(acc.accDoDefaultAction(&first))?;
+            assert_eq!(events.try_pop(), None, "命令应先停在队列里");
+            windows::Win32::UI::WindowsAndMessaging::SendMessageW(
+                window.hwnd(),
+                WM_BAR_A11Y,
+                WPARAM(0),
+                LPARAM(0),
+            );
+        }
+        assert!(
+            matches!(events.try_pop(), Some(WindowEvent::BarItemActivated { key }) if key == "clock")
+        );
         Ok(())
     }
 }

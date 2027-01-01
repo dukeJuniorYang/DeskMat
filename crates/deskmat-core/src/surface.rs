@@ -43,4 +43,12 @@ pub trait Surface {
     fn set_bar_items(&self, _items: &[BarItem]) -> Result<()> {
         Ok(())
     }
+
+    /// 注入「更多」格的读屏名称模板，`{n}` 会被替换成本页之后仍未展示的项数。
+    ///
+    /// 「更多」格不是插件项，名称无法从 [`BarItem`] 取到，因此由编排层把当前语言的模板
+    /// 传下来（纯展示表面与默认实现直接忽略）。只在 UI 线程调用。
+    fn set_bar_more_label(&self, _template: &str) -> Result<()> {
+        Ok(())
+    }
 }

@@ -471,6 +471,8 @@ impl App {
     fn refresh_bar(&mut self) {
         let running = self.messages.text("bar.status.running");
         let idle = self.messages.text("bar.status.idle");
+        // 「更多」格不是插件项，名称模板随语言下发，`{n}` 由平台层替换为剩余项数。
+        let more_label = self.messages.text("bar.more");
         let items: Vec<deskmat_core::bar::BarItem> = self
             .registry
             .bar_items(&self.plugins_root)
@@ -487,6 +489,9 @@ impl App {
         let total = items.len();
         let running_count = items.iter().filter(|item| item.running).count();
         if let Some(surface) = self.host.surface_mut(self.surface_id) {
+            if let Err(err) = surface.set_bar_more_label(&more_label) {
+                tracing::warn!(error = %err, "主栏「更多」格名称模板刷新失败");
+            }
             if let Err(err) = surface.set_bar_items(&items) {
                 tracing::warn!(error = %err, "主栏图标列刷新失败");
             }

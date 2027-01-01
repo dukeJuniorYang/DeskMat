@@ -13,6 +13,7 @@ description = "DeskMat 的 Windows 平台适配器：实现 deskmat-core 定义�
 deskmat-core.workspace = true
 thiserror.workspace = true
 windows.workspace = true
+windows-core.workspace = true
 
 [dev-dependencies]
 deskmat-core = { workspace = true, features = ["testing"] }

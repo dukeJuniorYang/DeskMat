@@ -1058,6 +1058,7 @@ pub fn deskmat_core::surface::Surface::hide(&self) -> deskmat_core::error::Resul
 pub fn deskmat_core::surface::Surface::is_topmost(&self) -> bool
 pub fn deskmat_core::surface::Surface::is_visible(&self) -> bool
 pub fn deskmat_core::surface::Surface::set_bar_items(&self, &[deskmat_core::bar::BarItem]) -> deskmat_core::error::Result<()>
+pub fn deskmat_core::surface::Surface::set_bar_more_label(&self, &str) -> deskmat_core::error::Result<()>
 pub fn deskmat_core::surface::Surface::set_bounds(&self, deskmat_core::types::Rect) -> deskmat_core::error::Result<()>
 pub fn deskmat_core::surface::Surface::show(&self) -> deskmat_core::error::Result<()>
 pub fn deskmat_core::theme::Theme::new(deskmat_core::types::ThemeMode, u32) -> Self

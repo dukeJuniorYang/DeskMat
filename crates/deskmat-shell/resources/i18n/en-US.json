@@ -31,5 +31,6 @@
   "settings.revoke_button": "Revoke",
   "settings.permissions_empty": "No permissions granted",
   "bar.status.running": "Running",
-  "bar.status.idle": "Stopped"
+  "bar.status.idle": "Stopped",
+  "bar.more": "More ({n})"
 }

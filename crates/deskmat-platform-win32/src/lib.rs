@@ -29,6 +29,7 @@
 //! 每个需要 `unsafe` 的 `impl` 块或函数各自 `#[allow(unsafe_code)]`，
 //! 新增 unsafe 点必须显式打开，且块内必须有 `SAFETY` 说明。
 
+mod a11y;
 pub mod appbar;
 pub mod crash_dump;
 pub mod dialog;

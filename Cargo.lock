@@ -333,6 +333,7 @@ dependencies = [
  "deskmat-core",
  "thiserror 2.0.24",
  "windows",
+ "windows-core",
 ]
 
 [[package]]
