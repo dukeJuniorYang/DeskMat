@@ -31,6 +31,7 @@ use deskmat_core::appbar::AppBarHost;
 use deskmat_core::background::BACKGROUND_COLLECT_BUDGET;
 use deskmat_core::bus::{AppEvent, EventBus, EventPublisher, EventSubscriber, PluginActivated};
 use deskmat_core::config::{ConfigSchema, ConfigStore, ConfigType, ValueRange};
+use deskmat_core::console::{ConsoleHost, ConsoleLaunch, ConsoleRequest};
 use deskmat_core::dispatch::{
     AppBarHandle, AppBarId, SurfaceHandle, SurfaceId, UiDispatcher, UiHost,
 };
@@ -46,7 +47,7 @@ use deskmat_core::Scheduler;
 use deskmat_platform_win32::{
     scale, screen_area, system_dpi, work_area, PanelStatusKind, PermissionGrant,
     RegistryThemeSource, SettingsField, SettingsFieldKind, SettingsPanel, SettingsPanelStrings,
-    Win32AppBar, Win32UiDispatcher, Win32Window, WindowEvent, WindowEvents,
+    Win32AppBar, Win32Console, Win32UiDispatcher, Win32Window, WindowEvent, WindowEvents,
 };
 use std::sync::Arc;
 use std::time::Instant;
@@ -188,6 +189,8 @@ pub struct App {
     main_hwnd: HWND,
     /// 系统托盘图标（`tray` feature 关掉时为 `None`，运行不注册托盘）。
     tray: Option<Box<dyn TrayHost>>,
+    /// 命令行控制台宿主：设置面板按钮按需启动 / 显隐独立控制台窗口。
+    console: Box<dyn ConsoleHost>,
 }
 
 impl App {
@@ -307,6 +310,7 @@ impl App {
             plugins_root,
             main_hwnd: hwnd,
             tray: None,
+            console: Box::new(Win32Console::new()),
         })
     }
 
@@ -695,6 +699,8 @@ impl App {
         self.settings_panel.sync_values(&values);
         let grants = collect_grants(&self.registry);
         self.settings_panel.sync_grants(&grants);
+        self.settings_panel
+            .sync_console_visible(self.console.is_visible());
         self.settings_panel.set_status("", PanelStatusKind::Neutral);
         self.settings_panel.show();
         tracing::info!("设置面板已打开");
@@ -777,6 +783,42 @@ impl App {
         let grants = collect_grants(&self.registry);
         self.settings_panel.sync_grants(&grants);
         tracing::info!(plugin_id = %plugin_id, capability = %capability, "已撤销插件能力授权");
+    }
+
+    /// 测试辅助：替换命令行宿主（生产用真实 Win32 实现，测试用内存替身）。
+    #[cfg(test)]
+    fn set_console_host(&mut self, host: Box<dyn ConsoleHost>) {
+        self.console = host;
+    }
+
+    /// 排空面板待处理的「打开 / 隐藏命令行」请求，并把最新可见性回写给按钮文字。
+    ///
+    /// 「需要时显示、不需要时隐藏」由 [`ConsoleRequest::Toggle`] 表达：控制台未启动时启动并
+    /// 显示，已显示时只把窗口隐藏，再点一次原样唤回，进程与会话现场都不销毁。
+    fn apply_console_request(&mut self) {
+        if self.settings_panel.take_console_request().is_none() {
+            return;
+        }
+        let program = self.config.get("console.program");
+        let args = self.config.get("console.args");
+        let launch = ConsoleLaunch::resolve(program.as_deref(), args.as_deref());
+        if let Err(err) = self.console.apply(&launch, ConsoleRequest::Toggle) {
+            tracing::warn!(command = %launch.command_line(), error = %err, "命令行开关失败");
+            let status = self.messages.format(
+                "settings.status.console_failed",
+                &[("error", &err.to_string())],
+            );
+            self.settings_panel
+                .set_status(&status, PanelStatusKind::Error);
+        } else {
+            tracing::info!(
+                command = %launch.command_line(),
+                visible = self.console.is_visible(),
+                "命令行开关已执行"
+            );
+        }
+        self.settings_panel
+            .sync_console_visible(self.console.is_visible());
     }
 
     /// 发布事件并顺带核对总线丢弃计数（F4.1）。
@@ -1041,6 +1083,8 @@ impl App {
                 self.apply_settings_submission();
                 // 面板权限撤销：即时回到未授予状态并刷新权限段。
                 self.apply_pending_revocation();
+                // 面板命令行按钮：按需启动 / 显隐独立控制台窗口。
+                self.apply_console_request();
                 if !GetMessageW(&mut msg, None, 0, 0).as_bool() {
                     break;
                 }
@@ -1130,6 +1174,9 @@ fn panel_strings(messages: &Messages) -> SettingsPanelStrings {
         permissions_title: messages.text("settings.permissions_title").to_string(),
         revoke_button: messages.text("settings.revoke_button").to_string(),
         permissions_empty: messages.text("settings.permissions_empty").to_string(),
+        console_show_button: messages.text("settings.console_show_button").to_string(),
+        console_hide_button: messages.text("settings.console_hide_button").to_string(),
+        console_tooltip: messages.format("settings.console_tooltip", &[]),
     }
 }
 
@@ -2117,6 +2164,101 @@ mod tests {
             persisted_after_invalid.contains("\"opacity\": \"0.5\""),
             "非法不透明度必须整批拒绝且保留原值: {persisted_after_invalid}"
         );
+    }
+
+    /// 记录可见性变化的控制台替身：模拟「未启动 → 显示 → 隐藏 → 再显示」的状态迁移。
+    #[derive(Clone, Default)]
+    struct FakeConsole {
+        visible: Arc<std::sync::atomic::AtomicBool>,
+        requests: Arc<Mutex<Vec<ConsoleRequest>>>,
+    }
+
+    impl ConsoleHost for FakeConsole {
+        fn is_visible(&self) -> bool {
+            self.visible.load(std::sync::atomic::Ordering::SeqCst)
+        }
+
+        fn apply(&mut self, _launch: &ConsoleLaunch, request: ConsoleRequest) -> Result<()> {
+            let current = self.is_visible();
+            let Some(step) = deskmat_core::console::plan_step(current, current, request) else {
+                return Ok(());
+            };
+            let visible = !matches!(step, deskmat_core::console::ConsoleStep::Hide);
+            self.visible
+                .store(visible, std::sync::atomic::Ordering::SeqCst);
+            if let Ok(mut guard) = self.requests.lock() {
+                guard.push(request);
+            }
+            Ok(())
+        }
+    }
+
+    /// 设置面板的「打开命令行」按钮：一次点击拉起 / 显示控制台，再点一次只隐藏不销毁。
+    #[test]
+    fn settings_panel_console_button_toggles_console_visibility() {
+        let root = test_dir("console-button");
+        let path = root.join("config.json");
+        let messages = Messages::for_locale(Locale::ZhCn);
+        let Ok(schema) = crate::config_schema::baseline_schema(&messages) else {
+            return;
+        };
+        let file_store = crate::config_store::FileConfigStore::open_entries(path, BTreeMap::new());
+        let config = Box::new(ValidatingConfigStore::new(schema.clone(), file_store));
+        let registry = PluginRegistry::from_report(LoadReport::new(), &root);
+
+        let Ok(mut app) = App::build(
+            Instant::now(),
+            schema,
+            config,
+            registry,
+            Box::new(FakeSingleInstanceGuard::new(InstanceLock::Acquired)),
+            messages,
+        ) else {
+            let _ = fs::remove_dir_all(&root);
+            return;
+        };
+
+        let fake = FakeConsole::default();
+        let visible = Arc::clone(&fake.visible);
+        let requests = Arc::clone(&fake.requests);
+        app.set_console_host(Box::new(fake));
+        app.open_settings_panel();
+
+        // 第一次点击：控制台不存在 → 启动并显示。
+        app.settings_panel.request_console();
+        app.apply_console_request();
+        assert!(
+            visible.load(std::sync::atomic::Ordering::SeqCst),
+            "第一次点击应让控制台进入可见状态"
+        );
+
+        // 第二次点击：只是隐藏窗口，进程仍存活（可见性回落，但宿主没有被丢弃重建）。
+        app.settings_panel.request_console();
+        app.apply_console_request();
+        assert!(
+            !visible.load(std::sync::atomic::Ordering::SeqCst),
+            "第二次点击应把控制台窗口隐藏"
+        );
+
+        // 第三次点击：隐藏态再次唤出，仍然复用同一个控制台。
+        app.settings_panel.request_console();
+        app.apply_console_request();
+        assert!(
+            visible.load(std::sync::atomic::Ordering::SeqCst),
+            "隐藏后再次点击应唤回原控制台"
+        );
+        assert_eq!(
+            requests.lock().map(|guard| guard.len()).unwrap_or_default(),
+            3,
+            "三次点击应产生三次开关请求"
+        );
+        assert!(
+            app.settings_panel.take_console_request().is_none(),
+            "开关请求必须被一次性消费"
+        );
+
+        drop(app);
+        let _ = fs::remove_dir_all(&root);
     }
 
     /// 真实 Windows 桌面窗口观测：Win32Window + Win32UiDispatcher + 后台配置泵，

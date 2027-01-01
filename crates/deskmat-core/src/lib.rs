@@ -51,6 +51,7 @@ pub mod background;
 pub mod bar;
 pub mod bus;
 pub mod config;
+pub mod console;
 pub mod crash;
 pub mod diagnostic;
 pub mod dispatch;
@@ -82,6 +83,10 @@ pub use bar::{BarItem, BarLayout, BarMetrics};
 pub use config::{
     ConfigChange, ConfigChangeSubscriber, ConfigMigration, ConfigSchema, ConfigSchemaEntry,
     ConfigStore, ConfigType, MigrationChain, ValidatingConfigStore, ValueRange, VersionedConfig,
+};
+pub use console::{
+    plan_step, ConsoleHost, ConsoleLaunch, ConsoleRequest, ConsoleStep, NullConsole,
+    DEFAULT_CONSOLE_ARGS, DEFAULT_CONSOLE_PROGRAM,
 };
 pub use crash::{startup_mode, CrashRecord, CrashTracker, SAFE_MODE_THRESHOLD};
 pub use diagnostic::{

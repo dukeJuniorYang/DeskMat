@@ -33,6 +33,7 @@
 mod a11y;
 pub mod appbar;
 mod backdrop;
+pub mod console;
 pub mod crash_dump;
 pub mod dialog;
 pub mod dispatcher;
@@ -51,6 +52,7 @@ pub mod window;
 pub(crate) static UI_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 pub use appbar::Win32AppBar;
+pub use console::Win32Console;
 pub use crash_dump::write_minidump;
 pub use dialog::{message_box, prompt_choice, DialogIcon, PromptChoice};
 pub use dispatcher::Win32UiDispatcher;

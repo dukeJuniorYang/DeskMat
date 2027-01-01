@@ -35,6 +35,7 @@
 | `core/src/skin.rs` | `BarSkin` | 主栏配色令牌（浅 / 深 / 高对比），把半透明预混成 GDI 可用的实色 |
 | `core/src/backdrop.rs` | `box_blur` / `tint` | 背景快照的后处理纯函数（近似高斯的盒式模糊 + 主题压色） |
 | `core/src/autohide.rs` | `AutoHide` / `AutoHidePhase` | 仿任务栏自动隐藏状态机（延迟收起 / 贴边唤出 / 滑动偏移） |
+| `core/src/console.rs` | `ConsoleHost` / `ConsoleLaunch` / `ConsoleRequest` / `ConsoleStep` | 命令行控制台端口：启动参数解析 + 「未启动 / 可见 / 隐藏」到下一步动作的纯函数 |
 | `core/src/theme.rs` | `ThemeSource` / `Theme` | 系统主题读取 |
 | `core/src/plugin.rs` | `Plugin` / `PluginContext` / `PluginStorage` | 插件契约 |
 | `core/src/bus.rs` | `EventPublisher` / `EventSubscriber` / `EventBus` | 模块间事件与类型化负载 |
@@ -48,6 +49,7 @@
 | `platform-win32/src/backdrop.rs` | 栏体背景快照（`BitBlt` 抓屏 → `box_blur` → `tint`，缓存 DIB 贴回） |
 | `platform-win32/src/theme.rs` | `ThemeSource`（读注册表） |
 | `platform-win32/src/dispatcher.rs` | `UiDispatcher`（`PostMessageW` + 任务队列） |
+| `platform-win32/src/console.rs` | `ConsoleHost`（`CREATE_NEW_CONSOLE` 启动 + 反查窗口句柄 + `ShowWindow` 显隐） |
 | `platform-win32/src/error.rs` | Win32 错误 → `core::Error` |
 
 ---

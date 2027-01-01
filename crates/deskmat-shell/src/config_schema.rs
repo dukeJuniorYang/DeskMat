@@ -6,6 +6,7 @@
 
 use crate::i18n::Messages;
 use deskmat_core::config::{ConfigSchema, ConfigSchemaEntry, ConfigType, ValueRange};
+use deskmat_core::console::{DEFAULT_CONSOLE_ARGS, DEFAULT_CONSOLE_PROGRAM};
 use deskmat_core::error::Result;
 
 /// 构造基线配置 schema（字段标签从国际化资源取词）。
@@ -55,6 +56,24 @@ pub fn baseline_schema(messages: &Messages) -> Result<ConfigSchema> {
         messages.text("config.bar_auto_hide.label"),
     ))?;
 
+    // 命令行程序：设置面板「打开命令行」按钮按需拉起控制台时启动的可执行文件。
+    schema.register(ConfigSchemaEntry::new(
+        "console.program",
+        ConfigType::String,
+        Some(DEFAULT_CONSOLE_PROGRAM.into()),
+        ValueRange::Free,
+        messages.text("config.console.program.label"),
+    ))?;
+
+    // 命令行参数：按空白切分后原样传给上面的程序；留空回退默认 `-NoLogo -NoExit`。
+    schema.register(ConfigSchemaEntry::new(
+        "console.args",
+        ConfigType::String,
+        Some(DEFAULT_CONSOLE_ARGS.into()),
+        ValueRange::Free,
+        messages.text("config.console.args.label"),
+    ))?;
+
     Ok(schema)
 }
 
@@ -74,6 +93,8 @@ mod tests {
         schema.validate("opacity", "0.5")?;
         schema.validate("enabled", "false")?;
         schema.validate("bar.auto_hide", "true")?;
+        schema.validate("console.program", "cmd.exe")?;
+        schema.validate("console.args", "/k cd /d C:\\Work")?;
         Ok(())
     }
 
@@ -86,6 +107,9 @@ mod tests {
         assert!(schema.validate("opacity", "1.5").is_err());
         assert!(schema.validate("enabled", "yes").is_err());
         assert!(schema.validate("bar.auto_hide", "sometimes").is_err());
+        // 自由文本键只拒绝未知键，任意程序与参数都合法。
+        schema.validate("console.program", "")?;
+        schema.validate("console.args", "")?;
         assert!(schema.validate("missing", "x").is_err());
         Ok(())
     }

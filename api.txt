@@ -50,6 +50,8 @@
 #[non_exhaustive] pub struct deskmat_core::theme::Theme
 #[non_exhaustive] pub struct deskmat_core::types::Rect
 impl core::default::Default for deskmat_core::bus::EventBus
+impl core::default::Default for deskmat_core::console::ConsoleLaunch
+impl core::default::Default for deskmat_core::console::ConsoleLaunch
 impl core::default::Default for deskmat_core::lifecycle::StateMachine
 impl core::default::Default for deskmat_core::lifecycle::StateMachine
 impl core::default::Default for deskmat_core::log::LevelFilter
@@ -99,6 +101,12 @@ impl deskmat_core::config::MigrationChain
 impl deskmat_core::config::MigrationChain
 impl deskmat_core::config::VersionedConfig
 impl deskmat_core::config::VersionedConfig
+impl deskmat_core::console::ConsoleHost for deskmat_core::console::NullConsole
+impl deskmat_core::console::ConsoleHost for deskmat_core::console::NullConsole
+impl deskmat_core::console::ConsoleHost for deskmat_core::console::NullConsole
+impl deskmat_core::console::ConsoleHost for deskmat_core::console::NullConsole
+impl deskmat_core::console::ConsoleLaunch
+impl deskmat_core::console::ConsoleLaunch
 impl deskmat_core::crash::CrashRecord
 impl deskmat_core::crash::CrashRecord
 impl deskmat_core::crash::CrashTracker
@@ -183,6 +191,8 @@ impl<S: deskmat_core::config::ConfigStore> deskmat_core::config::ConfigStore for
 impl<S: deskmat_core::config::ConfigStore> deskmat_core::config::ValidatingConfigStore<S>
 impl<S: deskmat_core::config::ConfigStore> deskmat_core::config::ValidatingConfigStore<S>
 pub const deskmat_core::BACKGROUND_COLLECT_BUDGET: core::time::Duration
+pub const deskmat_core::DEFAULT_CONSOLE_ARGS: &str
+pub const deskmat_core::DEFAULT_CONSOLE_PROGRAM: &str
 pub const deskmat_core::FORWARD_TIMEOUT: core::time::Duration
 pub const deskmat_core::HIDE_DELAY_MS: u64
 pub const deskmat_core::REDACTED: &str
@@ -194,6 +204,8 @@ pub const deskmat_core::autohide::HIDE_DELAY_MS: u64
 pub const deskmat_core::autohide::STRIP_LOGICAL: i32
 pub const deskmat_core::background::BACKGROUND_COLLECT_BUDGET: core::time::Duration
 pub const deskmat_core::bus::EVENT_QUEUE_CAPACITY: usize
+pub const deskmat_core::console::DEFAULT_CONSOLE_ARGS: &str
+pub const deskmat_core::console::DEFAULT_CONSOLE_PROGRAM: &str
 pub const deskmat_core::crash::SAFE_MODE_THRESHOLD: u32
 pub const deskmat_core::diagnostic::REDACTED: &str
 pub const deskmat_core::dispatch::UI_CALL_TIMEOUT: core::time::Duration
@@ -275,6 +287,12 @@ pub deskmat_core::ConfigType::Enum
 pub deskmat_core::ConfigType::Float
 pub deskmat_core::ConfigType::Integer
 pub deskmat_core::ConfigType::String
+pub deskmat_core::ConsoleRequest::Hide
+pub deskmat_core::ConsoleRequest::Show
+pub deskmat_core::ConsoleRequest::Toggle
+pub deskmat_core::ConsoleStep::Hide
+pub deskmat_core::ConsoleStep::Launch
+pub deskmat_core::ConsoleStep::Show
 pub deskmat_core::CrashRecord::detail: alloc::string::String
 pub deskmat_core::CrashRecord::state: core::option::Option<deskmat_core::lifecycle::AppState>
 pub deskmat_core::CrashRecord::timestamp: std::time::SystemTime
@@ -453,6 +471,12 @@ pub deskmat_core::config::ValueRange::MinMax::min: f64
 pub deskmat_core::config::ValueRange::Variants(alloc::vec::Vec<alloc::string::String>)
 pub deskmat_core::config::VersionedConfig::entries: alloc::collections::btree::map::BTreeMap<alloc::string::String, alloc::string::String>
 pub deskmat_core::config::VersionedConfig::version: u32
+pub deskmat_core::console::ConsoleRequest::Hide
+pub deskmat_core::console::ConsoleRequest::Show
+pub deskmat_core::console::ConsoleRequest::Toggle
+pub deskmat_core::console::ConsoleStep::Hide
+pub deskmat_core::console::ConsoleStep::Launch
+pub deskmat_core::console::ConsoleStep::Show
 pub deskmat_core::crash::CrashRecord::detail: alloc::string::String
 pub deskmat_core::crash::CrashRecord::state: core::option::Option<deskmat_core::lifecycle::AppState>
 pub deskmat_core::crash::CrashRecord::timestamp: std::time::SystemTime
@@ -650,6 +674,8 @@ pub enum deskmat_core::AutoHidePhase
 pub enum deskmat_core::BackgroundOutcome
 pub enum deskmat_core::BackgroundState
 pub enum deskmat_core::ConfigType
+pub enum deskmat_core::ConsoleRequest
+pub enum deskmat_core::ConsoleStep
 pub enum deskmat_core::Edge
 pub enum deskmat_core::ForwardResult
 pub enum deskmat_core::HandshakeOutcome
@@ -667,6 +693,8 @@ pub enum deskmat_core::background::BackgroundOutcome
 pub enum deskmat_core::background::BackgroundState
 pub enum deskmat_core::config::ConfigType
 pub enum deskmat_core::config::ValueRange
+pub enum deskmat_core::console::ConsoleRequest
+pub enum deskmat_core::console::ConsoleStep
 pub enum deskmat_core::permission::PermissionDecision
 pub enum deskmat_core::permission::PermissionState
 pub enum deskmat_core::permission::PromptDecision
@@ -692,6 +720,8 @@ pub fn deskmat_core::ConfigStore::entries(&self) -> alloc::vec::Vec<(alloc::stri
 pub fn deskmat_core::ConfigStore::get(&self, &str) -> core::option::Option<alloc::string::String>
 pub fn deskmat_core::ConfigStore::set(&mut self, &str, alloc::string::String) -> deskmat_core::error::Result<()>
 pub fn deskmat_core::ConfigStore::subscribe(&self) -> alloc::boxed::Box<dyn deskmat_core::config::ConfigChangeSubscriber>
+pub fn deskmat_core::ConsoleHost::apply(&mut self, &deskmat_core::console::ConsoleLaunch, deskmat_core::console::ConsoleRequest) -> deskmat_core::error::Result<()>
+pub fn deskmat_core::ConsoleHost::is_visible(&self) -> bool
 pub fn deskmat_core::IntentForwarder::forward(&self, &deskmat_core::single_instance::AppIntent) -> deskmat_core::error::Result<deskmat_core::single_instance::ForwardResult>
 pub fn deskmat_core::PermissionAuthorizer::authorize(&self, &str) -> deskmat_core::permission::PermissionDecision
 pub fn deskmat_core::PermissionAuthorizer::deny(&mut self, &str)
@@ -903,6 +933,29 @@ pub fn deskmat_core::config::ValidatingConfigStore<S>::subscribe(&self) -> alloc
 pub fn deskmat_core::config::ValidatingConfigStore<S>::subscribe(&self) -> alloc::boxed::Box<dyn deskmat_core::config::ConfigChangeSubscriber>
 pub fn deskmat_core::config::VersionedConfig::new(u32, alloc::collections::btree::map::BTreeMap<alloc::string::String, alloc::string::String>) -> Self
 pub fn deskmat_core::config::VersionedConfig::new(u32, alloc::collections::btree::map::BTreeMap<alloc::string::String, alloc::string::String>) -> Self
+pub fn deskmat_core::console::ConsoleHost::apply(&mut self, &deskmat_core::console::ConsoleLaunch, deskmat_core::console::ConsoleRequest) -> deskmat_core::error::Result<()>
+pub fn deskmat_core::console::ConsoleHost::is_visible(&self) -> bool
+pub fn deskmat_core::console::ConsoleLaunch::args(&self) -> &[alloc::string::String]
+pub fn deskmat_core::console::ConsoleLaunch::args(&self) -> &[alloc::string::String]
+pub fn deskmat_core::console::ConsoleLaunch::command_line(&self) -> alloc::string::String
+pub fn deskmat_core::console::ConsoleLaunch::command_line(&self) -> alloc::string::String
+pub fn deskmat_core::console::ConsoleLaunch::default() -> Self
+pub fn deskmat_core::console::ConsoleLaunch::default() -> Self
+pub fn deskmat_core::console::ConsoleLaunch::default_launch() -> Self
+pub fn deskmat_core::console::ConsoleLaunch::default_launch() -> Self
+pub fn deskmat_core::console::ConsoleLaunch::program(&self) -> &str
+pub fn deskmat_core::console::ConsoleLaunch::program(&self) -> &str
+pub fn deskmat_core::console::ConsoleLaunch::resolve(core::option::Option<&str>, core::option::Option<&str>) -> Self
+pub fn deskmat_core::console::ConsoleLaunch::resolve(core::option::Option<&str>, core::option::Option<&str>) -> Self
+pub fn deskmat_core::console::NullConsole::apply(&mut self, &deskmat_core::console::ConsoleLaunch, deskmat_core::console::ConsoleRequest) -> deskmat_core::error::Result<()>
+pub fn deskmat_core::console::NullConsole::apply(&mut self, &deskmat_core::console::ConsoleLaunch, deskmat_core::console::ConsoleRequest) -> deskmat_core::error::Result<()>
+pub fn deskmat_core::console::NullConsole::apply(&mut self, &deskmat_core::console::ConsoleLaunch, deskmat_core::console::ConsoleRequest) -> deskmat_core::error::Result<()>
+pub fn deskmat_core::console::NullConsole::apply(&mut self, &deskmat_core::console::ConsoleLaunch, deskmat_core::console::ConsoleRequest) -> deskmat_core::error::Result<()>
+pub fn deskmat_core::console::NullConsole::is_visible(&self) -> bool
+pub fn deskmat_core::console::NullConsole::is_visible(&self) -> bool
+pub fn deskmat_core::console::NullConsole::is_visible(&self) -> bool
+pub fn deskmat_core::console::NullConsole::is_visible(&self) -> bool
+pub fn deskmat_core::console::plan_step(bool, bool, deskmat_core::console::ConsoleRequest) -> core::option::Option<deskmat_core::console::ConsoleStep>
 pub fn deskmat_core::crash::CrashRecord::new(std::time::SystemTime, core::option::Option<deskmat_core::lifecycle::AppState>, alloc::string::String) -> Self
 pub fn deskmat_core::crash::CrashRecord::new(std::time::SystemTime, core::option::Option<deskmat_core::lifecycle::AppState>, alloc::string::String) -> Self
 pub fn deskmat_core::crash::CrashTracker::consecutive(&self) -> u32
@@ -1051,6 +1104,7 @@ pub fn deskmat_core::permission::PermissionAuthorizer::state(&self, &str) -> des
 pub fn deskmat_core::permission::PermissionDecision::is_allowed(&self) -> bool
 pub fn deskmat_core::permission::PermissionDecision::is_allowed(&self) -> bool
 pub fn deskmat_core::permission::PermissionPrompter::prompt(&self, &str, &str, &str) -> deskmat_core::permission::PromptDecision
+pub fn deskmat_core::plan_step(bool, bool, deskmat_core::console::ConsoleRequest) -> core::option::Option<deskmat_core::console::ConsoleStep>
 pub fn deskmat_core::plugin::CompatibilityStatus::as_str(self) -> &'static str
 pub fn deskmat_core::plugin::CompatibilityStatus::reason(self) -> &'static str
 pub fn deskmat_core::plugin::CompatibilityStatus::usable(self) -> bool
@@ -1210,6 +1264,7 @@ pub mod deskmat_core::background
 pub mod deskmat_core::bar
 pub mod deskmat_core::bus
 pub mod deskmat_core::config
+pub mod deskmat_core::console
 pub mod deskmat_core::crash
 pub mod deskmat_core::diagnostic
 pub mod deskmat_core::dispatch
@@ -1236,6 +1291,7 @@ pub struct deskmat_core::CancellationToken
 pub struct deskmat_core::ConfigEntry
 pub struct deskmat_core::ConfigSchema
 pub struct deskmat_core::ConfigSchemaEntry
+pub struct deskmat_core::ConsoleLaunch
 pub struct deskmat_core::CrashRecord
 pub struct deskmat_core::CrashTracker
 pub struct deskmat_core::DiagnosticSnapshot
@@ -1246,6 +1302,7 @@ pub struct deskmat_core::LogField
 pub struct deskmat_core::LogFileStat
 pub struct deskmat_core::MemoryAuthorizer
 pub struct deskmat_core::MigrationChain
+pub struct deskmat_core::NullConsole
 pub struct deskmat_core::Request<Req, Resp>
 pub struct deskmat_core::RequestId(_)
 pub struct deskmat_core::Response<Resp>
@@ -1276,6 +1333,8 @@ pub struct deskmat_core::config::ConfigSchemaEntry
 pub struct deskmat_core::config::MigrationChain
 pub struct deskmat_core::config::ValidatingConfigStore<S>
 pub struct deskmat_core::config::VersionedConfig
+pub struct deskmat_core::console::ConsoleLaunch
+pub struct deskmat_core::console::NullConsole
 pub struct deskmat_core::crash::CrashRecord
 pub struct deskmat_core::crash::CrashTracker
 pub struct deskmat_core::diagnostic::ConfigEntry
@@ -1313,6 +1372,7 @@ pub trait deskmat_core::BackgroundRegistry: core::marker::Send
 pub trait deskmat_core::ConfigChangeSubscriber: core::marker::Send
 pub trait deskmat_core::ConfigMigration: core::marker::Send
 pub trait deskmat_core::ConfigStore: core::marker::Send
+pub trait deskmat_core::ConsoleHost
 pub trait deskmat_core::IntentForwarder
 pub trait deskmat_core::PermissionAuthorizer: core::marker::Send
 pub trait deskmat_core::PermissionPrompter: core::marker::Send + core::marker::Sync
@@ -1328,6 +1388,7 @@ pub trait deskmat_core::bus::EventSubscriber: core::marker::Send
 pub trait deskmat_core::config::ConfigChangeSubscriber: core::marker::Send
 pub trait deskmat_core::config::ConfigMigration: core::marker::Send
 pub trait deskmat_core::config::ConfigStore: core::marker::Send
+pub trait deskmat_core::console::ConsoleHost
 pub trait deskmat_core::dispatch::UiDispatcher: core::marker::Send + core::marker::Sync
 pub trait deskmat_core::dispatch::UiHost
 pub trait deskmat_core::permission::PermissionAuthorizer: core::marker::Send

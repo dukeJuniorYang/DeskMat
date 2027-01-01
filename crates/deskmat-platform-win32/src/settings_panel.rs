@@ -56,6 +56,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
 const PANEL_CLASS_NAME: PCWSTR = w!("DeskMatSettingsWindow");
 /// 保存按钮控件 ID。
 const ID_SAVE: u32 = 1001;
+/// 命令行按钮控件 ID。
+const ID_CONSOLE: u32 = 1002;
 /// 权限撤销按钮控件 ID 起始基址（每行一个，依次递增）。
 const ID_REVOKE_BASE: u32 = 2001;
 
@@ -171,6 +173,12 @@ pub struct SettingsPanelStrings {
     pub revoke_button: String,
     /// 暂无已授予权限时的空提示文案。
     pub permissions_empty: String,
+    /// 「打开命令行」按钮文字（控制台未显示 / 未启动时）。
+    pub console_show_button: String,
+    /// 「隐藏命令行」按钮文字（控制台窗口正在显示时）。
+    pub console_hide_button: String,
+    /// 命令行按钮的 Tooltip / 读屏说明（不含当前命令行预览）。
+    pub console_tooltip: String,
 }
 
 /// 设置面板底部状态提示的语义类别，用于区分文字颜色。
@@ -203,6 +211,8 @@ struct PermissionRow {
 
 type PendingSubmission = Arc<Mutex<Option<Vec<(String, String)>>>>;
 type RevocationSlot = Arc<Mutex<Option<(String, String)>>>;
+/// 待处理的「打开 / 隐藏命令行」请求（一次性取走）。
+type ConsoleSlot = Arc<Mutex<bool>>;
 
 /// 面板主题令牌与 DPI 缩放上下文。
 #[derive(Debug, Clone, Copy)]
@@ -302,11 +312,17 @@ fn rgb_to_colorref(rgb: u32) -> COLORREF {
 struct PanelState {
     fields: Vec<PanelField>,
     save_button: HWND,
+    /// 「打开 / 隐藏命令行」按钮。
+    console_button: HWND,
+    /// 控制台窗口当前是否可见（决定按钮文字是「打开」还是「隐藏」）。
+    console_visible: bool,
     status_label: HWND,
     owner: HWND,
     pending: PendingSubmission,
     /// 待处理的权限撤销请求（plugin_id, capability）。
     revocation: RevocationSlot,
+    /// 待处理的命令行开关请求（一次性取走）。
+    console: ConsoleSlot,
     tokens: PanelTokens,
     strings: SettingsPanelStrings,
     status_kind: PanelStatusKind,
@@ -330,6 +346,7 @@ pub struct SettingsPanel {
     hwnd: HWND,
     pending: PendingSubmission,
     revocation: RevocationSlot,
+    console: ConsoleSlot,
 }
 
 #[allow(unsafe_code)]
@@ -352,6 +369,7 @@ impl SettingsPanel {
     ) -> Result<Self> {
         let pending: PendingSubmission = Arc::new(Mutex::new(None));
         let revocation: RevocationSlot = Arc::new(Mutex::new(None));
+        let console: ConsoleSlot = Arc::new(Mutex::new(false));
         // SAFETY: 静态窗口类名与 UTF-16 文本在调用期间有效；创建后所有子控件都在同一 UI 线程。
         unsafe {
             let hinstance = crate::error::map_result(GetModuleHandleW(None))?;
@@ -585,6 +603,21 @@ impl SettingsPanel {
                 hwnd,
                 ID_SAVE,
             )?;
+            // 「打开命令行」按钮：与保存按钮同一行、位于其右侧；文字随控制台是否显示切换。
+            let console_button = create_control(
+                hinstance.into(),
+                w!("BUTTON"),
+                &strings.console_show_button,
+                WS_CHILD | WS_VISIBLE | WS_TABSTOP | WINDOW_STYLE(BS_PUSHBUTTON as u32),
+                (
+                    tokens.scale(CONTROL_X) + tokens.scale(BUTTON_WIDTH) + tokens.scale(BUTTON_GAP),
+                    button_y,
+                    tokens.scale(BUTTON_WIDTH),
+                    tokens.scale(BUTTON_HEIGHT),
+                ),
+                hwnd,
+                ID_CONSOLE,
+            )?;
             let status_label = create_control(
                 hinstance.into(),
                 w!("STATIC"),
@@ -612,6 +645,7 @@ impl SettingsPanel {
                 apply_font(row.button, font);
             }
             apply_font(save_button, font);
+            apply_font(console_button, font);
             apply_font(status_label, font);
 
             let background_brush = match create_panel_brush(tokens.background) {
@@ -685,6 +719,13 @@ impl SettingsPanel {
                     &strings.save_tooltip,
                     &mut tooltip_texts,
                 );
+                add_tooltip(
+                    tooltip_hwnd,
+                    hwnd,
+                    console_button,
+                    &strings.console_tooltip,
+                    &mut tooltip_texts,
+                );
                 for row in &permission_rows {
                     add_tooltip(
                         tooltip_hwnd,
@@ -711,6 +752,12 @@ impl SettingsPanel {
                 Some(&strings.save_tooltip),
                 Some("Enter"),
             );
+            annotate_accessibility(
+                console_button,
+                &strings.console_show_button,
+                Some(&strings.console_tooltip),
+                Some("Tab"),
+            );
             for row in &permission_rows {
                 let label = format!("{}：{}", strings.revoke_button, row.capability);
                 annotate_accessibility(
@@ -726,10 +773,13 @@ impl SettingsPanel {
             let state = Box::into_raw(Box::new(PanelState {
                 fields: panel_fields,
                 save_button,
+                console_button,
+                console_visible: false,
                 status_label,
                 owner,
                 pending: Arc::clone(&pending),
                 revocation: Arc::clone(&revocation),
+                console: Arc::clone(&console),
                 tokens,
                 strings: strings.clone(),
                 status_kind: PanelStatusKind::Neutral,
@@ -754,6 +804,7 @@ impl SettingsPanel {
                 hwnd,
                 pending,
                 revocation,
+                console,
             })
         }
     }
@@ -908,8 +959,51 @@ impl SettingsPanel {
             .take()
     }
 
-    /// 按最新已授权限列表刷新权限段（重建权限行并切换空提示可见性）。
+    /// 按「打开 / 隐藏命令行」按钮的语义入队一次开关请求。
     ///
+    /// 面板内的按钮点击已自动入队；本方法供**其它入口**（托盘菜单、将来的快捷键）复用同一
+    /// 通道，再由编排层统一排空并驱动控制台宿主。
+    pub fn request_console(&self) {
+        if let Ok(mut guard) = self.console.lock() {
+            *guard = true;
+        }
+    }
+
+    /// 取走 `true` 时表示用户点了「打开 / 隐藏命令行」按钮；没有待处理请求时返回 `None`。
+    pub fn take_console_request(&self) -> Option<bool> {
+        let mut guard = self
+            .console
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if *guard {
+            *guard = false;
+            Some(true)
+        } else {
+            None
+        }
+    }
+
+    /// 同步控制台窗口的当前可见性：把按钮文字在「打开命令行 / 隐藏命令行」之间切换。
+    ///
+    /// 由 shell 在每次开关控制台、以及打开面板时调用；`visible` 未变化时不重写控件文字。
+    /// **只在 UI 线程调用。**
+    pub fn sync_console_visible(&self, visible: bool) {
+        // SAFETY: 面板窗口与挂接状态在 Drop 前有效；仅在 UI 线程调用。
+        unsafe {
+            let state = GetWindowLongPtrW(self.hwnd, GWLP_USERDATA) as *mut PanelState;
+            if state.is_null() {
+                return;
+            }
+            let state = &mut *state;
+            if state.console_visible == visible {
+                return;
+            }
+            state.console_visible = visible;
+            apply_console_label(state);
+        }
+    }
+
+    /// 按最新已授权限列表刷新权限段（重建权限行并切换空提示可见性）。
     /// 由 shell 在打开面板或撤销一项权限后调用；只刷新展示，不触碰授权状态机本身。
     /// **只在 UI 线程调用。**
     pub fn sync_grants(&self, grants: &[PermissionGrant]) {
@@ -1018,6 +1112,9 @@ impl SettingsPanel {
                 Some(&strings.save_tooltip),
                 Some("Enter"),
             );
+
+            // 命令行按钮：文字在「打开 / 隐藏」之间由可见性决定，随语言切换一并重注。
+            apply_console_label(state);
 
             let mut tooltip_buffers: Vec<Box<[u16]>> = Vec::new();
             for field in &mut state.fields {
@@ -1480,6 +1577,14 @@ unsafe fn layout_controls(state: &PanelState) {
         true,
     );
     let _ = MoveWindow(
+        state.console_button,
+        tokens.scale(CONTROL_X) + tokens.scale(BUTTON_WIDTH) + tokens.scale(BUTTON_GAP),
+        button_y,
+        tokens.scale(BUTTON_WIDTH),
+        tokens.scale(BUTTON_HEIGHT),
+        true,
+    );
+    let _ = MoveWindow(
         state.status_label,
         tokens.scale(LABEL_X),
         button_y + tokens.scale(STATUS_OFFSET_Y),
@@ -1734,6 +1839,14 @@ unsafe extern "system" fn panel_wndproc(
             let state_ref = &*state;
             if id == ID_SAVE && state_ref.save_button.0 == lparam.0 as *mut c_void {
                 submit_state(state);
+            } else if id == ID_CONSOLE && state_ref.console_button.0 == lparam.0 as *mut c_void {
+                // 只置位请求、唤醒编排层；真正的进程与窗口操作在 shell 侧完成。
+                if let Ok(mut guard) = state_ref.console.lock() {
+                    *guard = true;
+                }
+                if !state_ref.owner.0.is_null() {
+                    let _ = PostMessageW(state_ref.owner, WM_NULL, WPARAM(0), LPARAM(0));
+                }
             } else if id >= ID_REVOKE_BASE {
                 let index = (id - ID_REVOKE_BASE) as usize;
                 if let Some(row) = state_ref.permission_rows.get(index) {
@@ -1782,6 +1895,26 @@ unsafe extern "system" fn panel_wndproc(
 
 fn field_tooltip_text(strings: &SettingsPanelStrings, label: &str) -> String {
     format!("{label}{}", strings.field_tooltip_suffix)
+}
+
+/// 按当前控制台可见性重写「打开 / 隐藏命令行」按钮的文字、读屏名称与 Tooltip。
+#[allow(unsafe_code)]
+unsafe fn apply_console_label(state: &PanelState) {
+    // SAFETY: 控件句柄随面板存活；本函数由 UI 线程在面板未销毁时调用。
+    unsafe {
+        let text = if state.console_visible {
+            &state.strings.console_hide_button
+        } else {
+            &state.strings.console_show_button
+        };
+        write_control_text(state.console_button, text);
+        annotate_accessibility(
+            state.console_button,
+            text,
+            Some(&state.strings.console_tooltip),
+            Some("Tab"),
+        );
+    }
 }
 
 /// 为控件挂接 Tooltip 快捷键提示；`buffers` 持有 Tooltip 文本缓冲区直到面板销毁。
@@ -1924,6 +2057,9 @@ mod tests {
             permissions_title: "已授予的权限".to_string(),
             revoke_button: "撤销".to_string(),
             permissions_empty: "暂无已授予的权限".to_string(),
+            console_show_button: "打开命令行".to_string(),
+            console_hide_button: "隐藏命令行".to_string(),
+            console_tooltip: "按配置的命令行程序打开控制台，再点一次隐藏（不结束进程）".to_string(),
         }
     }
 
@@ -2045,6 +2181,76 @@ mod tests {
             assert_eq!(state_ref.permission_rows.len(), 0, "刷新后权限行应清空");
             let empty_text = read_control_text(state_ref.permission_empty);
             assert!(!empty_text.is_empty(), "空提示文案应已写入");
+        }
+        Ok(())
+    }
+
+    #[test]
+    #[allow(unsafe_code)]
+    fn console_button_reports_one_shot_request_and_follows_visibility() -> Result<()> {
+        let _guard = crate::UI_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let owner =
+            Win32Window::create("命令行按钮 Owner", Rect::new(0, 0, 48, 100), &Theme::DARK)?;
+        let strings = test_strings();
+        let fields = vec![SettingsField {
+            key: "enabled".to_string(),
+            label: "启用".to_string(),
+            kind: SettingsFieldKind::Bool,
+            option_labels: Vec::new(),
+        }];
+        let panel = SettingsPanel::create(
+            owner.hwnd(),
+            &strings,
+            &fields,
+            &[("enabled".to_string(), "true".to_string())],
+            &[],
+            Theme::DARK,
+        )?;
+
+        // 初始态：控制台未显示，按钮文字是「打开命令行」。
+        unsafe {
+            let state = GetWindowLongPtrW(panel.hwnd(), GWLP_USERDATA) as *mut PanelState;
+            assert!(!state.is_null());
+            let button = (*state).console_button;
+            assert!(!button.0.is_null(), "面板必须带命令行按钮");
+            assert_eq!(read_control_text(button), strings.console_show_button);
+
+            // 模拟点击：WM_COMMAND 低字为命令行按钮 ID，lparam 为按钮句柄。
+            SendMessageW(
+                panel.hwnd(),
+                WM_COMMAND,
+                WPARAM(ID_CONSOLE as usize),
+                LPARAM(button.0 as isize),
+            );
+        }
+        assert_eq!(
+            panel.take_console_request(),
+            Some(true),
+            "点击应写入一次性开关请求"
+        );
+        assert!(
+            panel.take_console_request().is_none(),
+            "开关请求应被一次性取走"
+        );
+
+        // 控制台显示后按钮改为「隐藏命令行」，隐藏回来再切回「打开命令行」。
+        panel.sync_console_visible(true);
+        unsafe {
+            let state = GetWindowLongPtrW(panel.hwnd(), GWLP_USERDATA) as *mut PanelState;
+            assert_eq!(
+                read_control_text((*state).console_button),
+                strings.console_hide_button
+            );
+        }
+        panel.sync_console_visible(false);
+        unsafe {
+            let state = GetWindowLongPtrW(panel.hwnd(), GWLP_USERDATA) as *mut PanelState;
+            assert_eq!(
+                read_control_text((*state).console_button),
+                strings.console_show_button
+            );
         }
         Ok(())
     }
@@ -2176,6 +2382,10 @@ mod tests {
             permissions_title: "Authorized permissions".to_string(),
             revoke_button: "Revoke".to_string(),
             permissions_empty: "No permissions granted".to_string(),
+            console_show_button: "Open command line".to_string(),
+            console_hide_button: "Hide command line".to_string(),
+            console_tooltip: "Open a console with the configured shell; click again to hide it"
+                .to_string(),
         };
         panel.apply_strings(&en_strings, &en_fields);
 
