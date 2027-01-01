@@ -41,6 +41,8 @@
   "settings.status.console_failed": "命令行打开失败：{error}",
   "bar.status.running": "正在运行",
   "bar.status.idle": "已停止",
+  "bar.hint.available": "点击打开插件",
+  "bar.hint.unavailable": "插件不可用",
   "bar.more": "更多 {n} 项",
   "tray.tooltip": "DeskMat · {running}/{total} 个插件运行中",
   "tray.menu.settings": "打开设置",

@@ -19,6 +19,7 @@
 //! | [`types`] | 跨模块共享的值对象 |
 //! | [`appbar`] | 桌面边缘占位（AppBar） |
 //! | [`bar`] | 主栏图标列的视图模型与纯布局 |
+//! | [`flyout`] | 悬停浮层的内容模型与纯几何 |
 //! | [`skin`] | 主栏皮肤（对齐 Win11 任务栏的配色令牌） |
 //! | [`backdrop`] | 栏体背景快照的模糊与压色 |
 //! | [`autohide`] | 主栏自动隐藏状态机（仿任务栏自动隐藏） |
@@ -56,6 +57,7 @@ pub mod crash;
 pub mod diagnostic;
 pub mod dispatch;
 pub mod error;
+pub mod flyout;
 pub mod lifecycle;
 pub mod log;
 pub mod permission;
@@ -96,6 +98,7 @@ pub use diagnostic::{
 };
 pub use dispatch::{AppBarHandle, SurfaceHandle, UiDispatcher, UiHost};
 pub use error::{Error, Result};
+pub use flyout::{bounds as flyout_bounds, FlyoutContent, FlyoutMetrics};
 pub use lifecycle::{AppState, StateMachine};
 pub use log::{FieldValue, Level, LevelFilter, LogField, LogFileStat, RetentionPolicy};
 pub use permission::{

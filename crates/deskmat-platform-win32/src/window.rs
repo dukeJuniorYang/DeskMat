@@ -5,6 +5,7 @@
 use deskmat_core::autohide::{AutoHide, AutoHidePhase, HIDE_DELAY_MS};
 use deskmat_core::bar::{BarItem, BarLayout, BarMetrics, BarTile};
 use deskmat_core::error::{Error, Result};
+use deskmat_core::flyout::FlyoutContent;
 use deskmat_core::skin::BarSkin;
 use deskmat_core::surface::Surface;
 use deskmat_core::theme::Theme;
@@ -40,6 +41,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 use crate::a11y::{A11yChild, A11yCommand, A11yShared, A11ySnapshot, BarAccessible};
+use crate::flyout_window::FlyoutWindow;
 use crate::icon::IconCache;
 
 /// 可访问对象投递命令用的自定义消息（`WM_APP` 段内，仅本窗口类使用）。
@@ -53,6 +55,27 @@ const TIMER_SLIDE: usize = 1;
 
 /// 自动隐藏的延迟收起定时器（指针离开栏体后等一段时间再滑出）。
 const TIMER_HIDE_DELAY: usize = 2;
+
+/// 悬停浮层的延迟显示定时器（停在格子上超过该时长才弹，滑过时不会闪）。
+const TIMER_FLYOUT: usize = 3;
+
+/// 悬停浮层的显示延迟（毫秒）。
+const FLYOUT_DELAY_MS: u32 = 350;
+
+/// 浮层状态码：已安排延迟显示（悬停在插件项上）。
+const FLYOUT_SCHEDULED: i32 = 1;
+/// 浮层状态码：当前悬停位置不是插件项（或没有悬停）。
+const FLYOUT_NOT_ON_ITEM: i32 = 2;
+/// 浮层状态码：条目缺少可显示文字。
+const FLYOUT_NO_CONTENT: i32 = 3;
+/// 浮层状态码：取屏幕矩形失败。
+const FLYOUT_NO_SCREEN: i32 = 4;
+/// 浮层状态码：窗口显示成功。
+const FLYOUT_SHOWN: i32 = 5;
+/// 浮层状态码：窗口显示失败。
+const FLYOUT_SHOW_FAILED: i32 = 6;
+/// 浮层状态码：延迟定时器设置失败。
+const FLYOUT_TIMER_FAILED: i32 = 7;
 
 /// 自动隐藏每帧推进的物理像素；按 DPI 换算后约 300ms 走完整个栏厚。
 const SLIDE_STEP_LOGICAL: i32 = 5;
@@ -282,6 +305,10 @@ struct WindowProcState {
     a11y: A11yShared,
     /// 已交给系统的可访问对象（`WM_GETOBJECT` 时惰性建立，之后复用同一实例）。
     a11y_object: Mutex<Option<IAccessible>>,
+    /// 悬停浮层窗口（懒创建；属主窗口销毁时随之关闭）。
+    flyout: Mutex<Option<FlyoutWindow>>,
+    /// 最近一次浮层推进的粗粒度结果码（诊断与回归断言用，见 [Win32Window::flyout_status]）。
+    flyout_status: AtomicI32,
 }
 
 /// Win32 窗口实现。
@@ -363,6 +390,8 @@ impl Win32Window {
                 icons: Mutex::new(IconCache::new()),
                 a11y: A11yShared::new(),
                 a11y_object: Mutex::new(None),
+                flyout: Mutex::new(None),
+                flyout_status: AtomicI32::new(0),
             }));
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, state as isize);
             Ok((
@@ -379,6 +408,18 @@ impl Win32Window {
     /// 底层窗口句柄，仅供平台层内部使用。
     pub fn hwnd(&self) -> HWND {
         self.hwnd
+    }
+
+    /// 最近一次悬停浮层推进的粗粒度结果码（诊断与回归断言用）。
+    ///
+    /// `0` 尚未推进、`1` 已安排延迟显示、`2` 当前悬停位置不是插件项、`3` 条目无可显示文字、
+    /// `4` 取屏幕矩形失败、`5` 已显示、`6` 显示失败。
+    pub fn flyout_status(&self) -> i32 {
+        match self.proc_state() {
+            // SAFETY: state 指向本窗口状态；只读一个原子字段。
+            Ok(state) => unsafe { (*state).flyout_status.load(Ordering::Acquire) },
+            Err(_) => 0,
+        }
     }
 
     /// 当前线程是否就是创建窗口的 UI 线程。
@@ -503,6 +544,16 @@ impl Win32Window {
         unsafe {
             publish_bar_a11y(self.hwnd, state);
             let _ = InvalidateRect(self.hwnd, None, true);
+            // 浮层若正开着，状态文案（运行中/已停止）要跟着新条目刷新。
+            let visible = (*state)
+                .flyout
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .as_ref()
+                .is_some_and(|flyout| flyout.is_visible());
+            if visible {
+                show_flyout(self.hwnd, state);
+            }
         }
         Ok(())
     }
@@ -1437,6 +1488,157 @@ unsafe fn schedule_bar_hide(hwnd: HWND, state: *mut WindowProcState) {
     }
 }
 
+/// 悬停浮层的显示延迟：停在项上超过 [`FLYOUT_DELAY_MS`] 才弹，滑过时不闪。
+///
+/// 悬停格不是插件项（「更多」格 / 空栏）时立刻收起，并取消待显示的定时器。
+#[allow(unsafe_code)]
+unsafe fn schedule_flyout(hwnd: HWND, state: *mut WindowProcState) {
+    if state.is_null() {
+        return;
+    }
+    if is_item_hover(hwnd, state) {
+        (*state)
+            .flyout_status
+            .store(FLYOUT_SCHEDULED, Ordering::Release);
+        // 重复调用会重置间隔：「换一格」等于重新计时。
+        if SetTimer(hwnd, TIMER_FLYOUT, FLYOUT_DELAY_MS, None) == 0 {
+            (*state)
+                .flyout_status
+                .store(FLYOUT_TIMER_FAILED, Ordering::Release);
+        }
+    } else {
+        (*state)
+            .flyout_status
+            .store(FLYOUT_NOT_ON_ITEM, Ordering::Release);
+        let _ = KillTimer(hwnd, TIMER_FLYOUT);
+        hide_flyout(state);
+    }
+}
+
+/// 当前悬停格是否是一个插件项（浮层只对项弹，不对「更多」格弹）。
+#[allow(unsafe_code)]
+unsafe fn is_item_hover(hwnd: HWND, state: *mut WindowProcState) -> bool {
+    let (hover, page) = {
+        let bar = (*state)
+            .bar
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        (bar.hover, bar.page)
+    };
+    let Some(slot) = hover else {
+        return false;
+    };
+    let Some(layout) = bar_layout(hwnd, state) else {
+        return false;
+    };
+    matches!(layout.page_tiles(page).get(slot), Some(BarTile::Item(_)))
+}
+
+/// 就地按当前悬停格显示浮层；悬停已离开项时收起（幂等）。
+#[allow(unsafe_code)]
+unsafe fn show_flyout(hwnd: HWND, state: *mut WindowProcState) {
+    if state.is_null() {
+        return;
+    }
+    let (hover, page) = {
+        let bar = (*state)
+            .bar
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        (bar.hover, bar.page)
+    };
+    let Some(slot) = hover else {
+        (*state)
+            .flyout_status
+            .store(FLYOUT_NOT_ON_ITEM, Ordering::Release);
+        hide_flyout(state);
+        return;
+    };
+    let Some(layout) = bar_layout(hwnd, state) else {
+        (*state)
+            .flyout_status
+            .store(FLYOUT_NOT_ON_ITEM, Ordering::Release);
+        hide_flyout(state);
+        return;
+    };
+    // 只有插件项有名称/状态可讲；「更多」格与空槽不弹。
+    let index = match layout.page_tiles(page).get(slot) {
+        Some(BarTile::Item(index)) => *index,
+        _ => {
+            (*state)
+                .flyout_status
+                .store(FLYOUT_NOT_ON_ITEM, Ordering::Release);
+            hide_flyout(state);
+            return;
+        }
+    };
+    let tile = layout.tile_rect(page, slot);
+    let item = {
+        let bar = (*state)
+            .bar
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        bar.items.get(index).cloned()
+    };
+    let (Some(tile), Some(item)) = (tile, item) else {
+        hide_flyout(state);
+        return;
+    };
+    let Some(content) = FlyoutContent::from_item(&item) else {
+        (*state)
+            .flyout_status
+            .store(FLYOUT_NO_CONTENT, Ordering::Release);
+        hide_flyout(state);
+        return;
+    };
+    let Ok(screen) = crate::dpi::screen_area() else {
+        (*state)
+            .flyout_status
+            .store(FLYOUT_NO_SCREEN, Ordering::Release);
+        return;
+    };
+
+    // 格子矩形是客户区坐标，浮层窗口按屏幕坐标摆放，这里换算一次。
+    let mut origin = POINT::default();
+    let _ = ClientToScreen(hwnd, &mut origin);
+    let anchor = Rect::new(origin.x + tile.x, origin.y + tile.y, tile.w, tile.h);
+    let dpi = window_dpi(hwnd);
+    let skin = *(*state)
+        .skin
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut guard = (*state)
+        .flyout
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let flyout = guard.get_or_insert_with(FlyoutWindow::new);
+    let shown = flyout.show(&content, anchor, screen, &skin, dpi).is_ok();
+    // 浮层是纯装饰：显示失败不影响主栏交互，下一次悬停会重试。
+    (*state).flyout_status.store(
+        if shown {
+            FLYOUT_SHOWN
+        } else {
+            FLYOUT_SHOW_FAILED
+        },
+        Ordering::Release,
+    );
+}
+
+/// 收起悬停浮层（窗口未创建或已隐藏时为空操作）。
+#[allow(unsafe_code)]
+unsafe fn hide_flyout(state: *mut WindowProcState) {
+    if state.is_null() {
+        return;
+    }
+    let mut guard = (*state)
+        .flyout
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some(flyout) = guard.as_mut() {
+        flyout.hide();
+    }
+}
+
 /// 处理自动隐藏的两个定时器：延迟收起与逐帧滑动。
 #[allow(unsafe_code)]
 unsafe fn handle_autohide_timer(hwnd: HWND, state: *mut WindowProcState, id: usize) {
@@ -1583,6 +1785,8 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 };
                 if changed {
                     let _ = InvalidateRect(hwnd, None, false);
+                    // 换格才重新计时：同一格内的微动不无限推迟浮层出现。
+                    schedule_flyout(hwnd, state);
                 }
                 // 首次进入窗口时登记离开跟踪，用户移出后收到 WM_MOUSELEAVE 清悬停。
                 if !(*state).tracking_leave.swap(true, Ordering::AcqRel) {
@@ -1610,17 +1814,29 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 if changed {
                     let _ = InvalidateRect(hwnd, None, false);
                 }
+                // 指针离开栏体：浮层先收起，再按任务栏口径等 400ms 收栏。
+                let _ = KillTimer(hwnd, TIMER_FLYOUT);
+                hide_flyout(state);
                 // 指针离开栏体：按任务栏口径等 400ms 再收起（自动隐藏关闭时是空操作）。
                 schedule_bar_hide(hwnd, state);
             }
             LRESULT(0)
         }
         WM_TIMER => {
-            handle_autohide_timer(hwnd, state, wparam.0);
+            if wparam.0 == TIMER_FLYOUT {
+                // 停留够久：定时器只响一次，响完就地按当前悬停格弹浮层。
+                let _ = KillTimer(hwnd, TIMER_FLYOUT);
+                show_flyout(hwnd, state);
+            } else {
+                handle_autohide_timer(hwnd, state, wparam.0);
+            }
             LRESULT(0)
         }
         WM_LBUTTONUP => {
             if !state.is_null() {
+                // 点击后无论激活还是翻页，浮层都先收起（悬停语义已结束）。
+                let _ = KillTimer(hwnd, TIMER_FLYOUT);
+                hide_flyout(state);
                 let y = ((lparam.0 >> 16) & 0xFFFF) as u16 as i16 as i32;
                 if let Some((slot, tile)) = bar_tile_at(hwnd, state, y) {
                     // 鼠标点击：焦点落在该格，但不画焦点环（与任务栏一致，框只在键盘操作时出现）。

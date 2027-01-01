@@ -88,6 +88,10 @@ pub struct BarItem {
     /// 本地化的运行状态文案（如"正在运行"/"已停止"），由编排层按当前语言填入；
     /// 为空时读屏名称只报 [`Self::label`]。平台层不感知语言，只做拼接。
     pub status: String,
+    /// 本地化的动作提示（悬停浮层的第三行），如"点击打开"/"插件不可用"。
+    ///
+    /// 与 [`Self::status`] 一样由编排层按当前语言填入；为空时浮层只显示前两行。
+    pub hint: String,
 }
 
 impl BarItem {
@@ -101,6 +105,7 @@ impl BarItem {
             active: false,
             enabled: true,
             status: String::new(),
+            hint: String::new(),
         }
     }
 
@@ -128,6 +133,12 @@ impl BarItem {
     /// 设置本地化运行状态文案（链式）。
     pub fn with_status(mut self, status: impl Into<String>) -> Self {
         self.status = status.into();
+        self
+    }
+
+    /// 设置本地化动作提示（链式），供悬停浮层的第三行使用。
+    pub fn with_hint(mut self, hint: impl Into<String>) -> Self {
+        self.hint = hint.into();
         self
     }
 

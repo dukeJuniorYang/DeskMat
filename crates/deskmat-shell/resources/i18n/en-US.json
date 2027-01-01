@@ -41,6 +41,8 @@
   "settings.status.console_failed": "Failed to open the console: {error}",
   "bar.status.running": "Running",
   "bar.status.idle": "Stopped",
+  "bar.hint.available": "Click to open the plugin",
+  "bar.hint.unavailable": "Plugin unavailable",
   "bar.more": "More ({n})",
   "tray.tooltip": "DeskMat · {running} of {total} plugins running",
   "tray.menu.settings": "Open settings",

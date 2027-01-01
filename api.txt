@@ -29,6 +29,8 @@
 #[non_exhaustive] pub struct deskmat_core::BarMetrics
 #[non_exhaustive] pub struct deskmat_core::BarSkin
 #[non_exhaustive] pub struct deskmat_core::ConfigChange
+#[non_exhaustive] pub struct deskmat_core::FlyoutContent
+#[non_exhaustive] pub struct deskmat_core::FlyoutMetrics
 #[non_exhaustive] pub struct deskmat_core::Rect
 #[non_exhaustive] pub struct deskmat_core::TaskId(pub u64)
 #[non_exhaustive] pub struct deskmat_core::autohide::AutoHide
@@ -39,6 +41,8 @@
 #[non_exhaustive] pub struct deskmat_core::config::ConfigChange
 #[non_exhaustive] pub struct deskmat_core::dispatch::AppBarId(pub u64)
 #[non_exhaustive] pub struct deskmat_core::dispatch::SurfaceId(pub u64)
+#[non_exhaustive] pub struct deskmat_core::flyout::FlyoutContent
+#[non_exhaustive] pub struct deskmat_core::flyout::FlyoutMetrics
 #[non_exhaustive] pub struct deskmat_core::plugin::HookFailure
 #[non_exhaustive] pub struct deskmat_core::plugin::LoadFailure
 #[non_exhaustive] pub struct deskmat_core::plugin::LoadReport
@@ -122,6 +126,10 @@ impl deskmat_core::dispatch::AppBarId
 impl deskmat_core::dispatch::SurfaceHandle
 impl deskmat_core::dispatch::SurfaceHandle
 impl deskmat_core::dispatch::SurfaceId
+impl deskmat_core::flyout::FlyoutContent
+impl deskmat_core::flyout::FlyoutContent
+impl deskmat_core::flyout::FlyoutMetrics
+impl deskmat_core::flyout::FlyoutMetrics
 impl deskmat_core::lifecycle::AppState
 impl deskmat_core::lifecycle::AppState
 impl deskmat_core::lifecycle::StateMachine
@@ -252,6 +260,7 @@ pub deskmat_core::BackgroundState::Queued
 pub deskmat_core::BackgroundState::Running
 pub deskmat_core::BarItem::active: bool
 pub deskmat_core::BarItem::enabled: bool
+pub deskmat_core::BarItem::hint: alloc::string::String
 pub deskmat_core::BarItem::icon: core::option::Option<alloc::string::String>
 pub deskmat_core::BarItem::key: alloc::string::String
 pub deskmat_core::BarItem::label: alloc::string::String
@@ -321,6 +330,15 @@ pub deskmat_core::Error::Unsupported(alloc::string::String)
 pub deskmat_core::FieldValue::Boolean(bool)
 pub deskmat_core::FieldValue::Number(i64)
 pub deskmat_core::FieldValue::Text(alloc::string::String)
+pub deskmat_core::FlyoutContent::hint: alloc::string::String
+pub deskmat_core::FlyoutContent::status: alloc::string::String
+pub deskmat_core::FlyoutContent::title: alloc::string::String
+pub deskmat_core::FlyoutMetrics::font: i32
+pub deskmat_core::FlyoutMetrics::line_gap: i32
+pub deskmat_core::FlyoutMetrics::max_width: i32
+pub deskmat_core::FlyoutMetrics::offset: i32
+pub deskmat_core::FlyoutMetrics::pad: i32
+pub deskmat_core::FlyoutMetrics::radius: i32
 pub deskmat_core::ForwardResult::Delivered
 pub deskmat_core::ForwardResult::TimedOut
 pub deskmat_core::HandshakeOutcome::BecomePrimary
@@ -428,6 +446,7 @@ pub deskmat_core::background::BackgroundState::Queued
 pub deskmat_core::background::BackgroundState::Running
 pub deskmat_core::bar::BarItem::active: bool
 pub deskmat_core::bar::BarItem::enabled: bool
+pub deskmat_core::bar::BarItem::hint: alloc::string::String
 pub deskmat_core::bar::BarItem::icon: core::option::Option<alloc::string::String>
 pub deskmat_core::bar::BarItem::key: alloc::string::String
 pub deskmat_core::bar::BarItem::label: alloc::string::String
@@ -511,6 +530,15 @@ pub deskmat_core::error::Error::Plugin(alloc::string::String)
 pub deskmat_core::error::Error::Protocol(alloc::string::String)
 pub deskmat_core::error::Error::Timeout(alloc::string::String)
 pub deskmat_core::error::Error::Unsupported(alloc::string::String)
+pub deskmat_core::flyout::FlyoutContent::hint: alloc::string::String
+pub deskmat_core::flyout::FlyoutContent::status: alloc::string::String
+pub deskmat_core::flyout::FlyoutContent::title: alloc::string::String
+pub deskmat_core::flyout::FlyoutMetrics::font: i32
+pub deskmat_core::flyout::FlyoutMetrics::line_gap: i32
+pub deskmat_core::flyout::FlyoutMetrics::max_width: i32
+pub deskmat_core::flyout::FlyoutMetrics::offset: i32
+pub deskmat_core::flyout::FlyoutMetrics::pad: i32
+pub deskmat_core::flyout::FlyoutMetrics::radius: i32
 pub deskmat_core::lifecycle::AppState::Crashed
 pub deskmat_core::lifecycle::AppState::Running
 pub deskmat_core::lifecycle::AppState::SafeMode
@@ -808,6 +836,8 @@ pub fn deskmat_core::bar::BarItem::with_active(self, bool) -> Self
 pub fn deskmat_core::bar::BarItem::with_active(self, bool) -> Self
 pub fn deskmat_core::bar::BarItem::with_enabled(self, bool) -> Self
 pub fn deskmat_core::bar::BarItem::with_enabled(self, bool) -> Self
+pub fn deskmat_core::bar::BarItem::with_hint(self, impl core::convert::Into<alloc::string::String>) -> Self
+pub fn deskmat_core::bar::BarItem::with_hint(self, impl core::convert::Into<alloc::string::String>) -> Self
 pub fn deskmat_core::bar::BarItem::with_running(self, bool) -> Self
 pub fn deskmat_core::bar::BarItem::with_running(self, bool) -> Self
 pub fn deskmat_core::bar::BarItem::with_status(self, impl core::convert::Into<alloc::string::String>) -> Self
@@ -1026,6 +1056,22 @@ pub fn deskmat_core::dispatch::UiDispatcher::post(&self, deskmat_core::dispatch:
 pub fn deskmat_core::dispatch::UiHost::appbar_mut(&mut self, deskmat_core::dispatch::AppBarId) -> core::option::Option<&mut (dyn deskmat_core::appbar::AppBarHost + 'static)>
 pub fn deskmat_core::dispatch::UiHost::surface_mut(&mut self, deskmat_core::dispatch::SurfaceId) -> core::option::Option<&mut (dyn deskmat_core::surface::Surface + 'static)>
 pub fn deskmat_core::edge_strip(deskmat_core::types::Edge, i32, deskmat_core::types::Rect) -> deskmat_core::types::Rect
+pub fn deskmat_core::flyout::FlyoutContent::from_item(&deskmat_core::bar::BarItem) -> core::option::Option<Self>
+pub fn deskmat_core::flyout::FlyoutContent::from_item(&deskmat_core::bar::BarItem) -> core::option::Option<Self>
+pub fn deskmat_core::flyout::FlyoutContent::line_count(&self) -> usize
+pub fn deskmat_core::flyout::FlyoutContent::line_count(&self) -> usize
+pub fn deskmat_core::flyout::FlyoutContent::lines(&self) -> alloc::vec::Vec<&str>
+pub fn deskmat_core::flyout::FlyoutContent::lines(&self) -> alloc::vec::Vec<&str>
+pub fn deskmat_core::flyout::FlyoutContent::new(impl core::convert::Into<alloc::string::String>, impl core::convert::Into<alloc::string::String>, impl core::convert::Into<alloc::string::String>) -> Self
+pub fn deskmat_core::flyout::FlyoutContent::new(impl core::convert::Into<alloc::string::String>, impl core::convert::Into<alloc::string::String>, impl core::convert::Into<alloc::string::String>) -> Self
+pub fn deskmat_core::flyout::FlyoutMetrics::for_dpi(u32) -> Self
+pub fn deskmat_core::flyout::FlyoutMetrics::for_dpi(u32) -> Self
+pub fn deskmat_core::flyout::FlyoutMetrics::height_for(self, usize) -> i32
+pub fn deskmat_core::flyout::FlyoutMetrics::height_for(self, usize) -> i32
+pub fn deskmat_core::flyout::FlyoutMetrics::text_width(self) -> i32
+pub fn deskmat_core::flyout::FlyoutMetrics::text_width(self) -> i32
+pub fn deskmat_core::flyout::bounds(deskmat_core::types::Rect, i32, i32, deskmat_core::types::Rect) -> deskmat_core::types::Rect
+pub fn deskmat_core::flyout_bounds(deskmat_core::types::Rect, i32, i32, deskmat_core::types::Rect) -> deskmat_core::types::Rect
 pub fn deskmat_core::is_sensitive_key(&str) -> bool
 pub fn deskmat_core::lifecycle::AppState::as_str(self) -> &'static str
 pub fn deskmat_core::lifecycle::AppState::as_str(self) -> &'static str
@@ -1279,6 +1325,7 @@ pub mod deskmat_core::crash
 pub mod deskmat_core::diagnostic
 pub mod deskmat_core::dispatch
 pub mod deskmat_core::error
+pub mod deskmat_core::flyout
 pub mod deskmat_core::lifecycle
 pub mod deskmat_core::log
 pub mod deskmat_core::permission

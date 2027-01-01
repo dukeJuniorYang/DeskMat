@@ -39,6 +39,7 @@ pub mod dialog;
 pub mod dispatcher;
 pub mod dpi;
 pub mod error;
+pub mod flyout_window;
 mod icon;
 pub mod settings_panel;
 pub mod single_instance;

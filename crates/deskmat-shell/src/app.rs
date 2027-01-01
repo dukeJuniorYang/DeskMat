@@ -699,6 +699,9 @@ impl App {
     fn refresh_bar(&mut self) {
         let running = self.messages.text("bar.status.running");
         let idle = self.messages.text("bar.status.idle");
+        // 悬停浮层的动作提示：启用项讲「能做什么」，停用项讲「为什么不能点」。
+        let hint_available = self.messages.text("bar.hint.available");
+        let hint_unavailable = self.messages.text("bar.hint.unavailable");
         // 「更多」格不是插件项，名称模板随语言下发，`{n}` 由平台层替换为剩余项数。
         let more_label = self.messages.text("bar.more");
         let items: Vec<deskmat_core::bar::BarItem> = self
@@ -711,7 +714,12 @@ impl App {
                 } else {
                     idle.clone()
                 };
-                item.with_status(status)
+                let hint = if item.enabled {
+                    hint_available.clone()
+                } else {
+                    hint_unavailable.clone()
+                };
+                item.with_status(status).with_hint(hint)
             })
             .collect();
         let total = items.len();
