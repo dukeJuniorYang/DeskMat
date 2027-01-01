@@ -21,7 +21,7 @@ jobs:
     runs-on: windows-latest
     # 正常一次全量门禁约 10 分钟；留 4 倍余量后强制超时，
     # 避免 hosted runner 卡死时整条 run 无限停在 in_progress（需人工发现才处理）。
-    timeout-minutes: 45
+    timeout-minutes: 1
     steps:
       - name: Checkout
         uses: actions/checkout@v4
