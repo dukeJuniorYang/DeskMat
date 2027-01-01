@@ -20,7 +20,7 @@ use deskmat_core::plugin::{
 use deskmat_core::scheduler::{ScheduledJob, Scheduler, TaskId};
 
 use crate::permission_store::PermissionStore;
-use crate::plugin_context::{HostPluginContext, SharedAuthorizer};
+use crate::plugin_context::{HostPluginContext, PluginUiState, SharedAuthorizer, SharedUiState};
 use crate::plugin_storage::FilePluginStorage;
 use crate::plugin_worker::PluginWorker;
 
@@ -57,11 +57,21 @@ struct RegistryEntry {
     ///
     /// 适配器已移入 worker 线程，激活态无法从适配器查询，故由编排层在激活 / 停用时记账。
     activated: bool,
+    /// 与上下文共享的图标状态槽（徽标 / 进度）：插件在工作线程里写入，UI 线程读出来刷新主栏。
+    ui: SharedUiState,
 }
 
 impl RegistryEntry {
     fn id(&self) -> &str {
         &self.manifest.id
+    }
+
+    /// 读一份图标状态快照（锁中毒时取默认值：徽标 / 进度只是装饰，不值得让编排层失败）。
+    fn ui_snapshot(&self) -> PluginUiState {
+        *self
+            .ui
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 }
 
@@ -218,6 +228,8 @@ impl PluginRegistry {
             .map(|manifest| {
                 let namespace = StorageNamespace::new(manifest.id.clone());
                 let storage = FilePluginStorage::new(data_root, &namespace);
+                // 每个插件一枚图标状态槽：上下文写、条目读（徽标 / 进度回传通路）。
+                let ui: SharedUiState = Arc::new(Mutex::new(PluginUiState::default()));
                 // 权限决策模型按清单声明能力装配；未授予前一律拒绝（C2.2 deny-by-default）。
                 // 检查点与上下文共享同一 `Arc<Mutex<..>>`，上下文交出适配器后编排层仍可撤销。
                 let mut authorizer_inner = MemoryAuthorizer::new(manifest.capabilities.clone());
@@ -238,14 +250,17 @@ impl PluginRegistry {
                 ));
                 // 上下文转发器持有同一命名空间的私有存储实例；与上面的诊断存储共享磁盘目录，
                 // 各自不持有内存缓存，读写直接落盘。
-                let context = Box::new(HostPluginContext::new(
-                    manifest.id.clone(),
-                    manifest.display_name.clone(),
-                    Box::new(FilePluginStorage::new(data_root, &namespace)),
-                    Some(authorizer.clone()),
-                    prompter.clone(),
-                    permissions.clone(),
-                ));
+                let context = Box::new(
+                    HostPluginContext::new(
+                        manifest.id.clone(),
+                        manifest.display_name.clone(),
+                        Box::new(FilePluginStorage::new(data_root, &namespace)),
+                        Some(authorizer.clone()),
+                        prompter.clone(),
+                        permissions.clone(),
+                    )
+                    .with_ui(ui.clone()),
+                );
                 RegistryEntry {
                     manifest,
                     storage,
@@ -255,6 +270,7 @@ impl PluginRegistry {
                     loaded_at: None,
                     task_ids: Vec::new(),
                     activated: false,
+                    ui,
                 }
             })
             .collect();
@@ -299,8 +315,27 @@ impl PluginRegistry {
                     icon,
                 )
                 .with_running(entry.activated)
+                .with_badge(entry.ui_snapshot().badge)
+                .with_progress(entry.ui_snapshot().progress)
             })
             .collect()
+    }
+
+    /// 某插件的图标状态快照（徽标 / 进度）；未登记 id 返回 `None`。
+    pub(crate) fn ui_state(&self, id: &str) -> Option<PluginUiState> {
+        self.entries
+            .iter()
+            .find(|entry| entry.id() == id)
+            .map(|entry| entry.ui_snapshot())
+    }
+
+    /// 全部插件图标状态的修订号之和：任何插件写入徽标 / 进度都会改变它。
+    ///
+    /// 编排层每轮消息循环比一次这个数，不同才重建主栏项——避免无变化时重载图标。
+    pub(crate) fn ui_revision(&self) -> u64 {
+        self.entries.iter().fold(0u64, |acc, entry| {
+            acc.wrapping_add(entry.ui_snapshot().revision)
+        })
     }
 
     /// 该插件是否处于已激活态（主栏运行指示器口径，I2.3）。
@@ -1250,6 +1285,85 @@ mod tests {
         assert!(duplicate.is_err(), "重复挂载必须拒绝");
 
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn bar_items_carry_badge_and_progress_written_through_owned_context() {
+        let root = test_dir("ui-state");
+        let plugins_root = test_dir("ui-state-plugins");
+        let privileged =
+            manifest("clock").with_capabilities(vec!["badge".to_owned(), "progress".to_owned()]);
+        let mut report = LoadReport::new();
+        report.push(LoadOutcome::Loaded(privileged.clone()));
+        let mut registry = PluginRegistry::from_report(report, &root);
+        let adapter = Box::new(ContextCapturingPlugin {
+            manifest: privileged,
+            attached: Mutex::new(None),
+        });
+        if registry.attach_adapter("clock", adapter).is_err() {
+            let _ = fs::remove_dir_all(&root);
+            let _ = fs::remove_dir_all(&plugins_root);
+            return;
+        }
+
+        // 未授予：写入被拒绝，主栏项不带徽标 / 进度，修订号不动。
+        let Some(unwritten) = with_captured_context(&mut registry, "clock", |context| {
+            context.set_badge(Some(7));
+            context.set_progress(Some(0.5));
+            true
+        }) else {
+            let _ = fs::remove_dir_all(&root);
+            let _ = fs::remove_dir_all(&plugins_root);
+            return;
+        };
+        assert!(unwritten, "捕获上下文应可用");
+        let items = registry.bar_items(&plugins_root);
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].badge, None, "未授予能力不得落徽标");
+        assert_eq!(items[0].progress, None, "未授予能力不得落进度");
+        assert_eq!(registry.ui_revision(), 0);
+
+        // 授予后：上下文写入进共享槽，主栏项读得到，修订号推进到 2。
+        if registry.grant_capability("clock", "badge").is_err()
+            || registry.grant_capability("clock", "progress").is_err()
+        {
+            let _ = fs::remove_dir_all(&root);
+            let _ = fs::remove_dir_all(&plugins_root);
+            return;
+        }
+        let Some(written) = with_captured_context(&mut registry, "clock", |context| {
+            context.set_badge(Some(7));
+            context.set_progress(Some(0.5));
+            true
+        }) else {
+            let _ = fs::remove_dir_all(&root);
+            let _ = fs::remove_dir_all(&plugins_root);
+            return;
+        };
+        assert!(written, "捕获上下文应可用");
+        let items = registry.bar_items(&plugins_root);
+        assert_eq!(items[0].badge, Some(7));
+        assert_eq!(
+            items[0].progress,
+            Some(deskmat_core::badge::Progress::permille(500))
+        );
+        assert_eq!(registry.ui_revision(), 2, "两次写入各推进一次修订号");
+        assert_eq!(
+            registry.ui_state("clock").map(|state| state.badge),
+            Some(Some(7))
+        );
+
+        // 清空：徽标归 None，修订号再推进（编排层据此重绘一次空白角标）。
+        let cleared = with_captured_context(&mut registry, "clock", |context| {
+            context.set_badge(None);
+            true
+        });
+        assert!(cleared.is_some(), "捕获上下文应可用");
+        assert_eq!(registry.bar_items(&plugins_root)[0].badge, None);
+        assert_eq!(registry.ui_revision(), 3);
+
+        let _ = fs::remove_dir_all(&root);
+        let _ = fs::remove_dir_all(&plugins_root);
     }
 
     #[test]

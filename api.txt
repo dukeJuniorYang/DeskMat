@@ -7,7 +7,9 @@
 #[non_exhaustive] pub enum deskmat_core::Error
 #[non_exhaustive] pub enum deskmat_core::FieldValue
 #[non_exhaustive] pub enum deskmat_core::Level
+#[non_exhaustive] pub enum deskmat_core::Progress
 #[non_exhaustive] pub enum deskmat_core::RequestCode
+#[non_exhaustive] pub enum deskmat_core::badge::Progress
 #[non_exhaustive] pub enum deskmat_core::bar::BarTile
 #[non_exhaustive] pub enum deskmat_core::bus::AppEvent
 #[non_exhaustive] pub enum deskmat_core::error::Error
@@ -24,6 +26,7 @@
 #[non_exhaustive] pub enum deskmat_core::request::RequestCode
 #[non_exhaustive] pub struct deskmat_core::AutoHide
 #[non_exhaustive] pub struct deskmat_core::BackgroundId(pub u64)
+#[non_exhaustive] pub struct deskmat_core::BadgeMetrics
 #[non_exhaustive] pub struct deskmat_core::BarItem
 #[non_exhaustive] pub struct deskmat_core::BarLayout
 #[non_exhaustive] pub struct deskmat_core::BarMetrics
@@ -35,6 +38,7 @@
 #[non_exhaustive] pub struct deskmat_core::TaskId(pub u64)
 #[non_exhaustive] pub struct deskmat_core::autohide::AutoHide
 #[non_exhaustive] pub struct deskmat_core::background::BackgroundId(pub u64)
+#[non_exhaustive] pub struct deskmat_core::badge::BadgeMetrics
 #[non_exhaustive] pub struct deskmat_core::bar::BarItem
 #[non_exhaustive] pub struct deskmat_core::bar::BarLayout
 #[non_exhaustive] pub struct deskmat_core::bar::BarMetrics
@@ -83,6 +87,10 @@ impl deskmat_core::background::BackgroundState
 impl deskmat_core::background::BackgroundState
 impl deskmat_core::background::CancellationToken
 impl deskmat_core::background::CancellationToken
+impl deskmat_core::badge::BadgeMetrics
+impl deskmat_core::badge::BadgeMetrics
+impl deskmat_core::badge::Progress
+impl deskmat_core::badge::Progress
 impl deskmat_core::bar::BarItem
 impl deskmat_core::bar::BarItem
 impl deskmat_core::bar::BarLayout
@@ -199,6 +207,8 @@ impl<S: deskmat_core::config::ConfigStore> deskmat_core::config::ConfigStore for
 impl<S: deskmat_core::config::ConfigStore> deskmat_core::config::ValidatingConfigStore<S>
 impl<S: deskmat_core::config::ConfigStore> deskmat_core::config::ValidatingConfigStore<S>
 pub const deskmat_core::BACKGROUND_COLLECT_BUDGET: core::time::Duration
+pub const deskmat_core::BADGE_MAX_COUNT: u32
+pub const deskmat_core::BADGE_OVERFLOW_TEXT: &str
 pub const deskmat_core::DEFAULT_CONSOLE_ARGS: &str
 pub const deskmat_core::DEFAULT_CONSOLE_PROGRAM: &str
 pub const deskmat_core::FORWARD_TIMEOUT: core::time::Duration
@@ -211,6 +221,8 @@ pub const deskmat_core::TOOLTIP_MAX_CHARS: usize
 pub const deskmat_core::autohide::HIDE_DELAY_MS: u64
 pub const deskmat_core::autohide::STRIP_LOGICAL: i32
 pub const deskmat_core::background::BACKGROUND_COLLECT_BUDGET: core::time::Duration
+pub const deskmat_core::badge::BADGE_MAX_COUNT: u32
+pub const deskmat_core::badge::BADGE_OVERFLOW_TEXT: &str
 pub const deskmat_core::bus::EVENT_QUEUE_CAPACITY: usize
 pub const deskmat_core::console::DEFAULT_CONSOLE_ARGS: &str
 pub const deskmat_core::console::DEFAULT_CONSOLE_PROGRAM: &str
@@ -226,6 +238,8 @@ pub const deskmat_core::single_instance::FORWARD_TIMEOUT: core::time::Duration
 pub const deskmat_core::skin::DISABLED_ALPHA: u8
 pub const deskmat_core::theme::Theme::DARK: Self
 pub const deskmat_core::tray::TOOLTIP_MAX_CHARS: usize
+pub const fn deskmat_core::badge::Progress::permille(u16) -> Self
+pub const fn deskmat_core::badge::Progress::permille(u16) -> Self
 pub const fn deskmat_core::request::RequestId::as_u64(self) -> u64
 pub const fn deskmat_core::request::RequestId::as_u64(self) -> u64
 pub const fn deskmat_core::request::RequestId::from_u64(u64) -> Self
@@ -258,12 +272,19 @@ pub deskmat_core::BackgroundState::Cancelling
 pub deskmat_core::BackgroundState::Joined
 pub deskmat_core::BackgroundState::Queued
 pub deskmat_core::BackgroundState::Running
+pub deskmat_core::BadgeMetrics::font: i32
+pub deskmat_core::BadgeMetrics::height: i32
+pub deskmat_core::BadgeMetrics::inset: i32
+pub deskmat_core::BadgeMetrics::line: i32
+pub deskmat_core::BadgeMetrics::pad: i32
 pub deskmat_core::BarItem::active: bool
+pub deskmat_core::BarItem::badge: core::option::Option<u32>
 pub deskmat_core::BarItem::enabled: bool
 pub deskmat_core::BarItem::hint: alloc::string::String
 pub deskmat_core::BarItem::icon: core::option::Option<alloc::string::String>
 pub deskmat_core::BarItem::key: alloc::string::String
 pub deskmat_core::BarItem::label: alloc::string::String
+pub deskmat_core::BarItem::progress: core::option::Option<deskmat_core::badge::Progress>
 pub deskmat_core::BarItem::running: bool
 pub deskmat_core::BarItem::status: alloc::string::String
 pub deskmat_core::BarMetrics::icon: i32
@@ -366,6 +387,8 @@ pub deskmat_core::PermissionDecision::Denied
 pub deskmat_core::PermissionState::Denied
 pub deskmat_core::PermissionState::Granted
 pub deskmat_core::PermissionState::Unknown
+pub deskmat_core::Progress::Indeterminate
+pub deskmat_core::Progress::Permille(u16)
 pub deskmat_core::PromptDecision::Allowed
 pub deskmat_core::PromptDecision::Denied
 pub deskmat_core::Rect::h: i32
@@ -444,12 +467,21 @@ pub deskmat_core::background::BackgroundState::Cancelling
 pub deskmat_core::background::BackgroundState::Joined
 pub deskmat_core::background::BackgroundState::Queued
 pub deskmat_core::background::BackgroundState::Running
+pub deskmat_core::badge::BadgeMetrics::font: i32
+pub deskmat_core::badge::BadgeMetrics::height: i32
+pub deskmat_core::badge::BadgeMetrics::inset: i32
+pub deskmat_core::badge::BadgeMetrics::line: i32
+pub deskmat_core::badge::BadgeMetrics::pad: i32
+pub deskmat_core::badge::Progress::Indeterminate
+pub deskmat_core::badge::Progress::Permille(u16)
 pub deskmat_core::bar::BarItem::active: bool
+pub deskmat_core::bar::BarItem::badge: core::option::Option<u32>
 pub deskmat_core::bar::BarItem::enabled: bool
 pub deskmat_core::bar::BarItem::hint: alloc::string::String
 pub deskmat_core::bar::BarItem::icon: core::option::Option<alloc::string::String>
 pub deskmat_core::bar::BarItem::key: alloc::string::String
 pub deskmat_core::bar::BarItem::label: alloc::string::String
+pub deskmat_core::bar::BarItem::progress: core::option::Option<deskmat_core::badge::Progress>
 pub deskmat_core::bar::BarItem::running: bool
 pub deskmat_core::bar::BarItem::status: alloc::string::String
 pub deskmat_core::bar::BarMetrics::icon: i32
@@ -828,16 +860,33 @@ pub fn deskmat_core::background::CancellationToken::is_cancelled(&self) -> bool
 pub fn deskmat_core::background::CancellationToken::is_cancelled(&self) -> bool
 pub fn deskmat_core::background::CancellationToken::new() -> Self
 pub fn deskmat_core::background::CancellationToken::new() -> Self
+pub fn deskmat_core::badge::BadgeMetrics::badge_rect(&self, deskmat_core::types::Rect, i32) -> deskmat_core::types::Rect
+pub fn deskmat_core::badge::BadgeMetrics::badge_rect(&self, deskmat_core::types::Rect, i32) -> deskmat_core::types::Rect
+pub fn deskmat_core::badge::BadgeMetrics::for_dpi(u32) -> Self
+pub fn deskmat_core::badge::BadgeMetrics::for_dpi(u32) -> Self
+pub fn deskmat_core::badge::BadgeMetrics::progress_rect(&self, deskmat_core::types::Rect) -> deskmat_core::types::Rect
+pub fn deskmat_core::badge::BadgeMetrics::progress_rect(&self, deskmat_core::types::Rect) -> deskmat_core::types::Rect
+pub fn deskmat_core::badge::Progress::fraction(self) -> core::option::Option<f32>
+pub fn deskmat_core::badge::Progress::fraction(self) -> core::option::Option<f32>
+pub fn deskmat_core::badge::Progress::from_f32(f32) -> core::option::Option<Self>
+pub fn deskmat_core::badge::Progress::from_f32(f32) -> core::option::Option<Self>
+pub fn deskmat_core::badge::Progress::is_indeterminate(self) -> bool
+pub fn deskmat_core::badge::Progress::is_indeterminate(self) -> bool
+pub fn deskmat_core::badge::format_badge(u32) -> core::option::Option<alloc::string::String>
 pub fn deskmat_core::bar::BarItem::a11y_name(&self) -> alloc::string::String
 pub fn deskmat_core::bar::BarItem::a11y_name(&self) -> alloc::string::String
 pub fn deskmat_core::bar::BarItem::new(impl core::convert::Into<alloc::string::String>, impl core::convert::Into<alloc::string::String>, core::option::Option<alloc::string::String>) -> Self
 pub fn deskmat_core::bar::BarItem::new(impl core::convert::Into<alloc::string::String>, impl core::convert::Into<alloc::string::String>, core::option::Option<alloc::string::String>) -> Self
 pub fn deskmat_core::bar::BarItem::with_active(self, bool) -> Self
 pub fn deskmat_core::bar::BarItem::with_active(self, bool) -> Self
+pub fn deskmat_core::bar::BarItem::with_badge(self, core::option::Option<u32>) -> Self
+pub fn deskmat_core::bar::BarItem::with_badge(self, core::option::Option<u32>) -> Self
 pub fn deskmat_core::bar::BarItem::with_enabled(self, bool) -> Self
 pub fn deskmat_core::bar::BarItem::with_enabled(self, bool) -> Self
 pub fn deskmat_core::bar::BarItem::with_hint(self, impl core::convert::Into<alloc::string::String>) -> Self
 pub fn deskmat_core::bar::BarItem::with_hint(self, impl core::convert::Into<alloc::string::String>) -> Self
+pub fn deskmat_core::bar::BarItem::with_progress(self, core::option::Option<deskmat_core::badge::Progress>) -> Self
+pub fn deskmat_core::bar::BarItem::with_progress(self, core::option::Option<deskmat_core::badge::Progress>) -> Self
 pub fn deskmat_core::bar::BarItem::with_running(self, bool) -> Self
 pub fn deskmat_core::bar::BarItem::with_running(self, bool) -> Self
 pub fn deskmat_core::bar::BarItem::with_status(self, impl core::convert::Into<alloc::string::String>) -> Self
@@ -894,6 +943,7 @@ pub fn deskmat_core::bar::BarMetrics::indicator_len(self) -> i32
 pub fn deskmat_core::bar::BarMetrics::indicator_len(self) -> i32
 pub fn deskmat_core::bar::BarMetrics::indicator_thickness(self) -> i32
 pub fn deskmat_core::bar::BarMetrics::indicator_thickness(self) -> i32
+pub fn deskmat_core::box_blur(&mut [u8], usize, usize, usize)
 pub fn deskmat_core::bus::CustomEvent::new(impl core::convert::Into<alloc::string::String>, impl core::convert::Into<alloc::string::String>) -> Self
 pub fn deskmat_core::bus::EventBus::default() -> Self
 pub fn deskmat_core::bus::EventBus::dropped_count(&self) -> usize
@@ -1072,6 +1122,7 @@ pub fn deskmat_core::flyout::FlyoutMetrics::text_width(self) -> i32
 pub fn deskmat_core::flyout::FlyoutMetrics::text_width(self) -> i32
 pub fn deskmat_core::flyout::bounds(deskmat_core::types::Rect, i32, i32, deskmat_core::types::Rect) -> deskmat_core::types::Rect
 pub fn deskmat_core::flyout_bounds(deskmat_core::types::Rect, i32, i32, deskmat_core::types::Rect) -> deskmat_core::types::Rect
+pub fn deskmat_core::format_badge(u32) -> core::option::Option<alloc::string::String>
 pub fn deskmat_core::is_sensitive_key(&str) -> bool
 pub fn deskmat_core::lifecycle::AppState::as_str(self) -> &'static str
 pub fn deskmat_core::lifecycle::AppState::as_str(self) -> &'static str
@@ -1304,6 +1355,7 @@ pub fn deskmat_core::theme::ThemePreference::as_str(self) -> &'static str
 pub fn deskmat_core::theme::ThemePreference::parse(&str) -> core::option::Option<Self>
 pub fn deskmat_core::theme::ThemeSource::current(&self) -> deskmat_core::theme::Theme
 pub fn deskmat_core::theme::ThemeSource::has_changed(&self) -> bool
+pub fn deskmat_core::tint(&mut [u8], usize, usize, u32, u8)
 pub fn deskmat_core::tray::TrayHost::install(&self, &deskmat_core::tray::TrayLabels) -> deskmat_core::error::Result<()>
 pub fn deskmat_core::tray::TrayHost::poll_commands(&self) -> alloc::vec::Vec<deskmat_core::tray::TrayCommand>
 pub fn deskmat_core::tray::TrayHost::set_tooltip(&self, &str) -> deskmat_core::error::Result<()>
@@ -1317,6 +1369,7 @@ pub mod deskmat_core::appbar
 pub mod deskmat_core::autohide
 pub mod deskmat_core::backdrop
 pub mod deskmat_core::background
+pub mod deskmat_core::badge
 pub mod deskmat_core::bar
 pub mod deskmat_core::bus
 pub mod deskmat_core::config

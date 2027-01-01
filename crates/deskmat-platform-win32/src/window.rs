@@ -3,6 +3,7 @@
 //! 对应 [`deskmat_core::surface::Surface`]。
 
 use deskmat_core::autohide::{AutoHide, AutoHidePhase, HIDE_DELAY_MS};
+use deskmat_core::badge::{format_badge, BadgeMetrics, Progress};
 use deskmat_core::bar::{BarItem, BarLayout, BarMetrics, BarTile};
 use deskmat_core::error::{Error, Result};
 use deskmat_core::flyout::FlyoutContent;
@@ -16,10 +17,13 @@ use std::thread::ThreadId;
 use windows::core::{w, Interface, PCWSTR};
 use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
-    BeginPaint, BitBlt, ClientToScreen, CreateCompatibleDC, CreateDIBSection, CreateRoundRectRgn,
-    CreateSolidBrush, DeleteDC, DeleteObject, EndPaint, FillRect, FillRgn, GetDC, InvalidateRect,
-    ReleaseDC, SelectObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, HDC, HGDIOBJ,
-    PAINTSTRUCT, SRCCOPY,
+    BeginPaint, BitBlt, ClientToScreen, CreateCompatibleDC, CreateDIBSection, CreateFontW,
+    CreateRoundRectRgn, CreateSolidBrush, DeleteDC, DeleteObject, DrawTextW, EndPaint, FillRect,
+    FillRgn, GetDC, GetTextExtentPoint32W, InvalidateRect, ReleaseDC, SelectObject, SetBkMode,
+    SetTextColor, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS,
+    DEFAULT_CHARSET, DEFAULT_PITCH, DIB_RGB_COLORS, DRAW_TEXT_FORMAT, DT_CENTER, DT_NOPREFIX,
+    DT_SINGLELINE, DT_VCENTER, FF_DONTCARE, HDC, HGDIOBJ, OUT_DEFAULT_PRECIS, PAINTSTRUCT, SRCCOPY,
+    TRANSPARENT,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Accessibility::{IAccessible, LresultFromObject, NotifyWinEvent};
@@ -965,6 +969,18 @@ unsafe fn paint_bar_items(hdc: HDC, hwnd: HWND, state: *mut WindowProcState) {
                     let pill = (indicator.bottom - indicator.top) / 2;
                     fill_round(hdc, &indicator, pill, tokens.indicator_for(item.active));
                 }
+                // 徽标与进度是插件自报的状态：只在可用项上画，禁用项连状态一起灰掉。
+                if item.enabled {
+                    let badges = BadgeMetrics::for_dpi(dpi);
+                    if let Some(count) = item.badge {
+                        if let Some(text) = format_badge(count) {
+                            paint_badge(hdc, icon_rect, &text, &badges, &tokens);
+                        }
+                    }
+                    if let Some(progress) = item.progress {
+                        paint_progress(hdc, slot_rect, progress, &badges, &tokens);
+                    }
+                }
             }
             BarTile::More { .. } => {
                 if bar.hover == Some(slot) {
@@ -1005,6 +1021,103 @@ fn to_rect(rect: Rect) -> RECT {
         top: rect.y,
         right: rect.x + rect.w,
         bottom: rect.y + rect.h,
+    }
+}
+
+/// 画徽标：强调色圆角胶囊 + 居中的白色数字。
+///
+/// 尺寸与位置全部来自 [`BadgeMetrics::badge_rect`]，宽度按实测文字外框决定——「1」是正圆、
+/// 「99+」是胶囊，右缘始终贴住图标右缘再向外顶 `inset`。数字用 GDI 直接画，不做图标合成。
+#[allow(unsafe_code)]
+unsafe fn paint_badge(
+    hdc: HDC,
+    icon_rect: Rect,
+    text: &str,
+    metrics: &BadgeMetrics,
+    tokens: &BarTokens,
+) {
+    let mut wide: Vec<u16> = text.encode_utf16().collect();
+    let size = measure_text(hdc, &wide, metrics.font);
+    let rect = metrics.badge_rect(icon_rect, size);
+    let rc = to_rect(rect);
+    fill_round(hdc, &rc, (rect.h / 2).max(1), tokens.focus);
+
+    let font = create_ui_font(metrics.font, 600);
+    let old = SelectObject(hdc, font);
+    let _ = SetBkMode(hdc, TRANSPARENT);
+    let _ = SetTextColor(hdc, rgb(0xFF_FFFF));
+    let mut line_rect = rc;
+    DrawTextW(
+        hdc,
+        &mut wide,
+        &mut line_rect,
+        DRAW_TEXT_FORMAT(DT_CENTER.0 | DT_VCENTER.0 | DT_SINGLELINE.0 | DT_NOPREFIX.0),
+    );
+    SelectObject(hdc, old);
+    let _ = DeleteObject(font);
+}
+
+/// 画进度条：贴格子底部的细条，确定态按千分比填强调色，不确定态填一段居中的短条。
+#[allow(unsafe_code)]
+unsafe fn paint_progress(
+    hdc: HDC,
+    slot: Rect,
+    progress: Progress,
+    metrics: &BadgeMetrics,
+    tokens: &BarTokens,
+) {
+    let track = metrics.progress_rect(slot);
+    // 轨道用悬停胶囊色（比底色略深），填充用强调色：深浅两色保证任何壁纸下都分得清。
+    fill_round(hdc, &to_rect(track), track.h / 2, tokens.hover);
+    let mut fill = track;
+    match progress.fraction() {
+        Some(ratio) => {
+            fill.w = ((track.w as f32) * ratio).round() as i32;
+            fill.w = fill.w.clamp(1, track.w);
+        }
+        None => {
+            // 不确定态：居中放一段 40% 宽的短条，动画留给后续帧循环（U4）。
+            fill.w = (track.w * 2 / 5).max(1);
+            fill.x = track.x + (track.w - fill.w) / 2;
+        }
+    }
+    fill_round(hdc, &to_rect(fill), fill.h / 2, tokens.focus);
+}
+
+/// 按像素高度与字重建一枚 UI 字体（调用方负责 `DeleteObject`）。
+#[allow(unsafe_code)]
+unsafe fn create_ui_font(pixel_height: i32, weight: i32) -> windows::Win32::Graphics::Gdi::HFONT {
+    CreateFontW(
+        -pixel_height.max(1),
+        0,
+        0,
+        0,
+        weight,
+        0,
+        0,
+        0,
+        u32::from(DEFAULT_CHARSET.0),
+        u32::from(OUT_DEFAULT_PRECIS.0),
+        u32::from(CLIP_DEFAULT_PRECIS.0),
+        u32::from(CLEARTYPE_QUALITY.0),
+        u32::from(DEFAULT_PITCH.0 | FF_DONTCARE.0),
+        w!("Segoe UI"),
+    )
+}
+
+/// 用给定字号实测文字外框宽度（像素）；量不出来时按「字数 × 字高 × 0.6」估算。
+#[allow(unsafe_code)]
+unsafe fn measure_text(hdc: HDC, text: &[u16], font_height: i32) -> i32 {
+    let font = create_ui_font(font_height, 600);
+    let old = SelectObject(hdc, font);
+    let mut size = windows::Win32::Foundation::SIZE::default();
+    let ok = GetTextExtentPoint32W(hdc, text, &mut size).as_bool();
+    SelectObject(hdc, old);
+    let _ = DeleteObject(font);
+    if ok && size.cx > 0 {
+        size.cx
+    } else {
+        (text.len() as i32 * font_height * 6 / 10).max(1)
     }
 }
 
@@ -2832,6 +2945,96 @@ mod tests {
         let hover = layout.hover_rect(dead_slot);
         let hovered = pixel_at(&pixels, 72, hover.x + 1, hover.y + hover.h / 2);
         assert_eq!(hovered, surface, "禁用项的悬停位置不应出现胶囊底色");
+        Ok(())
+    }
+
+    /// `COLORREF`（`0x00BBGGRR`）转成 [`pixel_at`] 的字节序 `(b, g, r)`。
+    ///
+    /// DIB 是 BGRA 排列，`pixel_at` 原样取前三个字节，所以这里也按 B 在前给出，
+    /// 免得调用处各写一遍翻转。
+    fn colorref_bgr(color: COLORREF) -> (u8, u8, u8) {
+        (
+            ((color.0 >> 16) & 0xFF) as u8,
+            ((color.0 >> 8) & 0xFF) as u8,
+            (color.0 & 0xFF) as u8,
+        )
+    }
+
+    #[test]
+    #[allow(unsafe_code)]
+    fn painted_bar_draws_badge_and_progress() -> Result<()> {
+        let _guard = crate::UI_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let theme = Theme::new(ThemeMode::Light, 0x0078D4);
+        let (window, _events) = Win32Window::create_with_events(
+            "徽标进度校验",
+            Rect::new(-400, -400, 72, 300),
+            &theme,
+        )?;
+        // 项 0 带徽标 5 与 50% 进度；项 1 只带不确定态进度（用来区分「填一半」与「居中短条」）。
+        let items = vec![
+            BarItem::new("mail", "邮件", None)
+                .with_badge(Some(5))
+                .with_progress(Some(Progress::permille(500))),
+            BarItem::new("sync", "同步", None).with_progress(Some(Progress::Indeterminate)),
+        ];
+        window.set_bar_items(&items)?;
+
+        // SAFETY: 窗口刚创建，USERDATA 指向存活的状态。
+        let state =
+            unsafe { GetWindowLongPtrW(window.hwnd(), GWLP_USERDATA) as *mut WindowProcState };
+        assert!(!state.is_null());
+        let layout = unsafe { bar_layout(window.hwnd(), state) }
+            .ok_or_else(|| Error::InvalidState("取不到栏布局".into()))?;
+        let first = layout
+            .tile_rect(0, 0)
+            .ok_or_else(|| Error::InvalidState("缺第 0 格".into()))?;
+        let second = layout
+            .tile_rect(0, 1)
+            .ok_or_else(|| Error::InvalidState("缺第 1 格".into()))?;
+        let metrics = BadgeMetrics::for_dpi(unsafe { window_dpi(window.hwnd()) });
+        let pixels = unsafe { render_bar_pixels(window.hwnd(), state, 72, 300) };
+        let tokens = BarTokens::for_theme(&theme);
+        let accent = colorref_bgr(tokens.focus);
+        let track = colorref_bgr(tokens.hover);
+        let surface = (
+            (tokens.surface_rgb & 0xFF) as u8,
+            ((tokens.surface_rgb >> 8) & 0xFF) as u8,
+            ((tokens.surface_rgb >> 16) & 0xFF) as u8,
+        );
+
+        // 徽标：压在图标右上角，底部 1/4 处应是纯强调色填充（文字居中，画不到那里）。
+        let badge = metrics.badge_rect(layout.icon_rect(first), 20);
+        let badge_px = pixel_at(
+            &pixels,
+            72,
+            badge.x + badge.w / 2,
+            badge.y + badge.h - (badge.h / 4).max(1),
+        );
+        assert_eq!(badge_px, accent, "徽标底色应为强调色（实测 {badge_px:?}）");
+        assert!(
+            badge.y < layout.icon_rect(first).y,
+            "徽标应向上顶出图标外沿"
+        );
+
+        // 确定态进度：左半是强调色，右半仍是轨道色。
+        let bar = metrics.progress_rect(first);
+        let left = pixel_at(&pixels, 72, bar.x + bar.w / 4, bar.y + bar.h / 2);
+        let right = pixel_at(&pixels, 72, bar.x + bar.w * 3 / 4, bar.y + bar.h / 2);
+        assert_eq!(left, accent, "进度条已填充部分应为强调色");
+        assert_eq!(right, track, "进度条未填充部分应仍是轨道色");
+
+        // 不确定态：两端是轨道色，中间那段短条是强调色。
+        let spin = metrics.progress_rect(second);
+        let spin_left = pixel_at(&pixels, 72, spin.x + 1, spin.y + spin.h / 2);
+        let spin_mid = pixel_at(&pixels, 72, spin.x + spin.w / 2, spin.y + spin.h / 2);
+        assert_eq!(spin_left, track, "不确定态两端不应有填充");
+        assert_eq!(spin_mid, accent, "不确定态应在中间画一段强调色短条");
+
+        // 无徽标的项不该在对应位置画出强调色块。
+        let clean = pixel_at(&pixels, 72, second.x + second.w / 2, second.y + 4);
+        assert_eq!(clean, surface, "无徽标项的格子上沿应仍是栏体底色");
         Ok(())
     }
 }

@@ -1,12 +1,13 @@
 //! 装配层按插件持有的宿主上下文转发器（ADR-0006）。
 //!
 //! 注册表为每个已登记插件装配一个 owned [`PluginContext`]：封装该插件的命名空间私有存储，
-//! 能力查询委托权限检查点。徽标 / 进度 / 预览按钮 / 通知等需要落到 UI 委托的方法，随 R2
-//! UI 层接入，当前为空操作（deny / no-op 兜底）。
+//! 能力查询委托权限检查点。徽标 / 进度这类「落到主栏图标上的状态」经 [`SharedUiState`]
+//! 写进注册表持有的共享槽，由编排层在主栏刷新时读取；预览按钮 / 通知仍随 R2 UI 层接入。
 //!
 //! 本类型是 shell 组装层的 owned 转发器：与 WASM 实例 Store 内的转发器指向同一套上下文
 //! 语义；core `Plugin::activate` 借用参数的收敛见 ADR-0006 §5。
 
+use deskmat_core::badge::Progress;
 use deskmat_core::error::Result;
 use deskmat_core::permission::{
     PermissionAuthorizer, PermissionPrompter, PermissionState, PromptDecision,
@@ -28,6 +29,44 @@ const CAP_PREVIEW_ACTIONS: &str = "preview.actions";
 /// 共享授权检查点：上下文交出适配器后，注册表条目仍持同一实例供编排层撤销 / 查询。
 pub(crate) type SharedAuthorizer = Arc<Mutex<Box<dyn PermissionAuthorizer>>>;
 
+/// 插件自报的图标状态（徽标数字 + 进度）。
+///
+/// 插件在自己的工作线程里经 [`PluginContext`] 写入，主栏刷新时由 UI 线程读取——这是
+/// worker → 主线程的第一条状态回传通路。`revision` 只增不减，编排层据此判断「有没有
+/// 变化」，避免每轮消息循环都重载图标。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct PluginUiState {
+    /// 徽标数字；`None` 与 `0` 都不画。
+    pub(crate) badge: Option<u32>,
+    /// 图标进度；`None` 不画。
+    pub(crate) progress: Option<Progress>,
+    /// 写入计数：每次 `set_badge` / `set_progress` 自增。
+    pub(crate) revision: u64,
+}
+
+impl PluginUiState {
+    /// 写入徽标并推进修订号；`0` 与 `None` 等价（都表示「无未读」）。
+    fn set_badge(&mut self, count: Option<u32>) {
+        let normalized = count.filter(|value| *value > 0);
+        if self.badge != normalized {
+            self.badge = normalized;
+            self.revision = self.revision.wrapping_add(1);
+        }
+    }
+
+    /// 写入进度并推进修订号；`f32` 归一化失败（`NaN`）按清除处理。
+    fn set_progress(&mut self, progress: Option<f32>) {
+        let normalized = progress.and_then(Progress::from_f32);
+        if self.progress != normalized {
+            self.progress = normalized;
+            self.revision = self.revision.wrapping_add(1);
+        }
+    }
+}
+
+/// 注册表与上下文共享的 UI 状态槽。
+pub(crate) type SharedUiState = Arc<Mutex<PluginUiState>>;
+
 /// 装配层宿主上下文转发器：按插件持有私有存储与（可选）授权检查点。
 pub struct HostPluginContext {
     /// 插件标识，用于授权询问定位。
@@ -43,6 +82,9 @@ pub struct HostPluginContext {
     prompter: Option<Arc<dyn PermissionPrompter>>,
     /// 授权状态持久化句柄；未装配时授权状态仅内存态（B6.5）。
     permissions: Option<Arc<PermissionStore>>,
+    /// 与注册表条目共享的图标状态槽；未装配时徽标 / 进度只做能力校验、不落地（测试与
+    /// 旧构造路径按此兜底）。
+    ui: Option<SharedUiState>,
 }
 
 // 授权状态查询 / 授予 / 拒绝 / 撤销端口供后续设置面板（B6.4）逐项查看与撤销接线；
@@ -65,6 +107,23 @@ impl HostPluginContext {
             authorizer,
             prompter,
             permissions,
+            ui: None,
+        }
+    }
+
+    /// 接上图标状态槽（链式）：装配时注册表与上下文共享同一个 [`SharedUiState`]。
+    pub(crate) fn with_ui(mut self, ui: SharedUiState) -> Self {
+        self.ui = Some(ui);
+        self
+    }
+
+    /// 把一次 UI 状态写入落到共享槽（能力已校验通过后调用）。
+    fn write_ui(&self, write: impl FnOnce(&mut PluginUiState)) {
+        let Some(ui) = self.ui.as_ref() else {
+            return;
+        };
+        if let Ok(mut guard) = ui.lock() {
+            write(&mut guard);
         }
     }
 
@@ -155,17 +214,17 @@ impl HostPluginContext {
 }
 
 impl PluginContext for HostPluginContext {
-    fn set_badge(&mut self, _count: Option<u32>) {
-        // R2 UI 委托待接：徽标数字需落到插件入口图标；未授予 `badge` 能力直接拒绝（C2.1）。
+    fn set_badge(&mut self, count: Option<u32>) {
+        // 未授予 `badge` 能力直接拒绝（C2.1）；授予后写进共享槽，主栏刷新时读出来画角标。
         if self.ensure(CAP_BADGE) {
-            // 待 R2 UI 委托接入。
+            self.write_ui(|state| state.set_badge(count));
         }
     }
 
-    fn set_progress(&mut self, _progress: Option<f32>) {
-        // R2 UI 委托待接：进度条需落到入口图标；未授予 `progress` 能力直接拒绝（C2.1）。
+    fn set_progress(&mut self, progress: Option<f32>) {
+        // 同上：能力校验在前，写入共享槽在后；`-1.0` 由 core 归一化成不确定态。
         if self.ensure(CAP_PROGRESS) {
-            // 待 R2 UI 委托接入。
+            self.write_ui(|state| state.set_progress(progress));
         }
     }
 
@@ -385,6 +444,43 @@ mod tests {
     }
 
     #[test]
+    fn badge_and_progress_land_in_the_shared_slot_only_after_grant() {
+        let slot: SharedUiState = Arc::new(Mutex::new(PluginUiState::default()));
+        let mut ctx = ctx_with(&[CAP_BADGE, CAP_PROGRESS]).with_ui(slot.clone());
+
+        // 声明但未授予：写入必须被拒绝，槽保持不变。
+        ctx.set_badge(Some(3));
+        ctx.set_progress(Some(0.5));
+        assert_eq!(read(&slot), PluginUiState::default());
+
+        assert!(ctx.grant(CAP_BADGE).is_ok());
+        ctx.set_badge(Some(3));
+        assert_eq!(read(&slot).badge, Some(3));
+        let revision = read(&slot).revision;
+
+        // 重复写同一个值不推进修订号（避免主栏每轮都重载图标）。
+        ctx.set_badge(Some(3));
+        assert_eq!(read(&slot).revision, revision, "同值写入不推进修订号");
+        // 0 与 None 等价，都清空。
+        ctx.set_badge(Some(0));
+        assert_eq!(read(&slot).badge, None);
+
+        assert!(ctx.grant(CAP_PROGRESS).is_ok());
+        ctx.set_progress(Some(-1.0));
+        assert_eq!(read(&slot).progress, Some(Progress::Indeterminate));
+        ctx.set_progress(Some(f32::NAN));
+        assert_eq!(read(&slot).progress, None, "NaN 按清除处理");
+        ctx.set_progress(Some(0.25));
+        assert_eq!(read(&slot).progress, Some(Progress::permille(250)));
+    }
+
+    /// 读一份共享槽快照。
+    fn read(slot: &SharedUiState) -> PluginUiState {
+        *slot.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    #[test]
+    #[allow(unsafe_code)]
     fn satisfies_core_contract() {
         let mut ctx = HostPluginContext::new(
             "test-plugin".to_owned(),

@@ -201,6 +201,8 @@ pub struct App {
     subscriber: Box<dyn EventSubscriber>,
     /// 已上报过的总线丢弃计数，避免就同一增量重复刷日志（F4.1）。
     last_dropped: usize,
+    /// 上次重建主栏项时的插件图标状态修订号（U3）：插件自报徽标 / 进度后据此触发刷新。
+    last_plugin_ui_revision: u64,
     /// 进程入口时刻，用于冷启动耗时统计（E4.1）。
     started_at: Instant,
     /// 单实例守卫：随 App 持有，生命周期结束时释放互斥量（B4.1）。
@@ -394,6 +396,7 @@ impl App {
             bus,
             subscriber,
             last_dropped: 0,
+            last_plugin_ui_revision: 0,
             started_at,
             instance_guard,
             plugins_root,
@@ -917,6 +920,19 @@ impl App {
         }
     }
 
+    /// 插件图标状态（徽标 / 进度）有变化时重建主栏项（U3）。
+    ///
+    /// 插件在 worker 线程里经 `PluginContext::set_badge` / `set_progress` 写共享槽，这里每轮
+    /// 比对一次修订号：无变化不重建，避免消息循环空转时反复重载图标。
+    fn refresh_bar_if_plugin_ui_changed(&mut self) {
+        let revision = self.registry.ui_revision();
+        if revision == self.last_plugin_ui_revision {
+            return;
+        }
+        self.last_plugin_ui_revision = revision;
+        self.refresh_bar();
+    }
+
     /// 排空订阅队列，把待处理事件转交给注册表派发（事件泵调用点）。
     ///
     /// 事件在 UI 线程消息循环内同步排空；注册表再经 F3 actor 独占 worker 并发派发。
@@ -1155,6 +1171,8 @@ impl App {
                 self.handle_tray_commands();
                 // 事件队列在 UI 线程排空；配置变更由后台配置泵线程写入收件箱并投递唤醒任务。
                 self.dispatch_pending_events();
+                // 插件自报的徽标 / 进度有变化时重建主栏项（U3）。
+                self.refresh_bar_if_plugin_ui_changed();
                 self.dispatch_config_changes();
                 // 设置面板保存提交：写入配置存储，后续变更继续走配置泵链路。
                 self.apply_settings_submission();

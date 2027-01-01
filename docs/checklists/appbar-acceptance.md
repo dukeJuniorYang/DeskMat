@@ -66,6 +66,22 @@
 
 探测口径：主栏整列**垂直居中**，脚本从栏体中点向两侧按 8px 扩散试探（只有 1 个插件时命中点在 y≈683 而非栏顶），第一次弹出即认定命中；本机只有 1 个插件，所以「换格复用」按格内 24px 位移验证并在详情里写明实际位移。浮层内容与落点由 core `flyout` 6 条单测 + platform `flyout_window` 3 条单测覆盖，交互链路另有 `cargo test -p deskmat-platform-win32 --test flyout_hover` 两条（真实 `SetCursorPos`，不能用 `PostMessage(WM_MOUSEMOVE)` 伪造——`TME_LEAVE` 会立刻判定指针不在窗口内并撤掉定时器）。
 
+## 一之三之三、徽标与进度（U3，像素回归覆盖，无需人工）
+
+插件经 `PluginContext::set_badge` / `set_progress` 自报状态后，角标数字要压在图标右上角、进度条贴在格底；未授予能力时一律不画。
+
+| 项 | 判据 | 对应条目 |
+| --- | --- | --- |
+| 徽标落色 | 徽标矩形底部 1/4 处取像素 = 强调色（文字居中画不到那里） | U3 |
+| 徽标位置 | 徽标 `y` < 图标 `y`（向上顶出图标外沿） | U3 |
+| 确定态进度 | 进度左 1/4 = 强调色、右 3/4 = 轨道色（`Progress::permille(500)` 填一半） | U3 |
+| 不确定态进度 | 两端 = 轨道色、中点 = 强调色（居中短条，不落动画） | U3 |
+| 无徽标项不误画 | 该格上沿像素 = 栏体底色 | U3 |
+| 未授予能力不落状态 | 未 `grant` 时 `bar_items()` 的 `badge`/`progress` 仍为 `None`，`ui_revision()` 不动 | U3 |
+| 授予后回传 | `set_badge(Some(7))`/`set_progress(Some(0.5))` 后 `bar_items()` 读得到、修订号 +1 | U3 |
+
+覆盖方式：像素回归 `painted_bar_draws_badge_and_progress`（`cargo test -p deskmat-platform-win32 --lib painted_bar_draws_badge_and_progress`，带 `DESKMAT_BAR_PREVIEW=<path>.bmp` 可导出渲染图人工比对）+ shell 端到端 `bar_items_carry_badge_and_progress_written_through_owned_context`（`cargo test -p deskmat-shell bar_items_carry`）。**本机真机无法覆盖**：唯一插件 `hello` 的 wasm 挂载失败（`loaded:1 failed:1`），插件跑不起来就没人调 `set_badge`。
+
 ## 二、人工目视（本机 1 显示器 150%）
 
 在脚本部署场景后（`-NoLaunch` 可只铺场景，不启动），看主栏图标列：
@@ -75,6 +91,7 @@
 - [ ] **溢出分页**：32 项 > 单列容量（150% 下 26 格），列末出现「更多」格（三小方块），点击 / Enter 翻页，末页再翻回到第 0 页，翻页时不会误激活插件
 - [ ] **I2.3 运行指示**：运行中的项图标下有指示条；停用后指示条消失（在设置面板或右键菜单停用任一已挂载插件观察）
 - [x] **I2.4 禁用态灰化（U2）**：停用 / 加载失败的插件图标降饱和并按 40% 混回栏体底色，占位块两层同口径，禁用格不画悬停胶囊；已由像素回归 `painted_bar_greys_out_disabled_item_and_skips_hover` 自动覆盖（`DESKMAT_BAR_PREVIEW=<path>.bmp` 可导出渲染图人工比对，同一目录另存 `bar-idle.bmp`）
+- [x] **U3 徽标 / 进度**：徽标数字（`1..=99` 直显、`>99` 收成 `99+`、`0` 不画）压图标右上角，进度条在格底，不确定态为居中短条；已由像素回归 `painted_bar_draws_badge_and_progress` 与 shell 端到端 `bar_items_carry_badge_and_progress_written_through_owned_context` 自动覆盖（导出图见 `%TEMP%\deskmat-badge-preview.png`）
 - [ ] **I2.1 读屏播报**（需讲述人 / NVDA，脚本已覆盖树结构，此项只听声音）：Tab 逐项移动时读出「显示名 + 语言化状态」，语言切到 en 后状态文案随之变化；翻到「更多」格时读出「更多 N 项」
 - [ ] **I2.2 键盘**：Tab / Shift+Tab 在图标间循环，Enter / 空格激活，Esc 收起焦点
 
@@ -86,6 +103,14 @@
 - [ ] **I2.1 真实讲述人 / NVDA 播报**：脚本已能从另一进程证明 MSAA 与 UIA 双通路的逐项对象、名称、几何都成立（含「更多」格名称），但「声音是否可听、语序是否自然」仍需人耳听测
 
 ## 四、执行记录
+
+### 2027-01-02 · 徽标与进度（同机 150%，唯一插件 `hello`）
+
+- 命令：`cargo test -p deskmat-platform-win32 --lib painted_bar_draws_badge_and_progress` → **1 passed**（50 filtered）；`cargo test -p deskmat-shell bar_items_carry` → **1 passed**（123 filtered）
+- 渲染图：72×300 栏体，项 0 带徽标 5 + 50% 进度（蓝底白字角标在图标右上、格底进度左蓝右灰），项 1 只带不确定态进度（两端轨道色、中点蓝色短条），导出 `%TEMP%\deskmat-badge-preview.png`（3× 放大，216×900）
+- 真机链路未覆盖的原因：本机唯一插件 `hello` 的 `plugin.wasm` 挂载失败，插件不运行就没人调 `set_badge`；因此状态回传改由 shell 端到端用例证明（`HostPluginContext` → 共享槽 → `RegistryEntry::bar_items` → `BarItem.badge/progress` → `ui_revision`）
+- 口径确认：`App` 在 `dispatch_pending_events()` 之后比一次 `registry.ui_revision()`，只有变化才 `refresh_bar()`；同值重复写入不推进修订号，避免消息循环空转时反复重载图标
+- 冒烟：`deskmat.exe --no-appbar` 起 8s 存活、日志无 WARN/ERROR、退出后无残留进程
 
 ### 2027-01-02 · 悬停浮层（同机 150%，唯一插件 `hello`）
 

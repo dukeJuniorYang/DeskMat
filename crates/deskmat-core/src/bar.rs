@@ -9,6 +9,7 @@
 //! 因此格子沿栏的**纵向**排布，运行指示条是竖向胶囊、贴在图标靠屏幕内侧的一边。
 //! 栏内整列垂直居中，超出栏长（需要折叠进"更多"层）的项只计数，不在本模块裁剪。
 
+use crate::badge::Progress;
 use crate::types::Rect;
 
 /// 主栏图标列的几何令牌（物理像素）。
@@ -92,6 +93,14 @@ pub struct BarItem {
     ///
     /// 与 [`Self::status`] 一样由编排层按当前语言填入；为空时浮层只显示前两行。
     pub hint: String,
+    /// 徽标数字（未读 / 待办计数）；`None` 与 `0` 都不画，`>99` 显示 `99+`。
+    ///
+    /// 由插件经 `PluginContext::set_badge` 表态、编排层搬到这里，平台层只负责画。
+    pub badge: Option<u32>,
+    /// 图标进度；`None` 不画，[`Progress::Indeterminate`] 画不确定态。
+    ///
+    /// 与徽标同一条链路（`PluginContext::set_progress`）。
+    pub progress: Option<Progress>,
 }
 
 impl BarItem {
@@ -106,6 +115,8 @@ impl BarItem {
             enabled: true,
             status: String::new(),
             hint: String::new(),
+            badge: None,
+            progress: None,
         }
     }
 
@@ -139,6 +150,18 @@ impl BarItem {
     /// 设置本地化动作提示（链式），供悬停浮层的第三行使用。
     pub fn with_hint(mut self, hint: impl Into<String>) -> Self {
         self.hint = hint.into();
+        self
+    }
+
+    /// 设置徽标数字（链式）；`0` 与 `None` 等价，都不画。
+    pub fn with_badge(mut self, count: Option<u32>) -> Self {
+        self.badge = count.filter(|value| *value > 0);
+        self
+    }
+
+    /// 设置图标进度（链式）；`None` 清除。
+    pub fn with_progress(mut self, progress: Option<Progress>) -> Self {
+        self.progress = progress;
         self
     }
 

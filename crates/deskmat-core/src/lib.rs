@@ -19,6 +19,7 @@
 //! | [`types`] | 跨模块共享的值对象 |
 //! | [`appbar`] | 桌面边缘占位（AppBar） |
 //! | [`bar`] | 主栏图标列的视图模型与纯布局 |
+//! | [`badge`] | 徽标数字与进度条的格式化与纯几何 |
 //! | [`flyout`] | 悬停浮层的内容模型与纯几何 |
 //! | [`skin`] | 主栏皮肤（对齐 Win11 任务栏的配色令牌） |
 //! | [`backdrop`] | 栏体背景快照的模糊与压色 |
@@ -49,6 +50,7 @@ pub mod appbar;
 pub mod autohide;
 pub mod backdrop;
 pub mod background;
+pub mod badge;
 pub mod bar;
 pub mod bus;
 pub mod config;
@@ -78,10 +80,12 @@ pub mod types;
 pub mod testing;
 
 pub use autohide::{AutoHide, AutoHidePhase, HIDE_DELAY_MS, STRIP_LOGICAL};
+pub use backdrop::{box_blur, tint};
 pub use background::{
     BackgroundCloseReport, BackgroundId, BackgroundJob, BackgroundOutcome, BackgroundRecord,
     BackgroundRegistry, BackgroundState, CancellationToken, BACKGROUND_COLLECT_BUDGET,
 };
+pub use badge::{format_badge, BadgeMetrics, Progress, BADGE_MAX_COUNT, BADGE_OVERFLOW_TEXT};
 pub use bar::{BarItem, BarLayout, BarMetrics};
 pub use config::{
     ConfigChange, ConfigChangeSubscriber, ConfigMigration, ConfigSchema, ConfigSchemaEntry,
