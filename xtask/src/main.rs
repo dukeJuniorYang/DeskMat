@@ -16,12 +16,13 @@ fn main() -> ExitCode {
     let rest: Vec<String> = args.collect();
 
     match cmd.as_str() {
-        "gate" => gate(),
+        "gate" => gate(rest.iter().any(|arg| arg == "--desktop")),
         "gate-core" => gate_core(),
         "api" => {
             let update = rest.iter().any(|arg| arg == "--update");
             to_exit(checks::api::check(&workspace_root(), update))
         }
+        "desktop" => to_exit(checks::desktop::check(&workspace_root(), &rest)),
         "deps" => to_exit(checks::deps::check(&workspace_root())),
         "boundary" => to_exit(checks::boundary::check(&workspace_root())),
         "features" => to_exit(checks::features::check()),
@@ -46,7 +47,10 @@ fn main() -> ExitCode {
 }
 
 /// 本地全量门禁（Windows）：格式 / clippy / 测试 / 文档 / 许可证 / 依赖 / API / 特性。
-fn gate() -> ExitCode {
+///
+/// `with_desktop` 为真时追加真机桌面验收（托盘 / 主栏几何 / 读屏 / 自动隐藏）——
+/// 这几项要真的起进程、真的读屏幕，需要交互桌面，所以不是默认步骤。
+fn gate(with_desktop: bool) -> ExitCode {
     // 先构建 L1 guest fixture 组件产物，确保后续 wasm 测试加载真实产物而非走跳过兜底。
     if !checks::fixtures::build(&workspace_root()) {
         return ExitCode::FAILURE;
@@ -83,6 +87,10 @@ fn gate() -> ExitCode {
         return ExitCode::FAILURE;
     }
     if !checks::features::check() {
+        return ExitCode::FAILURE;
+    }
+
+    if with_desktop && !checks::desktop::check(&workspace_root(), &[]) {
         return ExitCode::FAILURE;
     }
 
@@ -139,12 +147,13 @@ fn reserved(cmd: &str, purpose: &str) -> ExitCode {
 fn print_help() {
     eprintln!(
         "可用命令:\n\
-         cargo xtask gate        运行本地全量门禁（Windows）\n\
+         cargo xtask gate        运行本地全量门禁（Windows）；加 --desktop 追加真机验收\n\
          cargo xtask gate-core   运行 core 范围门禁（Linux CI）\n\
          cargo xtask api         比对公开 API 基线；加 --update 刷新 api.txt\n\
          cargo xtask deps        依赖白名单与数量门禁\n\
          cargo xtask boundary    分层内部依赖方向门禁\n\
          cargo xtask features    特性组合编译门禁\n\
+         cargo xtask desktop     真机桌面验收（托盘 / 主栏几何 / 读屏 / 自动隐藏）\n\
          cargo xtask fixtures    构建并校验 L1 guest 组件产物\n\
          cargo xtask coverage    （预留）core 行覆盖 ≥80% 覆盖率门禁（G2.1）\n\
          cargo xtask perf        （预留）冷启动 P90 ≤500ms / 空闲 ≤80MiB 基线（G6.1 / G6.2）\n\

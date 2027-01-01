@@ -79,10 +79,31 @@
    跑出来的条带「有底色无图标」曾被误判为绘制 bug。修复：脚本在 release/debug 里挑最新，并在源码更新时先重编。
 3. **条带截图曾拍到整屏 / 全黑**：改为只截「栏厚+16」的条带并做近黑判定，避免把桌面未渲染的截图当证据。
 
-## 五、复跑方式
+## 五、复跑方式与门禁位置
+
+四套真机脚本已经由一个入口串起来，本地提交前跑一次即可：
 
 ```powershell
-cd C:\programWorkStation\DeskMat
+cargo xtask desktop
+```
+
+只跑其中几套（几何最慢：debug 下 32 个 wasm 插件约 9 分钟）：
+
+```powershell
+cargo xtask desktop -Only autohide,tray
+```
+
+静态门禁与真机验收一起跑（`--desktop` 是显式开关，不加就仍是纯静态门禁）：
+
+```powershell
+cargo xtask gate --desktop
+```
+
+`gate` 默认**不**包含真机验收：CI runner 是无人会话，起不了 GUI。`cargo xtask desktop` 与 `scripts/run-desktop-acceptance.ps1` 都会先判环境，检测到 `CI`、非交互会话或 `Services*` 会话时打印一行说明并跳过（退出码 0），不会把「跑不了」误报成「不通过」。
+
+单跑某一套时：
+
+```powershell
 pwsh scripts/run-appbar-acceptance.ps1 -Capture
 ```
 

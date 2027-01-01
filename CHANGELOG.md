@@ -13,6 +13,8 @@
 
 ### 工程化
 
+- **xtask / scripts（真机桌面验收纳入常规门禁入口）**：托盘、主栏几何、读屏、自动隐藏四套脚本原先各自起进程、各自算结论，提交前容易漏跑。新增 `scripts/run-desktop-acceptance.ps1` 作为统一入口：按 `geometry / a11y / autohide / tray` 四阶段顺序执行并汇总成一张表（`-Only` / `-Skip` 可选子集），总退出码即是否失败；环境层面先判 `CI`、`!UserInteractive`、`Services*` 会话，命中就打印一行说明并跳过（退出码 0），避免把「无人会话跑不了 GUI」误报成失败。xtask 新增 `desktop` 子命令（`xtask/src/checks/desktop.rs`）与 `gate --desktop` 开关：静态门禁仍是默认步骤，真机验收只在显式带上时追加，CI 不受影响。升级项的子命令文档一并写入 `docs/checklists/appbar-acceptance.md` §五。本机实测：`cargo xtask desktop -Only autohide,tray` 两阶段全 PASS（86 秒）、`-Only a11y` PASS（136 秒）、`CI=true` 时正确跳过、默认 `cargo xtask gate` 仍全绿。
+
 - 补齐仓库元文件：`LICENSE`（源码可见、保留所有权利的专有许可）、`CONTRIBUTING.md` 贡献指南（含贡献者授权条款）、`.github/SECURITY.md` 安全策略、`.github/dependabot.yml`（cargo 与 github-actions 每周依赖更新）。
 - README 显式列出 GitHub 主远端与 Gitee 镜像双端地址；CODEOWNERS owner 统一为 GitHub 可解析账号。
 - 补齐 `NOTICE.md`：由 Cargo.lock 生成第三方组件许可证归属清单，README 许可段指向该文件。
