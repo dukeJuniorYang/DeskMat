@@ -675,6 +675,11 @@ impl Surface for Win32Window {
             }
             let _ = KillTimer(self.hwnd, TIMER_SLIDE);
             let _ = KillTimer(self.hwnd, TIMER_HIDE_DELAY);
+            // 开启自动隐藏后立刻排一次收起：任务栏也是一开就收，不必等指针先划过栏体一次
+            // （否则启动后要等首次 WM_MOUSELEAVE 才会隐藏）。
+            if enabled {
+                schedule_bar_hide(self.hwnd, state);
+            }
         }
         Ok(())
     }

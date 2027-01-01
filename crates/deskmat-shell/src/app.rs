@@ -44,9 +44,9 @@ use deskmat_core::tray::{TrayCommand, TrayHost};
 use deskmat_core::types::{Edge, Rect};
 use deskmat_core::Scheduler;
 use deskmat_platform_win32::{
-    scale, system_dpi, work_area, PanelStatusKind, PermissionGrant, RegistryThemeSource,
-    SettingsField, SettingsFieldKind, SettingsPanel, SettingsPanelStrings, Win32AppBar,
-    Win32UiDispatcher, Win32Window, WindowEvent, WindowEvents,
+    scale, screen_area, system_dpi, work_area, PanelStatusKind, PermissionGrant,
+    RegistryThemeSource, SettingsField, SettingsFieldKind, SettingsPanel, SettingsPanelStrings,
+    Win32AppBar, Win32UiDispatcher, Win32Window, WindowEvent, WindowEvents,
 };
 use std::sync::Arc;
 use std::time::Instant;
@@ -80,6 +80,14 @@ fn auto_hide_strip(dpi: u32) -> i32 {
 /// 工作区可能位于负坐标显示器（主屏左侧的副屏），因此不能用 `0` 作为左边界基准。
 fn side_bar_bounds(thickness: i32, wa: Rect) -> Rect {
     Rect::new(wa.x + wa.w - thickness, wa.y, thickness, wa.h)
+}
+
+/// 贴住**屏幕**右缘的栏体矩形：右缘固定，厚度向内延伸。
+///
+/// 自动隐藏收窄保留区时必须用它：此时的工作区已经扣掉了栏体自己的占位，
+/// 再用 [`side_bar_bounds`] 会把细边条往内侧挪，屏幕边缘反倒留下一条死区。
+fn right_edge_bounds(thickness: i32, right_edge: i32, y: i32, h: i32) -> Rect {
+    Rect::new(right_edge - thickness, y, thickness, h)
 }
 
 /// 窗口创建时的占位高度（物理像素）；随后会被系统占位矩形或工作区 bounds 覆盖，
@@ -505,14 +513,16 @@ impl App {
         } else {
             scale(BAR_THICKNESS, dpi)
         };
-        let wa = match work_area() {
-            Ok(wa) => wa,
-            Err(err) => {
-                tracing::warn!(error = %err, "取工作区失败，跳过自动隐藏保留区调整");
+        let (screen, wa) = match (screen_area(), work_area()) {
+            (Ok(screen), Ok(wa)) => (screen, wa),
+            (Err(err), _) | (_, Err(err)) => {
+                tracing::warn!(error = %err, "取屏幕/工作区失败，跳过自动隐藏保留区调整");
                 return;
             }
         };
-        let bounds = side_bar_bounds(thickness, wa);
+        // 保留区贴**屏幕**右缘：工作区已经扣掉了栏体自己的占位，用它当基准会把
+        // 收窄后的边条往内侧挪「原栏厚 - 边条」那么多，屏幕边缘反而留下死区。
+        let bounds = right_edge_bounds(thickness, screen.x + screen.w, wa.y, wa.h);
         match self.host.appbar_mut(self.appbar_id) {
             Some(appbar) => {
                 if let Err(err) = appbar.set_bounds(bounds) {
@@ -538,7 +548,13 @@ impl App {
                 return;
             }
         };
-        let bounds = side_bar_bounds(thickness, wa);
+        let bounds = match screen_area() {
+            Ok(screen) => right_edge_bounds(thickness, screen.x + screen.w, wa.y, wa.h),
+            Err(err) => {
+                tracing::warn!(dpi, error = %err, "取屏幕尺寸失败，退回按工作区右缘重排");
+                side_bar_bounds(thickness, wa)
+            }
+        };
         if let Some(appbar) = self.host.appbar_mut(self.appbar_id) {
             if let Err(err) = appbar.set_bounds(bounds) {
                 tracing::warn!(dpi, error = %err, "appbar 占位按新 DPI 重排失败");
@@ -1837,6 +1853,27 @@ mod tests {
         assert_eq!(
             (on_left.x, on_left.y, on_left.w, on_left.h),
             (-72, -200, 72, 1080)
+        );
+    }
+
+    /// 自动隐藏收窄保留区时，栏体必须钉在**屏幕**右缘，不能钉在已扣掉自身占位的工作区右缘。
+    #[test]
+    fn right_edge_bounds_keeps_the_screen_edge_fixed() {
+        // 150%：屏幕右缘 2256，隐藏时只剩 3 物理像素边条。
+        let strip = right_edge_bounds(3, 2256, 0, 1432);
+        assert_eq!((strip.x, strip.w), (2253, 3), "边条贴屏幕右缘");
+        assert_eq!(strip.x + strip.w, 2256);
+
+        // 展开时恢复整栏厚，右缘不变——两种状态只改左边界。
+        let full = right_edge_bounds(72, 2256, 0, 1432);
+        assert_eq!((full.x, full.w), (2184, 72));
+        assert_eq!(full.x + full.w, strip.x + strip.w);
+
+        // 负坐标副屏同理：以传入的右缘为基准。
+        let on_left = right_edge_bounds(72, 0, -200, 1080);
+        assert_eq!(
+            (on_left.x, on_left.w, on_left.y, on_left.h),
+            (-72, 72, -200, 1080)
         );
     }
 
