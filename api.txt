@@ -943,6 +943,9 @@ pub fn deskmat_core::bar::BarMetrics::indicator_len(self) -> i32
 pub fn deskmat_core::bar::BarMetrics::indicator_len(self) -> i32
 pub fn deskmat_core::bar::BarMetrics::indicator_thickness(self) -> i32
 pub fn deskmat_core::bar::BarMetrics::indicator_thickness(self) -> i32
+pub fn deskmat_core::bar::name_signature(&[deskmat_core::bar::BarItem]) -> u64
+pub fn deskmat_core::bar::retained_page(&[deskmat_core::bar::BarItem], usize, &[deskmat_core::bar::BarItem], &deskmat_core::bar::BarLayout) -> usize
+pub fn deskmat_core::bar::same_sequence(&[deskmat_core::bar::BarItem], &[deskmat_core::bar::BarItem]) -> bool
 pub fn deskmat_core::box_blur(&mut [u8], usize, usize, usize)
 pub fn deskmat_core::bus::CustomEvent::new(impl core::convert::Into<alloc::string::String>, impl core::convert::Into<alloc::string::String>) -> Self
 pub fn deskmat_core::bus::EventBus::default() -> Self

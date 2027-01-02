@@ -11,7 +11,7 @@ use deskmat_core::skin::BarSkin;
 use deskmat_core::surface::Surface;
 use deskmat_core::theme::Theme;
 use deskmat_core::types::Rect;
-use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::ThreadId;
 use windows::core::{w, Interface, PCWSTR};
@@ -265,6 +265,10 @@ struct BarState {
     page: usize,
     /// 「更多」格读屏名称模板（`{n}` 为剩余项数），由编排层按语言传入。
     more_label: Option<String>,
+    /// 上次播报给读屏的「名称/状态签名」；只有它变了才重播事件。
+    ///
+    /// 插件高频改角标 / 进度时签名不变，于是既不重建可访问对象、也不打断读屏。
+    a11y_signature: Option<u64>,
 }
 
 impl BarState {
@@ -276,6 +280,7 @@ impl BarState {
             focus: None,
             page: 0,
             more_label: None,
+            a11y_signature: None,
         }
     }
 }
@@ -313,6 +318,8 @@ struct WindowProcState {
     flyout: Mutex<Option<FlyoutWindow>>,
     /// 最近一次浮层推进的粗粒度结果码（诊断与回归断言用，见 [Win32Window::flyout_status]）。
     flyout_status: AtomicI32,
+    /// 读屏重播次数（诊断与回归断言用，见 [Win32Window::a11y_announces]）。
+    a11y_announces: AtomicU64,
 }
 
 /// Win32 窗口实现。
@@ -396,6 +403,7 @@ impl Win32Window {
                 a11y_object: Mutex::new(None),
                 flyout: Mutex::new(None),
                 flyout_status: AtomicI32::new(0),
+                a11y_announces: AtomicU64::new(0),
             }));
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, state as isize);
             Ok((
@@ -422,6 +430,36 @@ impl Win32Window {
         match self.proc_state() {
             // SAFETY: state 指向本窗口状态；只读一个原子字段。
             Ok(state) => unsafe { (*state).flyout_status.load(Ordering::Acquire) },
+            Err(_) => 0,
+        }
+    }
+
+    /// 当前溢出页（0 起）：诊断与回归断言用。
+    ///
+    /// `set_bar_items` 传入「同一序列」（项数与逐项 key 都没变）时必须保持原页，
+    /// 否则插件每刷一次角标就会把用户从第 N 页踢回第一页。
+    pub fn bar_page(&self) -> usize {
+        match self.proc_state() {
+            // SAFETY: state 指向本窗口状态；只读锁保护的一个计数。
+            Ok(state) => unsafe {
+                (*state)
+                    .bar
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .page
+            },
+            Err(_) => 0,
+        }
+    }
+
+    /// 项集刷新时已向读屏重播「名称/状态」的次数：诊断与回归断言用。
+    ///
+    /// 只有 `label` / `status` / `enabled` / `active` / 项序列真的变了才重播；
+    /// 角标与进度更新只重绘，不计入这里（键盘焦点切换另走 `set_bar_focus`，也不计入）。
+    pub fn a11y_announces(&self) -> u64 {
+        match self.proc_state() {
+            // SAFETY: state 指向本窗口状态；只读一个原子字段。
+            Ok(state) => unsafe { (*state).a11y_announces.load(Ordering::Relaxed) },
             Err(_) => 0,
         }
     }
@@ -508,10 +546,8 @@ impl Win32Window {
         let thickness = self.client_width();
         let length = self.client_height();
         let metrics = deskmat_core::bar::BarMetrics::for_thickness(thickness, dpi);
-        // 项集变化后页数可能收缩：回到第 0 页，并按页内槽位数裁剪焦点。
-        let slots = deskmat_core::bar::BarLayout::new(items.len(), thickness, length, dpi)
-            .page_tiles(0)
-            .len();
+        let layout = deskmat_core::bar::BarLayout::new(items.len(), thickness, length, dpi);
+        let signature = deskmat_core::bar::name_signature(items);
         let state = self.proc_state()?;
         // SAFETY: state 非空且由本窗口持有；锁只在该指针有效期内使用。
         let icons: Vec<Option<windows::Win32::UI::WindowsAndMessaging::HICON>> = unsafe {
@@ -529,24 +565,34 @@ impl Win32Window {
                 .collect()
         };
         // SAFETY: 同上；只改写状态并释放锁。
-        unsafe {
+        let announce = unsafe {
             let mut bar = (*state)
                 .bar
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
+            // 同一序列（只改了名称/状态/角标/进度/图标）保留用户当前页；换序列才回第 0 页。
+            let page = deskmat_core::bar::retained_page(&bar.items, bar.page, items, &layout);
+            // 名称与状态都没变就不必重播读屏（角标/进度更新走这条高频路径）。
+            let announce = bar.a11y_signature != Some(signature);
+            let slots = layout.page_tiles(page).len();
             bar.items = items.to_vec();
             bar.icons = icons;
-            bar.page = 0;
+            bar.page = page;
+            bar.a11y_signature = Some(signature);
             if bar.hover.is_some_and(|slot| slot >= slots) {
                 bar.hover = None;
             }
             if bar.focus.is_some_and(|slot| slot >= slots) {
                 bar.focus = None;
             }
-        }
-        // SAFETY: 同上；项内容变化后重播读屏名称并请求整窗重绘。
+            announce
+        };
+        // SAFETY: 同上；名称/状态真变了才重播读屏，其余情况只请求重绘。
         unsafe {
-            publish_bar_a11y(self.hwnd, state);
+            if announce {
+                (*state).a11y_announces.fetch_add(1, Ordering::Relaxed);
+                publish_bar_a11y(self.hwnd, state);
+            }
             let _ = InvalidateRect(self.hwnd, None, true);
             // 浮层若正开着，状态文案（运行中/已停止）要跟着新条目刷新。
             let visible = (*state)

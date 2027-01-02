@@ -82,6 +82,20 @@
 
 覆盖方式：像素回归 `painted_bar_draws_badge_and_progress`（`cargo test -p deskmat-platform-win32 --lib painted_bar_draws_badge_and_progress`，带 `DESKMAT_BAR_PREVIEW=<path>.bmp` 可导出渲染图人工比对）+ shell 端到端 `bar_items_carry_badge_and_progress_written_through_owned_context`（`cargo test -p deskmat-shell bar_items_carry`）。**本机真机无法覆盖**：唯一插件 `hello` 的 wasm 挂载失败（`loaded:1 failed:1`），插件跑不起来就没人调 `set_badge`。
 
+## 一之三之四、项集刷新保页与读屏去重播（U3 副作用收口，真窗口回归）
+
+插件自报角标 / 进度会触发主栏重建项集；重建**不得**移动用户当前所在的溢出页，也**不得**反复重播读屏。
+
+| 项 | 判据 | 对应条目 |
+| --- | --- | --- |
+| 同序列刷新保页 | 40 项、点「更多」翻到第 1 页后只改角标，`bar_page()` 仍为 1 | U3 |
+| 只改角标不重播 | 同上操作后 `a11y_announces()` 不变（角标不进名称签名） | U3 |
+| 名称变化必须重播 | 改 `label` 后计数 +1，且页码仍为 1 | U3 |
+| 换序列回零页 | 40 项整体换成另一组 `key`（等价装/卸/换位），`bar_page()` 回 0 | U3 |
+| 连续进度不重播 | 单插件连续 5 次 `set_progress`，播报计数不动 | U3 |
+
+覆盖方式：`cargo test -p deskmat-platform-win32 --test bar_items_update`（2 条真窗口用例，进程在建窗口前声明 per-monitor v2）；判页逻辑本身另有 core 单测 `same_sequence_ignores_state_but_tracks_keys`、`retained_page_keeps_page_when_only_state_changed`、`name_signature_tracks_only_announced_fields`。
+
 ## 二、人工目视（本机 1 显示器 150%）
 
 在脚本部署场景后（`-NoLaunch` 可只铺场景，不启动），看主栏图标列：
@@ -103,6 +117,13 @@
 - [ ] **I2.1 真实讲述人 / NVDA 播报**：脚本已能从另一进程证明 MSAA 与 UIA 双通路的逐项对象、名称、几何都成立（含「更多」格名称），但「声音是否可听、语序是否自然」仍需人耳听测
 
 ## 四、执行记录
+
+### 2027-01-02 · 项集刷新保页与读屏去重播（同机 150%）
+
+- 命令：`cargo test -p deskmat-platform-win32 --test bar_items_update` → **2 passed**（3.83s）
+- 用例 1 事实：窗口 72×1400、40 项（每页 20 项 + 「更多」格 = 2 页）；从 y=1392 向上扫，点到「更多」格翻到第 1 页；只改角标后 `bar_page()` 仍 1、`a11y_announces()` 不变；改 `label` 后计数 +1 且页码仍 1；换成另一组 key 后回 0
+- 用例 2 事实：单插件连续 5 次 `set_progress`（100‰→500‰），播报计数完全不动
+- 定位过程：先在 `set_bar_items_inner` 里看到 `bar.page = 0` 与无条件的 `publish_bar_a11y`——这两行在「只有主题/语言切换才刷新」时无害，但 U3 让插件状态变化也走同一条路，于是每次角标刷新都会把分页打回第一页并重播读屏。修法是把判断下沉成 core 纯函数（`same_sequence` / `retained_page` / `name_signature`），平台层只调用，并加 `bar_page()` / `a11y_announces()` 两个探针让回归可断言
 
 ### 2027-01-02 · 徽标与进度（同机 150%，唯一插件 `hello`）
 

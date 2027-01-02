@@ -466,6 +466,54 @@ impl BarLayout {
     }
 }
 
+/// 两组栏项是否「同一序列」：项数与逐项 `key` 都一致。
+///
+/// 名称、图标、角标、进度变化都算同一序列——插件自报状态时不该被当成「换了项集」，
+/// 否则每刷一次角标就会把用户正在看的溢出页踢回第一页。
+pub fn same_sequence(current: &[BarItem], next: &[BarItem]) -> bool {
+    current.len() == next.len()
+        && current
+            .iter()
+            .zip(next)
+            .all(|(old, new)| old.key == new.key)
+}
+
+/// 项集刷新后的页码：同一序列保留原页（越界按布局夹回），换序列回到第 0 页。
+///
+/// 「换序列」意味着某个插件被装上 / 卸下 / 换位，此时原页码已无意义，回第 0 页是
+/// 用户能预期的结果；而插件只是改了自己的角标/进度时，页面必须留在原处。
+pub fn retained_page(
+    current: &[BarItem],
+    current_page: usize,
+    next: &[BarItem],
+    layout: &BarLayout,
+) -> usize {
+    if same_sequence(current, next) {
+        layout.normalize_page(current_page)
+    } else {
+        0
+    }
+}
+
+/// 影响读屏名称与状态的字段签名：只覆盖 `key` / `label` / `status` / `enabled` / `active`。
+///
+/// 角标与进度只改变画面、不改变播报文本，因此不进签名——插件高频更新进度时不该让
+/// 读屏反复播报。签名只在同一进程内比较，不要求跨版本稳定。
+pub fn name_signature(items: &[BarItem]) -> u64 {
+    use std::hash::{Hash, Hasher};
+
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    items.len().hash(&mut hasher);
+    for item in items {
+        item.key.hash(&mut hasher);
+        item.label.hash(&mut hasher);
+        item.status.hash(&mut hasher);
+        item.enabled.hash(&mut hasher);
+        item.active.hash(&mut hasher);
+    }
+    hasher.finish()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -714,5 +762,91 @@ mod tests {
         assert_eq!(layout.step(Some(1), false), Some(0));
         assert_eq!(layout.step(Some(9), true), Some(0));
         assert_eq!(BarLayout::new(0, 48, 48, 96).step(None, true), None);
+    }
+
+    #[test]
+    fn same_sequence_ignores_state_but_tracks_keys() {
+        let old = vec![
+            BarItem::new("clock", "时钟", None),
+            BarItem::new("mail", "邮件", None),
+        ];
+        // 只改状态 / 角标 / 进度 / 名称：仍是同一序列。
+        let restyled = vec![
+            BarItem::new("clock", "时钟", None).with_badge(Some(3)),
+            BarItem::new("mail", "邮件（新）", None).with_progress(Some(Progress::permille(500))),
+        ];
+        assert!(same_sequence(&old, &restyled), "状态变化不算换序列");
+        // 换序 / 增删：换序列。
+        assert!(!same_sequence(&old, &[old[1].clone(), old[0].clone()]));
+        assert!(!same_sequence(&old, &old[..1]));
+        assert!(!same_sequence(
+            &old,
+            &[old[0].clone(), BarItem::new("sync", "同步", None),]
+        ));
+    }
+
+    #[test]
+    fn retained_page_keeps_page_when_only_state_changed() {
+        // 150% 下栏长 1432 / 格距 66 → 整列容量 21 格，让出「更多」后每页 20 项，40 项 = 2 页。
+        let layout = BarLayout::new(40, 72, 1432, 144);
+        assert_eq!(layout.page_count(), 2, "构造前提：正好两页");
+        let old: Vec<BarItem> = (0..40)
+            .map(|index| BarItem::new(format!("p{index}"), format!("插件 {index}"), None))
+            .collect();
+        let restyled: Vec<BarItem> = old
+            .iter()
+            .cloned()
+            .map(|item| item.with_badge(Some(2)))
+            .collect();
+
+        // 同一序列：用户停在第 1 页，刷一次角标不能把他踢回第 0 页。
+        assert_eq!(retained_page(&old, 0, &restyled, &layout), 0);
+        assert_eq!(retained_page(&old, 1, &restyled, &layout), 1);
+        // 页码越界时按布局规范化（取模回绕），不是无条件归零。
+        assert_eq!(retained_page(&old, 3, &restyled, &layout), 1);
+
+        // 项集收缩到一页以内：页码规范化后归 0（此时只有一页，无「保留」可言）。
+        let shrunk: Vec<BarItem> = old[..3].to_vec();
+        let small = BarLayout::new(3, 72, 1432, 144);
+        assert_eq!(small.page_count(), 1);
+        assert_eq!(retained_page(&old, 1, &shrunk, &small), 0);
+
+        // 换序列：回第 0 页。
+        let replaced: Vec<BarItem> = (0..40)
+            .map(|index| BarItem::new(format!("q{index}"), format!("插件 {index}"), None))
+            .collect();
+        assert_eq!(retained_page(&old, 1, &replaced, &layout), 0);
+        // 空列：页码恒为 0。
+        assert_eq!(retained_page(&old, 1, &[], &layout), 0);
+    }
+
+    #[test]
+    fn name_signature_tracks_only_announced_fields() {
+        let base = vec![
+            BarItem::new("clock", "时钟", None).with_status("已停止"),
+            BarItem::new("mail", "邮件", None).with_running(true),
+        ];
+        let baseline = name_signature(&base);
+
+        // 角标 / 进度 / 图标只改画面，不该触发读屏重播。
+        let decorated = vec![
+            base[0].clone().with_badge(Some(9)),
+            base[1].clone().with_progress(Some(Progress::permille(250))),
+        ];
+        assert_eq!(name_signature(&decorated), baseline, "角标与进度不进签名");
+
+        // 名称 / 状态 / 启用态 / 前台态变化必须改签名（要重播）。
+        let mut renamed_item = base[0].clone();
+        renamed_item.label = "时钟（改）".to_owned();
+        let renamed = vec![renamed_item, base[1].clone()];
+        assert_ne!(name_signature(&renamed), baseline);
+        let status_changed = vec![base[0].clone().with_status("正在运行"), base[1].clone()];
+        assert_ne!(name_signature(&status_changed), baseline);
+        let disabled = vec![base[0].clone().with_enabled(false), base[1].clone()];
+        assert_ne!(name_signature(&disabled), baseline);
+        let focused = vec![base[0].clone(), base[1].clone().with_active(true)];
+        assert_ne!(name_signature(&focused), baseline);
+        // 项数变化必然改签名。
+        assert_ne!(name_signature(&base[..1]), baseline);
     }
 }

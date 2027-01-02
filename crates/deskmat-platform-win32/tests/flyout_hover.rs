@@ -102,6 +102,29 @@ fn ex_style(hwnd: HWND) -> u32 {
     unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32 }
 }
 
+/// 给定屏幕点上最顶层的窗口类名（失败时给 `none`）：悬停没触发时用来判断是不是被挡住了。
+#[allow(unsafe_code)]
+fn top_window_at(x: i32, y: i32) -> String {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetClassNameW, IsWindowVisible, WindowFromPoint,
+    };
+    let point = windows::Win32::Foundation::POINT { x, y };
+    // SAFETY: 只读查询；返回的窗口句柄只用于再查询类名与可见性。
+    unsafe {
+        let target = WindowFromPoint(point);
+        if target.0.is_null() {
+            return "none".to_owned();
+        }
+        let mut buffer = [0u16; 256];
+        let len = GetClassNameW(target, &mut buffer).max(0) as usize;
+        format!(
+            "{}(visible={})",
+            String::from_utf16_lossy(&buffer[..len]),
+            IsWindowVisible(target).as_bool()
+        )
+    }
+}
+
 #[test]
 #[allow(unsafe_code)]
 fn hovering_an_item_pops_the_flyout_and_clicking_hides_it() -> Result<()> {
@@ -140,6 +163,10 @@ fn hovering_an_item_pops_the_flyout_and_clicking_hides_it() -> Result<()> {
     // `TrackMouseEvent` 的 TME_LEAVE 立刻判定「指针不在窗口内」，刚安排的延迟定时器
     // 会被 `WM_MOUSELEAVE` 当场撤掉，浮层永远弹不出来。
     let window_rect = rect_of(hwnd)?;
+    // 先把指针挪到窗口外再挪回来：若指针原本恰好停在目标点，`SetCursorPos` 不产生
+    // `WM_MOUSEMOVE`，悬停就永远不会开始。
+    set_pointer(window_rect.left - 40, window_rect.top + 4);
+    pump(80);
     unsafe {
         windows::Win32::UI::WindowsAndMessaging::SetCursorPos(
             window_rect.left + 36,
@@ -152,8 +179,10 @@ fn hovering_an_item_pops_the_flyout_and_clicking_hides_it() -> Result<()> {
     pump(1400);
     let Some(flyout) = find_flyout() else {
         return Err(Error::Platform(format!(
-            "悬停 1.2s 后仍未出现 DeskMatFlyoutWindow（flyout_status={}，命中 y={hit_y}）",
-            window.flyout_status()
+            "悬停 1.2s 后仍未出现 DeskMatFlyoutWindow（flyout_status={}，命中 y={hit_y}，\
+             指针处最上层窗口={}）",
+            window.flyout_status(),
+            top_window_at(window_rect.left + 36, window_rect.top + hit_y)
         )));
     };
     if ex_style(flyout) & WS_EX_NOACTIVATE_FLAG == 0 {
