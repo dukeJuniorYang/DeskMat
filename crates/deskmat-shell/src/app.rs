@@ -45,9 +45,10 @@ use deskmat_core::tray::{TrayCommand, TrayHost};
 use deskmat_core::types::{Edge, Rect};
 use deskmat_core::Scheduler;
 use deskmat_platform_win32::{
-    scale, screen_area, system_dpi, work_area, PanelStatusKind, PermissionGrant,
-    RegistryThemeSource, SettingsField, SettingsFieldKind, SettingsPanel, SettingsPanelStrings,
-    Win32AppBar, Win32Console, Win32UiDispatcher, Win32Window, WindowEvent, WindowEvents,
+    message_box, scale, screen_area, system_dpi, work_area, DialogIcon, PanelStatusKind,
+    PermissionGrant, RegistryThemeSource, SettingsField, SettingsFieldKind, SettingsPanel,
+    SettingsPanelStrings, Win32AppBar, Win32Console, Win32UiDispatcher, Win32Window, WindowEvent,
+    WindowEvents,
 };
 use std::sync::Arc;
 use std::time::Instant;
@@ -62,6 +63,9 @@ const BAR_THICKNESS: i32 = 48;
 
 /// 自动隐藏配置键：为真时主栏仿任务栏自动显示/隐藏。
 const AUTO_HIDE_KEY: &str = "bar.auto_hide";
+
+/// 「关于」框里展示的项目主页。
+const ABOUT_URL: &str = "https://github.com/dukeJuniorYang/DeskMat";
 
 /// 从配置读一个布尔开关；缺失或非法值按 `false` 处理（默认与任务栏一致，即不自动隐藏）。
 fn config_flag(config: &dyn ConfigStore, key: &str) -> bool {
@@ -519,9 +523,10 @@ impl App {
         #[cfg(feature = "tray")]
         {
             let (running, total) = self.bar_counts();
-            match crate::optional::tray::build(&self.messages, running, total) {
+            let console_visible = self.console.is_visible();
+            match crate::optional::tray::build(&self.messages, running, total, console_visible) {
                 Ok(tray) => {
-                    tracing::debug!(running, total, "托盘图标已注册");
+                    tracing::debug!(running, total, console_visible, "托盘图标已注册");
                     self.tray = Some(tray);
                 }
                 Err(err) => {
@@ -578,7 +583,34 @@ impl App {
         }
     }
 
-    /// 排空托盘命令队列：左键单击 / 菜单「打开设置」开面板，菜单「退出」走优雅关闭。
+    /// 把最新的托盘菜单状态（文案 + 控制台勾选态）推给平台层；未装托盘时为空操作。
+    ///
+    /// 平台层每次弹菜单都用收到的最新状态现算菜单项，所以只要状态变了就推一次，
+    /// 不必等用户右键——「命令行」项的勾选态才能与真实可见性一致。
+    fn sync_tray_menu(&mut self) {
+        let Some(tray) = self.tray.as_ref() else {
+            return;
+        };
+        #[cfg(feature = "tray")]
+        {
+            let (running, total) = self.bar_counts();
+            let menu = crate::optional::tray::menu(
+                &self.messages,
+                running,
+                total,
+                self.console.is_visible(),
+            );
+            if let Err(err) = tray.set_menu(&menu) {
+                tracing::warn!(error = %err, "托盘菜单状态更新失败");
+            }
+        }
+        #[cfg(not(feature = "tray"))]
+        {
+            let _ = tray;
+        }
+    }
+
+    /// 排空托盘命令队列：左键单击 / 菜单五项（设置 / 命令行 / 诊断快照 / 关于 / 退出）。
     fn handle_tray_commands(&mut self) {
         let Some(tray) = self.tray.as_ref() else {
             return;
@@ -589,11 +621,67 @@ impl App {
                     tracing::debug!("托盘命令：打开设置面板");
                     self.open_settings_panel();
                 }
+                TrayCommand::ToggleConsole => {
+                    tracing::debug!("托盘命令：开关命令行");
+                    self.toggle_console();
+                }
+                TrayCommand::ExportSnapshot => {
+                    tracing::debug!("托盘命令：导出诊断快照");
+                    self.export_diagnostic_snapshot();
+                }
+                TrayCommand::About => {
+                    tracing::debug!("托盘命令：关于");
+                    self.show_about_dialog();
+                }
                 TrayCommand::Quit => {
                     tracing::info!("托盘命令：退出");
                     self.request_quit();
                 }
             }
+        }
+    }
+
+    /// 托盘「导出诊断快照」：脱敏快照 + 日志打包进 `%LOCALAPPDATA%\DeskMat\diag\`。
+    ///
+    /// 成功时把绝对路径直接弹框告知（用户不必再翻目录找），失败给可见告警；
+    /// 提示框显示失败只记 warn，不影响导出结果本身已落盘的事实。
+    fn export_diagnostic_snapshot(&mut self) {
+        let title = self.messages.text("tray.snapshot.title");
+        let app_state = self.lifecycle.state();
+        match crate::diag::export_diagnostic_zip(&self.registry, self.config.as_ref(), app_state) {
+            Ok(path) => {
+                let path_text = path.display().to_string();
+                tracing::info!(path = %path_text, "诊断快照已导出");
+                let body = self
+                    .messages
+                    .format("tray.snapshot.ok", &[("path", &path_text)]);
+                if let Err(err) = message_box(title.as_str(), &body, DialogIcon::Information) {
+                    tracing::warn!(error = %err, "诊断快照提示框显示失败");
+                }
+            }
+            Err(err) => {
+                let error_text = err.to_string();
+                tracing::warn!(error = %error_text, "诊断快照导出失败");
+                let body = self
+                    .messages
+                    .format("tray.snapshot.failed", &[("error", &error_text)]);
+                if let Err(err) = message_box(title.as_str(), &body, DialogIcon::Warning) {
+                    tracing::warn!(error = %err, "诊断快照失败提示框显示失败");
+                }
+            }
+        }
+    }
+
+    /// 托盘「关于」：版本号 + 项目主页，内容按当前语言渲染。
+    fn show_about_dialog(&mut self) {
+        let version = env!("CARGO_PKG_VERSION");
+        let url = ABOUT_URL;
+        let title = self.messages.text("tray.about.title");
+        let body = self
+            .messages
+            .format("tray.about.body", &[("version", version), ("url", url)]);
+        if let Err(err) = message_box(title.as_str(), &body, DialogIcon::Information) {
+            tracing::warn!(error = %err, "关于提示框显示失败");
         }
     }
 
@@ -830,6 +918,8 @@ impl App {
         self.messages = messages;
         // 主栏读屏状态文案随语言更新，需重新推列（图标与顺序不变）。
         self.refresh_bar();
+        // 托盘菜单与悬停提示也是语言资源，切语言后一并重装。
+        self.sync_tray_menu();
     }
 
     /// 处理设置面板提交：先按 schema 整批校验，全部合法后经 `ConfigStore::set` 落盘。
@@ -894,18 +984,36 @@ impl App {
         self.console = host;
     }
 
-    /// 排空面板待处理的「打开 / 隐藏命令行」请求，并把最新可见性回写给按钮文字。
+    /// 测试辅助：装一个内存托盘替身（生产用 `Win32TrayIcon`），用于核对命令派发与菜单同步。
+    #[cfg(test)]
+    fn set_tray_host(&mut self, tray: Box<dyn TrayHost>) {
+        self.tray = Some(tray);
+    }
+
+    /// 排空面板待处理的「打开 / 隐藏命令行」请求。
     ///
-    /// 「需要时显示、不需要时隐藏」由 [`ConsoleRequest::Toggle`] 表达：控制台未启动时启动并
-    /// 显示，已显示时只把窗口隐藏，再点一次原样唤回，进程与会话现场都不销毁。
+    /// 具体动作与托盘「命令行」项共用 [`App::toggle_console`]，两条入口语义一致。
     fn apply_console_request(&mut self) {
         if self.settings_panel.take_console_request().is_none() {
             return;
         }
+        let _ = self.toggle_console();
+    }
+
+    /// 开关命令行控制台：托盘「命令行」项与设置面板按钮共用这一条逻辑。
+    ///
+    /// 「需要时显示、不需要时隐藏」由 [`ConsoleRequest::Toggle`] 表达：控制台未启动时启动并
+    /// 显示，已显示时只把窗口隐藏，再点一次原样唤回，进程与会话现场都不销毁。
+    ///
+    /// 无论成败，最后都按**真实可见性**回写面板按钮与托盘菜单勾选态，
+    /// 避免 UI 与事实脱节（失败时用户看到的仍是当前真实状态）。
+    fn toggle_console(&mut self) -> bool {
         let program = self.config.get("console.program");
         let args = self.config.get("console.args");
         let launch = ConsoleLaunch::resolve(program.as_deref(), args.as_deref());
+        let mut ok = true;
         if let Err(err) = self.console.apply(&launch, ConsoleRequest::Toggle) {
+            ok = false;
             tracing::warn!(command = %launch.command_line(), error = %err, "命令行开关失败");
             let status = self.messages.format(
                 "settings.status.console_failed",
@@ -920,8 +1028,10 @@ impl App {
                 "命令行开关已执行"
             );
         }
-        self.settings_panel
-            .sync_console_visible(self.console.is_visible());
+        let visible = self.console.is_visible();
+        self.settings_panel.sync_console_visible(visible);
+        self.sync_tray_menu();
+        ok
     }
 
     /// 发布事件并顺带核对总线丢弃计数（F4.1）。
@@ -2430,6 +2540,170 @@ mod tests {
             }
             Ok(())
         }
+    }
+
+    /// 内存托盘替身：只记录编排层推下来的工具提示与菜单状态，不碰 `Shell_NotifyIconW`。
+    ///
+    /// 字段全部用 `Arc<Mutex<…>>` 以便测试侧持有副本直接断言（与 [`FakeConsole`] 同款）。
+    #[derive(Clone, Default)]
+    struct FakeTray {
+        commands: Arc<Mutex<Vec<TrayCommand>>>,
+        menus: Arc<Mutex<Vec<deskmat_core::tray::TrayMenu>>>,
+    }
+
+    impl FakeTray {
+        /// 预置一次「用户点了某一项菜单」。
+        fn push(&self, command: TrayCommand) {
+            if let Ok(mut guard) = self.commands.lock() {
+                guard.push(command);
+            }
+        }
+    }
+
+    impl TrayHost for FakeTray {
+        fn install(&self, _labels: &deskmat_core::tray::TrayLabels) -> Result<()> {
+            Ok(())
+        }
+
+        fn set_tooltip(&self, _tooltip: &str) -> Result<()> {
+            Ok(())
+        }
+
+        fn poll_commands(&self) -> Vec<TrayCommand> {
+            self.commands
+                .lock()
+                .map(|mut guard| std::mem::take(&mut *guard))
+                .unwrap_or_default()
+        }
+
+        fn set_menu(&self, menu: &deskmat_core::tray::TrayMenu) -> Result<()> {
+            if let Ok(mut guard) = self.menus.lock() {
+                guard.push(menu.clone());
+            }
+            Ok(())
+        }
+    }
+
+    /// 托盘「命令行」项：与设置面板按钮共用同一条开关逻辑，并把新勾选态推回菜单。
+    #[test]
+    fn tray_console_item_toggles_console_and_syncs_menu_check_state() {
+        let root = test_dir("tray-console");
+        let path = root.join("config.json");
+        let messages = Messages::for_locale(Locale::ZhCn);
+        let Ok(schema) = crate::config_schema::baseline_schema(&messages) else {
+            return;
+        };
+        let file_store = crate::config_store::FileConfigStore::open_entries(path, BTreeMap::new());
+        let config = Box::new(ValidatingConfigStore::new(schema.clone(), file_store));
+        let registry = PluginRegistry::from_report(LoadReport::new(), &root);
+
+        let Ok(mut app) = App::build(
+            Instant::now(),
+            schema,
+            config,
+            registry,
+            Box::new(FakeSingleInstanceGuard::new(InstanceLock::Acquired)),
+            messages,
+        ) else {
+            let _ = fs::remove_dir_all(&root);
+            return;
+        };
+
+        let console = FakeConsole::default();
+        let visible = Arc::clone(&console.visible);
+        app.set_console_host(Box::new(console));
+
+        let tray = FakeTray::default();
+        let menus = Arc::clone(&tray.menus);
+        let commands = Arc::clone(&tray.commands);
+        tray.push(TrayCommand::ToggleConsole);
+        app.set_tray_host(Box::new(tray));
+
+        app.handle_tray_commands();
+        assert!(
+            visible.load(std::sync::atomic::Ordering::SeqCst),
+            "菜单「命令行」应把控制台切到可见"
+        );
+
+        let latest = menus.lock().ok().and_then(|guard| guard.last().cloned());
+        assert!(latest.is_some(), "开关后必须把新菜单状态推给托盘");
+        let Some(latest) = latest else {
+            let _ = fs::remove_dir_all(&root);
+            return;
+        };
+        assert!(latest.console_visible, "托盘菜单应反映控制台已可见");
+        let items = deskmat_core::tray::menu_items(&latest);
+        assert!(items[1].checked, "「命令行」项应带勾选态: {items:?}");
+        assert!(
+            items[1].label.contains("隐藏"),
+            "勾选时应显示「隐藏命令行」: {}",
+            items[1].label
+        );
+
+        // 再点一次：隐藏，勾选态回落。
+        if let Ok(mut guard) = commands.lock() {
+            guard.push(TrayCommand::ToggleConsole);
+        }
+        app.handle_tray_commands();
+        assert!(
+            !visible.load(std::sync::atomic::Ordering::SeqCst),
+            "第二次点击应把控制台隐藏"
+        );
+        let latest = menus.lock().ok().and_then(|guard| guard.last().cloned());
+        assert!(latest.is_some(), "隐藏后必须再把菜单状态推给托盘");
+        let Some(latest) = latest else {
+            let _ = fs::remove_dir_all(&root);
+            return;
+        };
+        assert!(!latest.console_visible, "托盘菜单应反映控制台已隐藏");
+        assert!(
+            !deskmat_core::tray::menu_items(&latest)[1].checked,
+            "隐藏后「命令行」项不应再带勾选态"
+        );
+
+        drop(app);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// 托盘「退出」仍走既有的优雅关闭链路（`WM_CLOSE` 到主栏窗口）。
+    #[test]
+    fn tray_quit_command_goes_through_graceful_close() {
+        let root = test_dir("tray-quit");
+        let path = root.join("config.json");
+        let messages = Messages::for_locale(Locale::ZhCn);
+        let Ok(schema) = crate::config_schema::baseline_schema(&messages) else {
+            return;
+        };
+        let file_store = crate::config_store::FileConfigStore::open_entries(path, BTreeMap::new());
+        let config = Box::new(ValidatingConfigStore::new(schema.clone(), file_store));
+        let registry = PluginRegistry::from_report(LoadReport::new(), &root);
+
+        let Ok(mut app) = App::build(
+            Instant::now(),
+            schema,
+            config,
+            registry,
+            Box::new(FakeSingleInstanceGuard::new(InstanceLock::Acquired)),
+            messages,
+        ) else {
+            let _ = fs::remove_dir_all(&root);
+            return;
+        };
+
+        // 无主栏窗口句柄时 PostMessageW 只是失败，不应 panic；命令仍必须被消费掉。
+        let tray = FakeTray::default();
+        tray.push(TrayCommand::Quit);
+        app.set_tray_host(Box::new(tray));
+        app.handle_tray_commands();
+
+        let drained = app
+            .tray
+            .as_ref()
+            .map(|tray| tray.poll_commands().is_empty())
+            .unwrap_or(true);
+        drop(app);
+        let _ = fs::remove_dir_all(&root);
+        assert!(drained, "托盘命令必须被一次性排空");
     }
 
     /// 设置面板的「打开命令行」按钮：一次点击拉起 / 显示控制台，再点一次只隐藏不销毁。

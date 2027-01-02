@@ -309,3 +309,26 @@ pwsh scripts/run-appbar-acceptance.ps1 -Capture
 - 2027-01-02：`scripts/run-panel-check.ps1` 初版枚举窗口类名只拿到首字符（`GetClassNameW` 的 P/Invoke 未声明 `CharSet.Unicode`，按 ANSI 编组只写入首字符 `D`/`C`/`M`），导致「主栏窗口没起来」「面板没出现」的假失败；`CreateWindowExW` 同样要加 `CharSet.Unicode`。另外主栏窗口刚建出来是初始 `48×67`，要等 `set_bounds` 之后才有真尺寸，断言前必须先等约 1.2s 布局。
 
 关闭语义（配套决策 D-1，单测覆盖、无法脚本化）：`WM_CLOSE` 与 Esc 都清空三处一次性槽位（未提交编辑 / 待撤销 / 待命令行开关）再 `SW_HIDE`；窗口复用，下次打开由 shell 重新灌入持久值。平台单测 `closing_panel_discards_unsubmitted_edits` 锁住这条语义。
+
+### 2027-01-02 · 托盘右键菜单五项（U5）与诊断导出入口（A1）
+
+菜单内容由 core 纯函数 `tray::menu_items(&TrayMenu)` 决定，平台层只按索引映射 id（`id = 序号 + 1`），因此下面这份顺序是**契约**，改动必须同步 core 单测：
+
+| 序号 | 菜单项 | 状态 |
+| --- | --- | --- |
+| 1 | 打开设置 | 左键单击图标同语义 |
+| 2 | 打开命令行 / 隐藏命令行 | 分隔线不在其前；控制台可见时显示「隐藏命令行」并带勾选记号 |
+| — | （分隔线） | 位于「诊断快照」之前 |
+| 3 | 导出诊断快照 | → `%LOCALAPPDATA%\DeskMat\diag\diagnostic-<毫秒>.zip`，成功弹框给出绝对路径 |
+| 4 | 关于 DeskMat | 弹框：版本号 `0.1.0` + 项目主页 |
+| — | （分隔线） | 位于「退出」之前 |
+| 5 | 退出 DeskMat | 走 `WM_CLOSE` 优雅关闭（撤销保留区） |
+
+自动化覆盖与边界：
+
+- 菜单顺序、「命令行」勾选态与文案切换、空文案退化、双语非空 —— core 4 条 + shell 4 条单测，不依赖真机。
+- 命令派发（开关命令行、退出、菜单状态回推） —— shell 2 条单测用内存托盘替身 `FakeTray` 断言，不弹真窗。
+- 真机上右键与「关于」「导出诊断」弹框属**人工目视项**：Win32 托盘的右键菜单无法用 UIA 稳定驱动（`TrackPopupMenu` 是模态循环，自动化点击不可靠），`scripts/run-tray-check.ps1` 只保留「图标元素存在 / 悬停提示带计数 / exStyle 口径」等可机检项，菜单项本身不脚本化。
+- `scripts/run-tray-check.ps1` 的窗口样式断言已按 L-3 改写：原来断言「设置面板是工具窗口（`WS_EX_TOOLWINDOW` 在）」与面板改成普通应用窗口直接冲突，现在拆成两条——主栏必须带 `WS_EX_TOOLWINDOW`，面板必须带 `WS_EX_APPWINDOW` 且不带 `WS_EX_TOOLWINDOW`。
+- 仍未接：`--export-snapshot` CLI 入口。第二实例启动会把意图转发给已在运行的主实例，命令行触发导出要做成「转发给主实例执行」还是「主实例不在时自行导出」尚未定。
+

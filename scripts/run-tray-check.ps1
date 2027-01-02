@@ -2,7 +2,8 @@
 #
 # 三条需求各对应一组可机检的事实：
 #   1. 运行时不弹 CLI 控制台 —— 进程拥有的顶层窗口里不存在控制台窗口类；
-#   2. 不在任务栏出现按钮   —— 进程所有可见顶层窗口都带 WS_EX_TOOLWINDOW；
+#   2. 主栏不进任务栏       —— 主栏窗口带 WS_EX_TOOLWINDOW，只留一个托盘图标；
+#                              设置面板相反：按 L-3 是普通应用窗口（WS_EX_APPWINDOW），会进任务栏；
 #   3. 在通知区域显示图标   —— 通知区域（含「隐藏的图标」溢出区）里能查到 DeskMat 元素，
 #                              且元素名称就是 i18n 渲染出的悬停提示（带运行态计数）。
 #
@@ -88,6 +89,7 @@ namespace DeskMatTray
 
         public const int GWL_EXSTYLE = -20;
         public const long WS_EX_TOOLWINDOW = 0x00000080L;
+        public const long WS_EX_APPWINDOW = 0x00040000L;
         public const long WS_EX_NOACTIVATE = 0x08000000L;
         public const int SM_XVIRTUALSCREEN = 76;
         public const int SM_YVIRTUALSCREEN = 77;
@@ -334,12 +336,20 @@ $checks += @{
 }
 
 $visible = @($windows | Where-Object { $_.Visible })
-$taskbarEligible = @($visible | Where-Object { ($_.ExStyle -band [DeskMatTray.Native]::WS_EX_TOOLWINDOW) -eq 0 })
+# 布局口径 L-1/L-3：主栏是工具窗口（不进任务栏），设置面板是普通应用窗口（进任务栏与 Alt+Tab）。
+$barWindows = @($visible | Where-Object { $_.ClassName -eq $barClass })
+$panelWindows = @($visible | Where-Object { $_.ClassName -eq $panelClass })
+$barWrong = @($barWindows | Where-Object { ($_.ExStyle -band [DeskMatTray.Native]::WS_EX_TOOLWINDOW) -eq 0 })
+$panelWrong = @($panelWindows | Where-Object {
+    (($_.ExStyle -band [DeskMatTray.Native]::WS_EX_APPWINDOW) -eq 0) -or
+    (($_.ExStyle -band [DeskMatTray.Native]::WS_EX_TOOLWINDOW) -ne 0)
+})
 $checks += @{
-    Name   = '可见顶层窗口全部带 WS_EX_TOOLWINDOW（不进任务栏）'
-    Ok     = ($taskbarEligible.Count -eq 0)
-    Detail = if ($taskbarEligible.Count -eq 0) { "可见窗口: $(($visible | ForEach-Object { $_.ClassName }) -join ', ')" }
-              else { "会进任务栏: $(($taskbarEligible | ForEach-Object { "$($_.ClassName)(ex=0x$('{0:X}' -f $_.ExStyle))" }) -join ', ')" }
+    Name   = '主栏是工具窗口、设置面板是普通应用窗口（L-1/L-3）'
+    Ok     = ($barWrong.Count -eq 0) -and ($panelWrong.Count -eq 0)
+    Detail = "主栏 $($barWindows.Count) 个 / 面板 $($panelWindows.Count) 个；" +
+             "主栏不合规 $(($barWrong | ForEach-Object { "$($_.ClassName)(ex=0x$('{0:X}' -f $_.ExStyle))" }) -join ', ')；" +
+             "面板不合规 $(($panelWrong | ForEach-Object { "$($_.ClassName)(ex=0x$('{0:X}' -f $_.ExStyle))" }) -join ', ')"
 }
 
 # ---- UIA 调用图标 = 左键单击 → 设置面板 ----------------------------------------
@@ -377,9 +387,10 @@ $checks += @{
 $panelHandle = [DeskMatTray.Native]::FindTopLevelVisible($panelClass)
 $panelRow = @([DeskMatTray.Native]::WindowsOf([uint32]$procId) | Where-Object { $_.ClassName -eq $panelClass }) | Select-Object -First 1
 $checks += @{
-    Name   = '设置面板是工具窗口（TOOLWINDOW 在、NOACTIVATE 不在）'
+    Name   = '设置面板是普通应用窗口（APPWINDOW 在、TOOLWINDOW / NOACTIVATE 不在）'
     Ok     = ($null -ne $panelRow) -and
-             (($panelRow.ExStyle -band [DeskMatTray.Native]::WS_EX_TOOLWINDOW) -ne 0) -and
+             (($panelRow.ExStyle -band [DeskMatTray.Native]::WS_EX_APPWINDOW) -ne 0) -and
+             (($panelRow.ExStyle -band [DeskMatTray.Native]::WS_EX_TOOLWINDOW) -eq 0) -and
              (($panelRow.ExStyle -band [DeskMatTray.Native]::WS_EX_NOACTIVATE) -eq 0)
     Detail = if ($panelRow) { "exStyle=0x$('{0:X}' -f $panelRow.ExStyle)" } else { '未取到面板窗口' }
 }

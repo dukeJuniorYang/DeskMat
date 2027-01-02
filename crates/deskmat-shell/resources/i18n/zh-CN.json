@@ -46,5 +46,14 @@
   "bar.more": "更多 {n} 项",
   "tray.tooltip": "DeskMat · {running}/{total} 个插件运行中",
   "tray.menu.settings": "打开设置",
-  "tray.menu.quit": "退出 DeskMat"
+  "tray.menu.console_show": "打开命令行",
+  "tray.menu.console_hide": "隐藏命令行",
+  "tray.menu.export_snapshot": "导出诊断快照",
+  "tray.menu.about": "关于 DeskMat",
+  "tray.menu.quit": "退出 DeskMat",
+  "tray.snapshot.title": "诊断快照",
+  "tray.snapshot.ok": "已导出诊断快照：\n{path}",
+  "tray.snapshot.failed": "导出诊断快照失败：{error}",
+  "tray.about.title": "关于 DeskMat",
+  "tray.about.body": "DeskMat {version}\n极简桌面效率中枢 · 右侧贴边工具栏\n\n项目主页：{url}"
 }

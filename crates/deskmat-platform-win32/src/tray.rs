@@ -12,7 +12,9 @@
 
 use deskmat_core::error::{Error, Result};
 use deskmat_core::notify::Notification;
-use deskmat_core::tray::{TrayCommand, TrayHost, TrayLabels, TOOLTIP_MAX_CHARS};
+use deskmat_core::tray::{
+    menu_items, TrayCommand, TrayHost, TrayLabels, TrayMenu, TOOLTIP_MAX_CHARS,
+};
 use std::cell::Cell;
 use std::ffi::c_void;
 use std::sync::{Arc, Mutex};
@@ -30,9 +32,10 @@ use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreateIconIndirect, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyIcon,
     DestroyMenu, DestroyWindow, GetCursorPos, GetSystemMetrics, GetWindowLongPtrW, LoadCursorW,
     PostMessageW, RegisterClassExW, RegisterWindowMessageW, SetForegroundWindow, SetWindowLongPtrW,
-    TrackPopupMenu, GWLP_USERDATA, HICON, HWND_MESSAGE, ICONINFO, IDC_ARROW, MF_STRING,
-    SM_CXSMICON, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, WINDOW_EX_STYLE, WINDOW_STYLE,
-    WM_APP, WM_LBUTTONUP, WM_NCDESTROY, WM_NULL, WM_RBUTTONUP, WNDCLASSEXW,
+    TrackPopupMenu, GWLP_USERDATA, HICON, HWND_MESSAGE, ICONINFO, IDC_ARROW, MF_CHECKED,
+    MF_SEPARATOR, MF_STRING, SM_CXSMICON, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON,
+    WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WM_LBUTTONUP, WM_NCDESTROY, WM_NULL, WM_RBUTTONUP,
+    WNDCLASSEXW,
 };
 
 /// 托盘窗口类名。
@@ -44,9 +47,9 @@ const CALLBACK_MESSAGE: u32 = WM_APP + 0x24;
 /// 托盘图标编号；同窗口内唯一即可。
 const ICON_ID: u32 = 1;
 
-/// 右键菜单项 id。
-const MENU_OPEN_SETTINGS: usize = 1;
-const MENU_QUIT: usize = 2;
+/// 右键菜单项 id 由菜单项在 [`menu_items`] 里的序号决定（从 1 起），
+/// 平台层不另设常量——顺序即 id 映射。
+const MENU_FIRST_ID: usize = 1;
 
 /// 通知气泡的停留毫秒数（老系统生效；Win10+ 由通知中心托管）。
 const BALLOON_TIMEOUT_MS: u32 = 5000;
@@ -58,8 +61,8 @@ const BRAND: (u8, u8, u8) = (0x00, 0x78, 0xD4);
 struct TrayState {
     /// 用户操作队列，与 [`Win32TrayIcon`] 共享（窗口过程入队、编排层排空）。
     commands: Arc<Mutex<Vec<TrayCommand>>>,
-    /// 当前文案（右键菜单标签）。
-    labels: TrayLabels,
+    /// 当前右键菜单状态（文案 + 控制台勾选态）；每次弹出菜单时现算。
+    menu: TrayMenu,
     /// `TaskbarCreated` 广播消息 id：资源管理器重启后需要重新加图标。
     taskbar_created: u32,
     /// 托盘图标句柄，重加图标时复用。
@@ -95,7 +98,7 @@ impl Win32TrayIcon {
         let taskbar_created = unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) };
         let state = Box::into_raw(Box::new(TrayState {
             commands: Arc::clone(&commands),
-            labels: TrayLabels::default(),
+            menu: TrayMenu::default(),
             taskbar_created,
             icon: HICON::default(),
         }));
@@ -162,7 +165,7 @@ impl Win32TrayIcon {
         unsafe {
             let state = state_of(self.hwnd);
             if !state.is_null() {
-                (*state).labels = labels.clone();
+                (*state).menu.labels = labels.clone();
                 (*state).icon = icon;
             }
         }
@@ -224,6 +227,18 @@ impl TrayHost for Win32TrayIcon {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         std::mem::take(&mut *queue)
+    }
+
+    fn set_menu(&self, menu: &TrayMenu) -> Result<()> {
+        // SAFETY: 状态指针在 WM_NCDESTROY 前有效；只改本地状态，不触 Syscall。
+        unsafe {
+            let state = state_of(self.hwnd);
+            if state.is_null() {
+                return Err(Error::InvalidState("托盘窗口已销毁".into()));
+            }
+            (*state).menu = menu.clone();
+        }
+        Ok(())
     }
 
     fn show_notification(&self, notification: &Notification) -> Result<()> {
@@ -348,7 +363,7 @@ unsafe extern "system" fn tray_wnd_proc(
             hIcon: (*state).icon,
             ..Default::default()
         };
-        fill_tip(&mut data.szTip, &(*state).labels.tooltip);
+        fill_tip(&mut data.szTip, &(*state).menu.labels.tooltip);
         let _ = Shell_NotifyIconW(NIM_ADD, &data);
         return LRESULT(0);
     }
@@ -385,6 +400,9 @@ unsafe fn push_command(state: *mut TrayState, command: TrayCommand) {
 }
 
 /// 弹出右键菜单并接管选择结果。
+///
+/// 菜单内容由 core 的 [`menu_items`] 现算（顺序固定：设置 / 命令行 / — / 诊断快照 / 关于 / — / 退出），
+/// 平台层只负责把「勾选态 / 分隔线 / 文案」翻成 `AppendMenuW` 参数，并按序号回查命令。
 #[allow(unsafe_code)]
 unsafe fn show_menu(hwnd: HWND, state: *mut TrayState) {
     let mut point = POINT::default();
@@ -395,15 +413,18 @@ unsafe fn show_menu(hwnd: HWND, state: *mut TrayState) {
         return;
     };
 
-    let settings = wide(&(*state).labels.open_settings);
-    let quit = wide(&(*state).labels.quit);
-    let _ = AppendMenuW(
-        menu,
-        MF_STRING,
-        MENU_OPEN_SETTINGS,
-        PCWSTR(settings.as_ptr()),
-    );
-    let _ = AppendMenuW(menu, MF_STRING, MENU_QUIT, PCWSTR(quit.as_ptr()));
+    let items = menu_items(&(*state).menu);
+    for (index, item) in items.iter().enumerate() {
+        if item.separator_before {
+            let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR(std::ptr::null()));
+        }
+        let mut flags = MF_STRING;
+        if item.checked {
+            flags |= MF_CHECKED;
+        }
+        let label = wide(&item.label);
+        let _ = AppendMenuW(menu, flags, MENU_FIRST_ID + index, PCWSTR(label.as_ptr()));
+    }
 
     // 托盘菜单必须先置前台，否则点菜单外部不会收起（Win32 托盘的既有脾气）。
     let _ = SetForegroundWindow(hwnd);
@@ -420,10 +441,11 @@ unsafe fn show_menu(hwnd: HWND, state: *mut TrayState) {
     // 菜单关掉后补一条空消息，避免菜单残影。
     let _ = PostMessageW(hwnd, WM_NULL, WPARAM(0), LPARAM(0));
 
-    match picked.0 as usize {
-        MENU_OPEN_SETTINGS => push_command(state, TrayCommand::OpenSettings),
-        MENU_QUIT => push_command(state, TrayCommand::Quit),
-        _ => {}
+    let picked = picked.0 as usize;
+    if picked >= MENU_FIRST_ID {
+        if let Some(item) = items.get(picked - MENU_FIRST_ID) {
+            push_command(state, item.command);
+        }
     }
 }
 

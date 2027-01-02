@@ -130,5 +130,8 @@ pub use single_instance::{
 };
 pub use skin::BarSkin;
 pub use startup::{run_plan, StartupOutcome, StartupStep, StepRecord, StepResult, StepStatus};
-pub use tray::{render_tooltip, TrayCommand, TrayHost, TrayLabels, TOOLTIP_MAX_CHARS};
+pub use tray::{
+    menu_items, render_tooltip, MenuItem, TrayCommand, TrayHost, TrayLabels, TrayMenu,
+    TOOLTIP_MAX_CHARS,
+};
 pub use types::{Edge, Rect, ThemeMode};

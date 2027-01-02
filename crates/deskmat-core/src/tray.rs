@@ -25,6 +25,14 @@ pub struct TrayLabels {
     pub tooltip: String,
     /// 右键菜单「打开设置」。
     pub open_settings: String,
+    /// 右键菜单「打开命令行」（控制台当前未显示时用这条）。
+    pub toggle_console_show: String,
+    /// 右键菜单「隐藏命令行」（控制台当前已显示时用这条）。
+    pub toggle_console_hide: String,
+    /// 右键菜单「导出诊断快照」。
+    pub export_snapshot: String,
+    /// 右键菜单「关于」。
+    pub about: String,
     /// 右键菜单「退出」。
     pub quit: String,
 }
@@ -34,8 +42,80 @@ pub struct TrayLabels {
 pub enum TrayCommand {
     /// 左键单击图标，或选择菜单「打开设置」。
     OpenSettings,
+    /// 选择菜单「打开 / 隐藏命令行」。
+    ToggleConsole,
+    /// 选择菜单「导出诊断快照」。
+    ExportSnapshot,
+    /// 选择菜单「关于」。
+    About,
     /// 选择菜单「退出」。
     Quit,
+}
+
+/// 右键菜单的完整状态：文案 + 控制台当前是否可见（决定勾选态与命令语文案）。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TrayMenu {
+    /// 菜单文案。
+    pub labels: TrayLabels,
+    /// 控制台窗口当前是否可见；`true` 时「命令行」一项显示勾选态。
+    pub console_visible: bool,
+}
+
+/// 右键菜单的一项。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MenuItem {
+    /// 选中后派发的命令。
+    pub command: TrayCommand,
+    /// 显示文案（已按语言填好）。
+    pub label: String,
+    /// 是否带勾选记号。
+    pub checked: bool,
+    /// 该项之前是否插一条分隔线。
+    pub separator_before: bool,
+}
+
+/// 按固定顺序生成右键菜单：设置 / 命令行 / — / 诊断快照 / 关于 / — / 退出。
+///
+/// 固定顺序是契约的一部分：平台层按索引映射菜单 id，顺序变了 id 就对不上。
+pub fn menu_items(menu: &TrayMenu) -> Vec<MenuItem> {
+    let labels = &menu.labels;
+    let console_label = if menu.console_visible {
+        labels.toggle_console_hide.clone()
+    } else {
+        labels.toggle_console_show.clone()
+    };
+    vec![
+        MenuItem {
+            command: TrayCommand::OpenSettings,
+            label: labels.open_settings.clone(),
+            checked: false,
+            separator_before: false,
+        },
+        MenuItem {
+            command: TrayCommand::ToggleConsole,
+            label: console_label,
+            checked: menu.console_visible,
+            separator_before: false,
+        },
+        MenuItem {
+            command: TrayCommand::ExportSnapshot,
+            label: labels.export_snapshot.clone(),
+            checked: false,
+            separator_before: true,
+        },
+        MenuItem {
+            command: TrayCommand::About,
+            label: labels.about.clone(),
+            checked: false,
+            separator_before: false,
+        },
+        MenuItem {
+            command: TrayCommand::Quit,
+            label: labels.quit.clone(),
+            checked: false,
+            separator_before: true,
+        },
+    ]
 }
 
 /// 系统托盘宿主。**只在 UI 线程使用。**
@@ -48,6 +128,16 @@ pub trait TrayHost {
 
     /// 排空用户操作命令队列，按发生顺序返回。
     fn poll_commands(&self) -> Vec<TrayCommand>;
+
+    /// 更新右键菜单状态（文案 + 控制台勾选态）。
+    ///
+    /// 平台层不缓存菜单对象，而是在每次弹出菜单时按 [`set_menu`] 收到的状态现算，
+    /// 因此控制台开关后调用一次即可让下次右键显示新文案与勾选态。
+    /// 默认实现为空操作：没有菜单的平台忽略菜单状态不算错误。
+    fn set_menu(&self, menu: &TrayMenu) -> Result<()> {
+        let _ = menu;
+        Ok(())
+    }
 
     /// 弹一条系统通知（托盘气泡）。
     ///
@@ -126,6 +216,60 @@ mod tests {
         assert!(labels.tooltip.is_empty());
         assert!(labels.open_settings.is_empty());
         assert!(labels.quit.is_empty());
+        assert!(labels.toggle_console_show.is_empty());
+        assert!(labels.toggle_console_hide.is_empty());
+        assert!(labels.export_snapshot.is_empty());
+        assert!(labels.about.is_empty());
+    }
+
+    #[test]
+    fn menu_items_follow_fixed_order_and_separators() {
+        let items = menu_items(&TrayMenu::default());
+        let commands: Vec<TrayCommand> = items.iter().map(|item| item.command).collect();
+        assert_eq!(
+            commands,
+            vec![
+                TrayCommand::OpenSettings,
+                TrayCommand::ToggleConsole,
+                TrayCommand::ExportSnapshot,
+                TrayCommand::About,
+                TrayCommand::Quit,
+            ],
+            "菜单顺序是契约，平台按索引映射 id"
+        );
+        let separators: Vec<bool> = items.iter().map(|item| item.separator_before).collect();
+        assert_eq!(separators, vec![false, false, true, false, true]);
+    }
+
+    #[test]
+    fn console_item_switches_label_and_check_mark() {
+        let labels = TrayLabels {
+            toggle_console_show: "打开命令行".to_string(),
+            toggle_console_hide: "隐藏命令行".to_string(),
+            ..TrayLabels::default()
+        };
+
+        let hidden = menu_items(&TrayMenu {
+            labels: labels.clone(),
+            console_visible: false,
+        });
+        assert_eq!(hidden[1].label, "打开命令行");
+        assert!(!hidden[1].checked);
+
+        let visible = menu_items(&TrayMenu {
+            labels,
+            console_visible: true,
+        });
+        assert_eq!(visible[1].label, "隐藏命令行");
+        assert!(visible[1].checked, "控制台可见时该菜单项应带勾选");
+    }
+
+    #[test]
+    fn empty_labels_still_yield_five_items() {
+        // 平台层不硬编码语言：文案为空时菜单结构照样成立，由编排层保证已填。
+        let items = menu_items(&TrayMenu::default());
+        assert_eq!(items.len(), 5);
+        assert!(items.iter().all(|item| item.label.is_empty()));
     }
 
     #[test]

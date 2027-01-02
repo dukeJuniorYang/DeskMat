@@ -46,5 +46,14 @@
   "bar.more": "More ({n})",
   "tray.tooltip": "DeskMat · {running} of {total} plugins running",
   "tray.menu.settings": "Open settings",
-  "tray.menu.quit": "Quit DeskMat"
+  "tray.menu.console_show": "Open console",
+  "tray.menu.console_hide": "Hide console",
+  "tray.menu.export_snapshot": "Export diagnostic snapshot",
+  "tray.menu.about": "About DeskMat",
+  "tray.menu.quit": "Quit DeskMat",
+  "tray.snapshot.title": "Diagnostic snapshot",
+  "tray.snapshot.ok": "Diagnostic snapshot exported:\n{path}",
+  "tray.snapshot.failed": "Failed to export diagnostic snapshot: {error}",
+  "tray.about.title": "About DeskMat",
+  "tray.about.body": "DeskMat {version}\nA minimal desktop efficiency hub · right-edge bar\n\nProject home: {url}"
 }
