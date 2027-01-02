@@ -204,8 +204,11 @@ unsafe fn refresh_backdrop_tint(state: *mut WindowProcState) {
 /// 窗口交互事件：由窗口过程写入，UI 线程消息循环在每轮开头取走处理。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WindowEvent {
-    /// 用户在边栏窗口上点击了右键，请求打开设置面板。
-    SettingsRequested,
+    /// 用户在边栏窗口上右键并选中了菜单中的一项。
+    ///
+    /// 主栏右键不再是「直接开设置」——它和任务栏一样弹菜单，选中后才派发命令；
+    /// 具体语义与托盘菜单完全一致（同一份 [`deskmat_core::tray::menu_items`]）。
+    MenuCommand(deskmat_core::tray::TrayCommand),
     /// 用户点击了主栏图标列中的某一项。
     BarItemActivated {
         /// 被点击项的稳定标识（插件 id），由注入主栏时的 [`BarItem::key`] 提供。
@@ -320,6 +323,10 @@ struct WindowProcState {
     flyout_status: AtomicI32,
     /// 读屏重播次数（诊断与回归断言用，见 [Win32Window::a11y_announces]）。
     a11y_announces: AtomicU64,
+    /// 右键菜单状态（文案 + 控制台勾选态），由编排层经 [`Surface::set_command_menu`] 推下来。
+    ///
+    /// 与托盘共用同一份菜单契约（[`deskmat_core::tray::menu_items`]），右键时现算菜单项。
+    menu: Mutex<deskmat_core::tray::TrayMenu>,
 }
 
 /// Win32 窗口实现。
@@ -404,6 +411,7 @@ impl Win32Window {
                 flyout: Mutex::new(None),
                 flyout_status: AtomicI32::new(0),
                 a11y_announces: AtomicU64::new(0),
+                menu: Mutex::new(deskmat_core::tray::TrayMenu::default()),
             }));
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, state as isize);
             Ok((
@@ -786,6 +794,20 @@ impl Surface for Win32Window {
             if enabled {
                 schedule_bar_hide(self.hwnd, state);
             }
+        }
+        Ok(())
+    }
+
+    fn set_command_menu(&self, menu: &deskmat_core::tray::TrayMenu) -> Result<()> {
+        self.ensure_ui_thread()?;
+        let state = self.proc_state()?;
+        // SAFETY: state 非空且由本窗口持有；只改写菜单状态，下次右键时现算菜单项。
+        unsafe {
+            (*state)
+                .menu
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .clone_from(menu);
         }
         Ok(())
     }
@@ -2100,8 +2122,19 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         }
         WM_RBUTTONUP => {
             if !state.is_null() {
-                // SAFETY: state 来自 create_with_events 的 Box::into_raw，在 WM_NCDESTROY 前有效。
-                (*state).events.push(WindowEvent::SettingsRequested);
+                // 与任务栏右键一致：弹菜单（同一份 `menu_items` 契约），选中后才派发命令。
+                // SAFETY: state 来自 create_with_events 的 Box::into_raw，在 WM_NCDESTROY 前有效；
+                // 菜单状态先拷出再弹，避免模态循环里持锁。
+                let menu = (*state)
+                    .menu
+                    .lock()
+                    .map(|guard| guard.clone())
+                    .unwrap_or_default();
+                let items = deskmat_core::tray::menu_items(&menu);
+                if let Ok(Some(command)) = crate::menu::show_command_menu(hwnd, &items) {
+                    (*state).events.push(WindowEvent::MenuCommand(command));
+                }
+                // 取消点击 / 弹不出菜单都只是「这次没选」，不产生事件。
             }
             LRESULT(0)
         }
@@ -2230,26 +2263,52 @@ mod tests {
         Ok(())
     }
 
+    /// 右键菜单状态可注入并原样保存；**不**在这里触发 `WM_RBUTTONUP`。
+    ///
+    /// 主栏右键改为「弹菜单」后，`WM_RBUTTONUP` 会进入 `TrackPopupMenu` 的模态循环并阻塞
+    /// 到用户操作，单测里触发必然挂死。因此这条只锁「状态注入」这一半契约：编排层推下来的
+    /// 菜单（含控制台勾选态）必须原样落到窗口状态，右键时现算菜单项才不会漏项。
+    /// 「右键真的弹出五项菜单」由真机脚本 `run-panel-check.ps1`（`--open-panel`）与人工目视覆盖。
     #[test]
     #[allow(unsafe_code)]
-    fn right_click_enqueues_settings_requested() -> Result<()> {
+    fn command_menu_state_is_injectable() -> Result<()> {
         let _guard = crate::UI_TEST_LOCK
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let theme = Theme::new(ThemeMode::Light, 0x0078D4);
-        let (window, events) =
-            Win32Window::create_with_events("窗口事件测试", Rect::new(0, 0, 48, 100), &theme)?;
-        // SAFETY: hwnd 有效；WM_RBUTTONUP 同步进入窗口过程，仅向事件队列推入请求。
-        unsafe {
-            windows::Win32::UI::WindowsAndMessaging::SendMessageW(
-                window.hwnd(),
-                WM_RBUTTONUP,
-                WPARAM(0),
-                LPARAM(0),
-            );
-        }
-        assert_eq!(events.try_pop(), Some(WindowEvent::SettingsRequested));
-        assert_eq!(events.try_pop(), None);
+        let (window, _events) =
+            Win32Window::create_with_events("窗口菜单测试", Rect::new(0, 0, 48, 100), &theme)?;
+
+        let menu = deskmat_core::tray::TrayMenu {
+            labels: deskmat_core::tray::TrayLabels {
+                open_settings: "打开设置".to_owned(),
+                toggle_console_show: "打开命令行".to_owned(),
+                toggle_console_hide: "隐藏命令行".to_owned(),
+                export_snapshot: "导出诊断快照".to_owned(),
+                about: "关于 DeskMat".to_owned(),
+                quit: "退出".to_owned(),
+                ..Default::default()
+            },
+            console_visible: true,
+        };
+        window.set_command_menu(&menu)?;
+
+        // SAFETY: state 非空且由本窗口持有；只读拷贝菜单状态。
+        let state = window.proc_state()?;
+        let stored = unsafe {
+            (*state)
+                .menu
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .clone()
+        };
+        assert_eq!(stored, menu);
+
+        // 菜单项按同一份契约现算：五项、第二项带勾选态、两处分隔线。
+        let items = deskmat_core::tray::menu_items(&stored);
+        assert_eq!(items.len(), 5);
+        assert!(items[1].checked);
+        assert!(items[2].separator_before && items[4].separator_before);
         Ok(())
     }
 

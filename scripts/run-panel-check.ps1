@@ -6,9 +6,9 @@
 #   L-3 每个界面独立：面板无 owner（不挂在主栏下）、是普通应用窗口（进任务栏 / Alt+Tab，
 #       不是 `WS_EX_TOOLWINDOW` 工具窗口）、居中于工作区。
 #
-# 做法：以 `--no-appbar` 预览模式启动（不注册 AppBar 保留区，跑完不留空带）→ 自建一个
-# 最大化窗口代表「别的软件」→ 向主栏投 WM_RBUTTONUP 触发设置面板 → 前后对比工作区 /
-# 探针窗口矩形，并读面板的 owner、扩展样式与落点。
+# 做法：以 `--no-appbar` 预览模式 + `--open-panel` 启动（不注册 AppBar 保留区，跑完不留空带；
+# 面板由自检参数直接打开，因为主栏右键已是弹菜单，模拟右键会卡在模态循环里）→ 自建一个
+# 最大化窗口代表「别的软件」→ 前后对比工作区 / 探针窗口矩形，并读面板的 owner、扩展样式与落点。
 #
 # 用法（仓库根目录）：
 #   pwsh scripts/run-panel-check.ps1
@@ -123,8 +123,10 @@ namespace DeskMatPanel
 }
 
 # ---- 启动 ---------------------------------------------------------------------
-Write-Host ("启动 DeskMat（预览模式）: {0}" -f $exe)
-$process = Start-Process -FilePath $exe -ArgumentList @('--no-appbar') -PassThru
+Write-Host ("启动 DeskMat（预览模式 + 面板自检）: {0}" -f $exe)
+# 主栏右键现在是「弹菜单」（与任务栏一致），模拟右键会卡在 TrackPopupMenu 的模态循环里，
+# 因此面板改用 `--open-panel` 自检入口打开，脚本不再模拟任何输入。
+$process = Start-Process -FilePath $exe -ArgumentList @('--no-appbar', '--open-panel') -PassThru
 $probe = [IntPtr]::Zero
 try {
     $checks += @{
@@ -165,7 +167,8 @@ try {
     $probeBefore = [DeskMatPanel.Native]::Describe($probe)
 
     # ---- 触发设置面板 ----------------------------------------------------------
-    [void][DeskMatPanel.Native]::PostMessageW($bar, [DeskMatPanel.Native]::WM_RBUTTONUP, [IntPtr]::Zero, [IntPtr]::Zero)
+    # 面板由 `--open-panel` 在启动时打开（主栏右键已是弹菜单，不能再用 WM_RBUTTONUP 模拟）。
+    # 这里等它稳定可见即可；探针窗口在面板打开前已最大化，正好用来对比矩形是否被改动。
     $panel = [IntPtr]::Zero
     $deadline = (Get-Date).AddSeconds(10)
     while ((Get-Date) -lt $deadline -and $panel -eq [IntPtr]::Zero) {
@@ -174,7 +177,7 @@ try {
             if ([DeskMatPanel.Native]::IsWindowVisible($h)) { $panel = $h }
         }
     }
-    if ($panel -eq [IntPtr]::Zero) { throw "没等到设置面板（类 $panelClass），右键没触发 SettingsRequested。" }
+    if ($panel -eq [IntPtr]::Zero) { throw "没等到设置面板（类 $panelClass），--open-panel 没生效。" }
     Start-Sleep -Milliseconds 400
 
     $workAfter = [DeskMatPanel.Native]::WorkArea()

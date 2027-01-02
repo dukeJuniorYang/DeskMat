@@ -41,6 +41,7 @@ pub mod dpi;
 pub mod error;
 pub mod flyout_window;
 mod icon;
+pub mod menu;
 pub mod settings_panel;
 pub mod single_instance;
 pub mod theme;
@@ -58,6 +59,7 @@ pub use crash_dump::write_minidump;
 pub use dialog::{message_box, prompt_choice, DialogIcon, PromptChoice};
 pub use dispatcher::Win32UiDispatcher;
 pub use dpi::{declare_per_monitor_v2, scale, screen_area, system_dpi, work_area};
+pub use menu::show_command_menu;
 pub use settings_panel::{
     PanelStatusKind, PermissionGrant, SettingsField, SettingsFieldKind, SettingsPanel,
     SettingsPanelStrings,

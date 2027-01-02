@@ -17,6 +17,7 @@ mod crash;
 mod diag;
 mod i18n;
 mod log;
+mod menu;
 mod optional;
 mod permission_prompt;
 mod permission_store;

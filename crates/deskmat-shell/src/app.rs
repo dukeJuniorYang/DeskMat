@@ -454,8 +454,12 @@ impl App {
 
         // 托盘在图标列推完之后装：此时运行态计数已确定，悬停提示无需再补一次。
         self.install_tray();
+        // 菜单状态在主栏与托盘之间是同一份，启动时推一次让右键从第一帧就对。
+        self.sync_command_menu();
         // 调试自检：`--notify-probe "标题|正文"` 装好托盘后弹一条气泡（验收脚本用）。
         self.probe_notification_if_requested();
+        // 调试自检：`--open-panel` 启动后直接打开设置面板（真机验收脚本用，免去模拟右键）。
+        self.probe_panel_if_requested();
 
         self.publish(AppEvent::ThemeChanged);
 
@@ -583,61 +587,75 @@ impl App {
         }
     }
 
-    /// 把最新的托盘菜单状态（文案 + 控制台勾选态）推给平台层；未装托盘时为空操作。
+    /// 调试自检：命令行带 `--open-panel` 时，启动后直接打开设置面板。
     ///
-    /// 平台层每次弹菜单都用收到的最新状态现算菜单项，所以只要状态变了就推一次，
-    /// 不必等用户右键——「命令行」项的勾选态才能与真实可见性一致。
-    fn sync_tray_menu(&mut self) {
-        let Some(tray) = self.tray.as_ref() else {
+    /// 主栏右键改为弹菜单后，模拟右键会停在 `TrackPopupMenu` 的模态循环里，脚本没法再靠
+    /// 投递 `WM_RBUTTONUP` 打开面板；这条入口让面板验收（窗口身份 / 居中 / 不影响他人）
+    /// 不依赖任何输入模拟。正常运行不触发。
+    fn probe_panel_if_requested(&mut self) {
+        let args: Vec<String> = std::env::args().collect();
+        if !panel_probe_requested(&args) {
             return;
-        };
+        }
+        tracing::info!("面板自检：按 --open-panel 打开设置面板");
+        self.open_settings_panel();
+    }
+
+    /// 把最新的右键菜单状态（文案 + 控制台勾选态）推给**两个入口**：托盘图标与主栏窗口。
+    ///
+    /// 主栏右键与托盘右键是同一份菜单（与任务栏右键一致），所以两边必须收到同一份状态；
+    /// 平台层每次弹菜单时按收到的最新状态现算，只要状态变了就推一次即可，
+    /// 「命令行」项的勾选态才能与真实可见性一致。
+    fn sync_command_menu(&mut self) {
+        let menu = crate::menu::state(&self.messages, self.console.is_visible());
+
         #[cfg(feature = "tray")]
-        {
-            let (running, total) = self.bar_counts();
-            let menu = crate::optional::tray::menu(
-                &self.messages,
-                running,
-                total,
-                self.console.is_visible(),
-            );
+        if let Some(tray) = self.tray.as_ref() {
             if let Err(err) = tray.set_menu(&menu) {
                 tracing::warn!(error = %err, "托盘菜单状态更新失败");
             }
         }
-        #[cfg(not(feature = "tray"))]
-        {
-            let _ = tray;
+
+        if let Some(surface) = self.host.surface_mut(self.surface_id) {
+            if let Err(err) = surface.set_command_menu(&menu) {
+                tracing::warn!(error = %err, "主栏菜单状态更新失败");
+            }
         }
     }
 
-    /// 排空托盘命令队列：左键单击 / 菜单五项（设置 / 命令行 / 诊断快照 / 关于 / 退出）。
+    /// 派发一条菜单命令：托盘菜单与主栏右键菜单共用这一条语义。
+    fn handle_menu_command(&mut self, command: TrayCommand) {
+        match command {
+            TrayCommand::OpenSettings => {
+                tracing::debug!("菜单命令：打开设置面板");
+                self.open_settings_panel();
+            }
+            TrayCommand::ToggleConsole => {
+                tracing::debug!("菜单命令：开关命令行");
+                let _ = self.toggle_console();
+            }
+            TrayCommand::ExportSnapshot => {
+                tracing::debug!("菜单命令：导出诊断快照");
+                self.export_diagnostic_snapshot();
+            }
+            TrayCommand::About => {
+                tracing::debug!("菜单命令：关于");
+                self.show_about_dialog();
+            }
+            TrayCommand::Quit => {
+                tracing::info!("菜单命令：退出");
+                self.request_quit();
+            }
+        }
+    }
+
+    /// 排空托盘命令队列：左键单击图标（打开设置）与右键菜单选中的五项。
     fn handle_tray_commands(&mut self) {
         let Some(tray) = self.tray.as_ref() else {
             return;
         };
         for command in tray.poll_commands() {
-            match command {
-                TrayCommand::OpenSettings => {
-                    tracing::debug!("托盘命令：打开设置面板");
-                    self.open_settings_panel();
-                }
-                TrayCommand::ToggleConsole => {
-                    tracing::debug!("托盘命令：开关命令行");
-                    self.toggle_console();
-                }
-                TrayCommand::ExportSnapshot => {
-                    tracing::debug!("托盘命令：导出诊断快照");
-                    self.export_diagnostic_snapshot();
-                }
-                TrayCommand::About => {
-                    tracing::debug!("托盘命令：关于");
-                    self.show_about_dialog();
-                }
-                TrayCommand::Quit => {
-                    tracing::info!("托盘命令：退出");
-                    self.request_quit();
-                }
-            }
+            self.handle_menu_command(command);
         }
     }
 
@@ -695,11 +713,12 @@ impl App {
         }
     }
 
-    /// 排空窗口交互事件队列：右键边栏打开设置面板，点击图标项按运行态启停，DPI 变化重排栏体。
+    /// 排空窗口交互事件队列：右键弹菜单后派发命令、点击图标项按运行态启停、DPI 变化重排栏体。
     fn handle_window_events(&mut self) {
         while let Some(event) = self.window_events.try_pop() {
             match event {
-                WindowEvent::SettingsRequested => self.open_settings_panel(),
+                // 主栏右键与托盘右键同一份菜单：选中后走同一条命令派发。
+                WindowEvent::MenuCommand(command) => self.handle_menu_command(command),
                 // 点击 / Enter 激活：按插件当前运行态切换启停，并回推图标列让运行指示条同步。
                 WindowEvent::BarItemActivated { key } => self.toggle_plugin(&key),
                 // 缩放变化：系统已按建议矩形动过窗口，这里把厚度与占位对齐到新 DPI。
@@ -919,7 +938,7 @@ impl App {
         // 主栏读屏状态文案随语言更新，需重新推列（图标与顺序不变）。
         self.refresh_bar();
         // 托盘菜单与悬停提示也是语言资源，切语言后一并重装。
-        self.sync_tray_menu();
+        self.sync_command_menu();
     }
 
     /// 处理设置面板提交：先按 schema 整批校验，全部合法后经 `ConfigStore::set` 落盘。
@@ -1030,7 +1049,7 @@ impl App {
         }
         let visible = self.console.is_visible();
         self.settings_panel.sync_console_visible(visible);
-        self.sync_tray_menu();
+        self.sync_command_menu();
         ok
     }
 
@@ -1521,6 +1540,14 @@ fn notify_probe_args(args: &[String]) -> Option<(String, String)> {
     let spec = args.get(index + 1)?;
     let (title, body) = spec.split_once('|').unwrap_or((spec.as_str(), ""));
     Some((title.to_owned(), body.to_owned()))
+}
+
+/// 是否带 `--open-panel`：启动后直接打开设置面板（真机验收用的面板自检入口）。
+///
+/// 主栏右键改成弹菜单后，模拟右键会卡在 `TrackPopupMenu` 的模态循环里，脚本无法再靠
+/// 「向主栏投 `WM_RBUTTONUP`」把面板弄出来；这条入口让面板验收不依赖任何输入模拟。
+fn panel_probe_requested(args: &[String]) -> bool {
+    args.iter().any(|arg| arg == "--open-panel")
 }
 
 /// 非阻塞排空配置变更收件箱，逐条派发到注册表并汇总钩子失败。
@@ -2660,6 +2687,67 @@ mod tests {
             !deskmat_core::tray::menu_items(&latest)[1].checked,
             "隐藏后「命令行」项不应再带勾选态"
         );
+
+        drop(app);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// `--open-panel` 只认这个开关本身：用于真机面板验收，不接收任何附值。
+    #[test]
+    fn panel_probe_flag_is_exact_match() {
+        fn args(items: &[&str]) -> Vec<String> {
+            items.iter().map(|item| (*item).to_owned()).collect()
+        }
+
+        assert!(panel_probe_requested(&args(&["deskmat", "--open-panel"])));
+        assert!(panel_probe_requested(&args(&[
+            "deskmat",
+            "--no-appbar",
+            "--open-panel"
+        ])));
+        assert!(!panel_probe_requested(&args(&["deskmat"])));
+        // 不把「前缀相似」当成命中，避免误触发。
+        assert!(!panel_probe_requested(&args(&[
+            "deskmat",
+            "--open-panel-now"
+        ])));
+    }
+
+    /// 主栏右键菜单选中「打开设置」时走与托盘同一条命令派发。
+    #[test]
+    #[allow(unsafe_code)]
+    fn menu_command_open_settings_shows_panel() {
+        let root = test_dir("menu-command-settings");
+        let path = root.join("config.json");
+        let messages = Messages::for_locale(Locale::ZhCn);
+        let Ok(schema) = crate::config_schema::baseline_schema(&messages) else {
+            return;
+        };
+        let file_store = crate::config_store::FileConfigStore::open_entries(path, BTreeMap::new());
+        let config = Box::new(ValidatingConfigStore::new(schema.clone(), file_store));
+        let registry = PluginRegistry::from_report(LoadReport::new(), &root);
+
+        let Ok(mut app) = App::build(
+            Instant::now(),
+            schema,
+            config,
+            registry,
+            Box::new(FakeSingleInstanceGuard::new(InstanceLock::Acquired)),
+            messages,
+        ) else {
+            let _ = fs::remove_dir_all(&root);
+            return;
+        };
+
+        app.handle_menu_command(TrayCommand::OpenSettings);
+        // SAFETY: 面板句柄属于本进程 UI 线程；IsWindowVisible 只读窗口样式位。
+        let visible = unsafe {
+            windows::Win32::UI::WindowsAndMessaging::IsWindowVisible(app.settings_panel.hwnd())
+                .as_bool()
+        };
+        assert!(visible, "菜单「打开设置」应让设置面板可见");
+        // 菜单命令不得越权改控制台可见性——那条走 ToggleConsole。
+        assert!(!app.console.is_visible());
 
         drop(app);
         let _ = fs::remove_dir_all(&root);

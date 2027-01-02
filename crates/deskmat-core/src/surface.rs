@@ -58,4 +58,13 @@ pub trait Surface {
     fn set_auto_hide(&self, _enabled: bool) -> Result<()> {
         Ok(())
     }
+
+    /// 注入「右键菜单」状态（文案 + 控制台勾选态）。
+    ///
+    /// 主栏右键与托盘右键共用同一份菜单契约（[`crate::tray::menu_items`]），与任务栏右键
+    /// 弹菜单的行为一致——不再直接把右键当成「打开设置」。默认实现忽略：不弹菜单的表面
+    /// 不需要这份状态。只在 UI 线程调用。
+    fn set_command_menu(&self, _menu: &crate::tray::TrayMenu) -> Result<()> {
+        Ok(())
+    }
 }

@@ -19,7 +19,7 @@ use std::cell::Cell;
 use std::ffi::c_void;
 use std::sync::{Arc, Mutex};
 use windows::core::{w, PCWSTR};
-use windows::Win32::Foundation::{BOOL, HINSTANCE, HWND, LPARAM, LRESULT, POINT, WPARAM};
+use windows::Win32::Foundation::{BOOL, HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     CreateDIBSection, DeleteObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, HGDIOBJ,
 };
@@ -29,13 +29,10 @@ use windows::Win32::UI::Shell::{
     NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW, NOTIFY_ICON_DATA_FLAGS,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    AppendMenuW, CreateIconIndirect, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyIcon,
-    DestroyMenu, DestroyWindow, GetCursorPos, GetSystemMetrics, GetWindowLongPtrW, LoadCursorW,
-    PostMessageW, RegisterClassExW, RegisterWindowMessageW, SetForegroundWindow, SetWindowLongPtrW,
-    TrackPopupMenu, GWLP_USERDATA, HICON, HWND_MESSAGE, ICONINFO, IDC_ARROW, MF_CHECKED,
-    MF_SEPARATOR, MF_STRING, SM_CXSMICON, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON,
-    WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WM_LBUTTONUP, WM_NCDESTROY, WM_NULL, WM_RBUTTONUP,
-    WNDCLASSEXW,
+    CreateIconIndirect, CreateWindowExW, DefWindowProcW, DestroyIcon, DestroyWindow,
+    GetSystemMetrics, GetWindowLongPtrW, LoadCursorW, RegisterClassExW, RegisterWindowMessageW,
+    SetWindowLongPtrW, GWLP_USERDATA, HICON, HWND_MESSAGE, ICONINFO, IDC_ARROW, SM_CXSMICON,
+    WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WM_LBUTTONUP, WM_NCDESTROY, WM_RBUTTONUP, WNDCLASSEXW,
 };
 
 /// 托盘窗口类名。
@@ -46,10 +43,6 @@ const CALLBACK_MESSAGE: u32 = WM_APP + 0x24;
 
 /// 托盘图标编号；同窗口内唯一即可。
 const ICON_ID: u32 = 1;
-
-/// 右键菜单项 id 由菜单项在 [`menu_items`] 里的序号决定（从 1 起），
-/// 平台层不另设常量——顺序即 id 映射。
-const MENU_FIRST_ID: usize = 1;
 
 /// 通知气泡的停留毫秒数（老系统生效；Win10+ 由通知中心托管）。
 const BALLOON_TIMEOUT_MS: u32 = 5000;
@@ -322,11 +315,6 @@ fn fill_tip(target: &mut [u16; 128], text: &str) {
     target[written] = 0;
 }
 
-/// 把文本转成以 NUL 结尾的 UTF-16，供 Win32 `PCWSTR` 参数使用。
-fn wide(text: &str) -> Vec<u16> {
-    text.encode_utf16().chain(std::iter::once(0)).collect()
-}
-
 /// Win32 调用失败 → 统一错误（保留原始错误码文本）。
 fn win_err(err: windows::core::Error) -> Error {
     Error::Platform(format!("托盘 Win32 调用失败: {err}"))
@@ -402,50 +390,14 @@ unsafe fn push_command(state: *mut TrayState, command: TrayCommand) {
 /// 弹出右键菜单并接管选择结果。
 ///
 /// 菜单内容由 core 的 [`menu_items`] 现算（顺序固定：设置 / 命令行 / — / 诊断快照 / 关于 / — / 退出），
-/// 平台层只负责把「勾选态 / 分隔线 / 文案」翻成 `AppendMenuW` 参数，并按序号回查命令。
+/// 渲染与取用统一交给 [`crate::menu::show_command_menu`]——与主栏右键共用同一份实现。
 #[allow(unsafe_code)]
 unsafe fn show_menu(hwnd: HWND, state: *mut TrayState) {
-    let mut point = POINT::default();
-    if GetCursorPos(&mut point).is_err() {
-        return;
-    }
-    let Ok(menu) = CreatePopupMenu() else {
-        return;
-    };
-
     let items = menu_items(&(*state).menu);
-    for (index, item) in items.iter().enumerate() {
-        if item.separator_before {
-            let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR(std::ptr::null()));
-        }
-        let mut flags = MF_STRING;
-        if item.checked {
-            flags |= MF_CHECKED;
-        }
-        let label = wide(&item.label);
-        let _ = AppendMenuW(menu, flags, MENU_FIRST_ID + index, PCWSTR(label.as_ptr()));
-    }
-
-    // 托盘菜单必须先置前台，否则点菜单外部不会收起（Win32 托盘的既有脾气）。
-    let _ = SetForegroundWindow(hwnd);
-    let picked = TrackPopupMenu(
-        menu,
-        TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON,
-        point.x,
-        point.y,
-        0,
-        hwnd,
-        None,
-    );
-    let _ = DestroyMenu(menu);
-    // 菜单关掉后补一条空消息，避免菜单残影。
-    let _ = PostMessageW(hwnd, WM_NULL, WPARAM(0), LPARAM(0));
-
-    let picked = picked.0 as usize;
-    if picked >= MENU_FIRST_ID {
-        if let Some(item) = items.get(picked - MENU_FIRST_ID) {
-            push_command(state, item.command);
-        }
+    // 取消点击属正常路径；失败也只在 UI 层表现为「菜单没弹出」，平台层没有日志设施，
+    // 因此只把「选中了某项」这一条路走出去——用户再点一次即可。
+    if let Ok(Some(command)) = crate::menu::show_command_menu(hwnd, &items) {
+        push_command(state, command);
     }
 }
 

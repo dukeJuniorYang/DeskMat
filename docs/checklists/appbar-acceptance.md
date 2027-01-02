@@ -332,3 +332,22 @@ pwsh scripts/run-appbar-acceptance.ps1 -Capture
 - `scripts/run-tray-check.ps1` 的窗口样式断言已按 L-3 改写：原来断言「设置面板是工具窗口（`WS_EX_TOOLWINDOW` 在）」与面板改成普通应用窗口直接冲突，现在拆成两条——主栏必须带 `WS_EX_TOOLWINDOW`，面板必须带 `WS_EX_APPWINDOW` 且不带 `WS_EX_TOOLWINDOW`。
 - 仍未接：`--export-snapshot` CLI 入口。第二实例启动会把意图转发给已在运行的主实例，命令行触发导出要做成「转发给主实例执行」还是「主实例不在时自行导出」尚未定。
 
+### 2027-01-02 · 主栏右键改为弹菜单（D-4）
+
+用户定案「与任务栏一致」：主栏右键不再是直接打开设置，而是弹菜单，且与托盘**同一份**：
+
+| 入口 | 动作 | 落到哪个命令 |
+| --- | --- | --- |
+| 主栏右键 | 弹菜单（五项，第一项「打开设置」） | 选中项 → `WindowEvent::MenuCommand` |
+| 托盘左键单击 | 直接打开设置面板 | `TrayCommand::OpenSettings` |
+| 托盘右键 | 弹同一份菜单 | 选中项 → 托盘命令队列 |
+
+两处最终都进 `App::handle_menu_command()`，语义不可能漂：菜单顺序仍是 core `tray::menu_items` 那份契约（设置 / 命令行 / — / 诊断快照 / 关于 / — / 退出）。
+
+验收方式的连带变化（重要）：
+
+- **脚本不能再模拟主栏右键**。`TrackPopupMenu` 是模态循环，`PostMessage(WM_RBUTTONUP)` 之后脚本与被测进程一起卡住。为此新增 `--open-panel` 启动自检参数（与 `--notify-probe` 同款），`scripts/run-panel-check.ps1` 改为 `--no-appbar --open-panel` 启动，本机 7/7 PASS 与改造前一致（工作区 `0,0 1504x955` 前后不变、探针窗口 `(-8,-8) 1520x971` 不变、面板 `(532,252) 440x450` 居中、`owner=0`、`ex=0x40100`）。
+- **单测不触发 `WM_RBUTTONUP`**：平台层只断言「菜单状态注入后可原样读回，并按同一契约产出五项 / 两处分隔线 / 勾选态」；右键真弹菜单属人工目视项。
+- `WindowEvent::SettingsRequested` 已删除（无生产方），改用 `WindowEvent::MenuCommand(TrayCommand)`；仓内引用全部更新，未留死变体。
+
+

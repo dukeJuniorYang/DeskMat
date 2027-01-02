@@ -5,8 +5,12 @@
 //!
 //! 本模块不含 Win32 调用，也不含业务逻辑：命令的语义处理（开面板 / 开关命令行 /
 //! 导出诊断 / 关于 / 退出）在编排层。
+//!
+//! 菜单文案由 [`crate::menu`] 统一装配——主栏右键与托盘右键是**同一份菜单**，
+//! 本模块只额外补托盘专属的悬停提示。
 
 use crate::i18n::Messages;
+use crate::menu as command_menu;
 use deskmat_core::error::Result;
 use deskmat_core::tray::{render_tooltip, TrayHost, TrayLabels, TrayMenu};
 use deskmat_platform_win32::Win32TrayIcon;
@@ -16,20 +20,15 @@ pub fn tooltip(messages: &Messages, running: usize, total: usize) -> String {
     render_tooltip(&messages.text("tray.tooltip"), running, total)
 }
 
-/// 托盘文案（悬停提示 + 右键菜单五项）。
+/// 托盘文案（菜单五项 + 悬停提示）。
 pub fn labels(messages: &Messages, running: usize, total: usize) -> TrayLabels {
     TrayLabels {
         tooltip: tooltip(messages, running, total),
-        open_settings: messages.text("tray.menu.settings"),
-        toggle_console_show: messages.text("tray.menu.console_show"),
-        toggle_console_hide: messages.text("tray.menu.console_hide"),
-        export_snapshot: messages.text("tray.menu.export_snapshot"),
-        about: messages.text("tray.menu.about"),
-        quit: messages.text("tray.menu.quit"),
+        ..command_menu::labels(messages)
     }
 }
 
-/// 右键菜单完整状态：文案 + 控制台当前是否可见（决定「命令行」项的勾选态与语文案）。
+/// 右键菜单完整状态：与主栏共用同一份菜单文案，只补上托盘悬停提示。
 pub fn menu(messages: &Messages, running: usize, total: usize, console_visible: bool) -> TrayMenu {
     TrayMenu {
         labels: labels(messages, running, total),
