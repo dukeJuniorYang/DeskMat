@@ -215,6 +215,21 @@ type RevocationSlot = Arc<Mutex<Option<(String, String)>>>;
 /// 待处理的「打开 / 隐藏命令行」请求（一次性取走）。
 type ConsoleSlot = Arc<Mutex<bool>>;
 
+/// 丢弃面板上所有「一次性」状态：未提交的编辑、待处理的撤销、待处理的命令行开关。
+///
+/// 关闭面板（`WM_CLOSE` 或 Esc）时调用，保证窗口复用不会把上次的半成品带进下一次打开。
+fn discard_transient(state: &PanelState) {
+    if let Ok(mut slot) = state.pending.lock() {
+        *slot = None;
+    }
+    if let Ok(mut slot) = state.revocation.lock() {
+        *slot = None;
+    }
+    if let Ok(mut slot) = state.console.lock() {
+        *slot = false;
+    }
+}
+
 /// 面板主题令牌与 DPI 缩放上下文。
 #[derive(Debug, Clone, Copy)]
 struct PanelTokens {
@@ -875,6 +890,8 @@ impl SettingsPanel {
                     if focused_dropdown {
                         return false;
                     }
+                    // Esc 与窗口关闭等价：丢弃未提交的编辑，下次打开是全新一份。
+                    discard_transient(state_ref);
                     let _ = ShowWindow(self.hwnd, SW_HIDE);
                     true
                 }
@@ -1870,6 +1887,12 @@ unsafe extern "system" fn panel_wndproc(
             LRESULT(0)
         }
         WM_CLOSE => {
+            // 关闭 = 「关掉这个界面」。窗口本身复用（不重建控件 / 字体 / 画刷，避免闪烁与
+            // 句柄抖动），但未提交的编辑与一次性请求一律丢弃：下次打开由 shell 重新灌入
+            // 持久值，用户视角等价于「每次都是全新一份」。
+            if !state.is_null() {
+                discard_transient(&*state);
+            }
             let _ = ShowWindow(hwnd, SW_HIDE);
             LRESULT(0)
         }
@@ -2554,6 +2577,82 @@ mod tests {
         assert_eq!(next_tab_index(Some(0), 4, true), Some(3));
         assert_eq!(next_tab_index(Some(3), 4, true), Some(2));
         assert_eq!(next_tab_index(Some(0), 0, false), None);
+    }
+
+    #[test]
+    #[allow(unsafe_code)]
+    fn closing_panel_discards_unsubmitted_edits() -> Result<()> {
+        let _guard = crate::UI_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let owner = Win32Window::create(
+            "设置面板关闭语义 Owner",
+            Rect::new(0, 0, 48, 100),
+            &Theme::DARK,
+        )?;
+        let fields = vec![SettingsField {
+            key: "theme".to_string(),
+            label: "主题".to_string(),
+            kind: SettingsFieldKind::Enum(vec!["dark".to_string(), "light".to_string()]),
+            option_labels: vec!["深色".to_string(), "浅色".to_string()],
+        }];
+        let initial = vec![("theme".to_string(), "light".to_string())];
+        let strings = test_strings();
+        let panel =
+            SettingsPanel::create(owner.hwnd(), &strings, &fields, &initial, &[], Theme::DARK)?;
+        // SAFETY: 面板句柄有效，仅在本测试线程展示窗口，不抢前台焦点。
+        unsafe {
+            let _ = ShowWindow(panel.hwnd(), SW_SHOW);
+        }
+
+        // 造出「按了保存但 shell 还没取走」的提交，以及一次待处理的命令行请求。
+        panel.submit_current_values();
+        assert!(panel.take_submission().is_some(), "前提：提交槽确实有值");
+        panel.submit_current_values();
+        panel.request_console();
+
+        // 用户点 X：窗口复用可以，但半成品状态必须丢掉。
+        // SAFETY: 面板句柄有效，WM_CLOSE 由面板自己的窗口过程处理。
+        unsafe {
+            let _ = SendMessageW(panel.hwnd(), WM_CLOSE, WPARAM(0), LPARAM(0));
+        }
+        assert!(
+            panel.take_submission().is_none(),
+            "关闭后未提交的编辑应被丢弃"
+        );
+        assert!(
+            panel.take_console_request().is_none(),
+            "关闭后待处理的命令行请求应被丢弃"
+        );
+        // SAFETY: 仅查询可见性。
+        assert!(
+            !unsafe { IsWindowVisible(panel.hwnd()).as_bool() },
+            "关闭应隐藏窗口"
+        );
+
+        // Esc 与关闭等价。
+        panel.show();
+        panel.request_console();
+        let escape = MSG {
+            hwnd: panel.hwnd(),
+            message: WM_KEYDOWN,
+            wParam: WPARAM(VK_ESCAPE.0 as usize),
+            ..Default::default()
+        };
+        assert!(panel.handle_key_message(&escape), "Esc 应被面板消费");
+        assert!(
+            panel.take_console_request().is_none(),
+            "Esc 关闭后待处理的请求应被丢弃"
+        );
+
+        // 再打开（窗口复用）时是全新一份：没有残留提交。
+        panel.show();
+        panel.submit_current_values();
+        assert!(
+            panel.take_submission().is_some(),
+            "重新打开后应能正常产出新提交"
+        );
+        Ok(())
     }
 
     #[test]

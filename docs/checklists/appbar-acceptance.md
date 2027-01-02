@@ -307,3 +307,5 @@ pwsh scripts/run-appbar-acceptance.ps1 -Capture
 ## 相关修复记录
 
 - 2027-01-02：`scripts/run-panel-check.ps1` 初版枚举窗口类名只拿到首字符（`GetClassNameW` 的 P/Invoke 未声明 `CharSet.Unicode`，按 ANSI 编组只写入首字符 `D`/`C`/`M`），导致「主栏窗口没起来」「面板没出现」的假失败；`CreateWindowExW` 同样要加 `CharSet.Unicode`。另外主栏窗口刚建出来是初始 `48×67`，要等 `set_bounds` 之后才有真尺寸，断言前必须先等约 1.2s 布局。
+
+关闭语义（配套决策 D-1，单测覆盖、无法脚本化）：`WM_CLOSE` 与 Esc 都清空三处一次性槽位（未提交编辑 / 待撤销 / 待命令行开关）再 `SW_HIDE`；窗口复用，下次打开由 shell 重新灌入持久值。平台单测 `closing_panel_discards_unsubmitted_edits` 锁住这条语义。
