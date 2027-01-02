@@ -304,6 +304,7 @@ impl App {
         let values = settings_values(&schema, config.as_ref());
         let panel_strings = panel_strings(&messages);
         let grants = collect_grants(&registry);
+        // 面板是独立顶层普通窗口：主栏句柄只作 DPI 源与唤醒目标，不构成 owner 关系。
         let settings_panel =
             SettingsPanel::create(hwnd, &panel_strings, &fields, &values, &grants, theme)?;
 

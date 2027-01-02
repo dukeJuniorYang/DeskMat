@@ -286,3 +286,24 @@ pwsh scripts/run-appbar-acceptance.ps1 -Capture
 2. **保留区贴错边，屏幕边缘留下死区**：`apply_auto_hide_reserve` 原先以**工作区**右缘为基准，而工作区此时已扣掉栏体自己的 72 物理像素占位，于是收窄后的边条被放到 2181（离屏幕右缘还有 69px 空档），展开时又退回 2109。修复：新增 `platform-win32::screen_area()`（`SM_CXSCREEN`/`SM_CYSCREEN`），改用 `right_edge_bounds(thickness, 屏幕右缘, …)` 钉住屏幕右缘；`WM_DPICHANGED` 的重排路径同样改用它，避免同源错位。
 
 
+
+### 2027-01-02 · 界面布局口径（L-1 / L-2 / L-3）
+
+用户实测反馈两条现象后定案的三条口径，全部由 `scripts/run-panel-check.ps1` 断言（已并入 `cargo xtask desktop` 的 `panel` 阶段，十一阶段）：
+
+| 口径 | 断言 | 本机实测（预览模式，屏宽 1504，150%） |
+| --- | --- | --- |
+| L-1 主栏只在屏幕右侧 | 栏体右缘 = 屏幕右缘（容差 2px） | 栏体 `(1456,0) 48x955`，右缘 1504 = 屏宽 |
+| L-2 其它界面不影响别人 | 打开面板前后工作区矩形不变 | `0,0 1504x955` → `0,0 1504x955` |
+| L-2 其它界面不影响别人 | 打开面板前后别人的窗口矩形不变 | 探针窗口 `(-8,-8) 1520x971` → 同值 |
+| L-3 每个界面独立 | 面板 `GWLP_HWNDPARENT` 为空 | `0`（不再是主栏的 owned 窗口） |
+| L-3 每个界面独立 | 面板是普通应用窗口 | `WS_EX_APPWINDOW=True`、`WS_EX_TOOLWINDOW=False`、`ex=0x40100` |
+| L-2 普通界面位置 | 面板居中于工作区（偏差 ≤2px） | 面板 `(532,252) 440x450`，中心 `(752,477)` / 工作区中心 `(752,478)` |
+
+改造前的实测（同一台机器，改前代码）：工作区与他人窗口矩形同样不变，但面板 `974,100 440x450` 贴右缘、`owner=0x350496`（主栏）——即「不是重排，是遮挡 + owner 粘连」。改造后 owner 归零、`WS_EX_TOOLWINDOW` 换成 `WS_EX_APPWINDOW`、落点由 `SM_CXSCREEN − 440 − 90` 的写死坐标改为 `core::panel::centered` 居中于 `SPI_GETWORKAREA`。
+
+- [x] **L-1/L-2/L-3 布局口径**：`scripts/run-panel-check.ps1` 七项全 PASS（见上表）
+
+## 相关修复记录
+
+- 2027-01-02：`scripts/run-panel-check.ps1` 初版枚举窗口类名只拿到首字符（`GetClassNameW` 的 P/Invoke 未声明 `CharSet.Unicode`，按 ANSI 编组只写入首字符 `D`/`C`/`M`），导致「主栏窗口没起来」「面板没出现」的假失败；`CreateWindowExW` 同样要加 `CharSet.Unicode`。另外主栏窗口刚建出来是初始 `48×67`，要等 `set_bounds` 之后才有真尺寸，断言前必须先等约 1.2s 布局。

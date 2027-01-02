@@ -1,12 +1,16 @@
 //! 最小原生设置面板（R2 UI）：按 schema 字段渲染系统控件，并把保存结果交给持有者。
 //!
 //! 面板本身不直接触碰 `ConfigStore`：点击“保存”或按 Enter 时从控件采集 `(key, value)` 列表
-//! 放入共享待提交槽，再向 owner 窗口投递 `WM_NULL` 唤醒 UI 消息循环；由 shell 取出后经
+//! 放入共享待提交槽，再向主栏窗口投递 `WM_NULL` 唤醒 UI 消息循环；由 shell 取出后经
 //! `ValidatingConfigStore` 写入并复用现有后台订阅泵 / 插件钩子派发链路。
 //!
 //! 交互与外观：支持 Tab / Shift+Tab 在字段和保存按钮间循环移动焦点、Esc 关闭面板、Enter
 //! 提交保存；主题色与间距取自 `PanelTokens`（由 `deskmat_core::theme::Theme` 与窗口 DPI
 //! 派生），窗口收到 `WM_DPICHANGED` 时重建字体并按新 DPI 重排控件。
+//!
+//! 窗口身份：面板是**独立顶层普通窗口**——无 owner、`WS_EX_APPWINDOW`（进任务栏与 Alt+Tab）、
+//! 居中于工作区、不置顶。因此它不跟随主栏滑动、不占据保留区、也不改变其他软件窗口的位置
+//! 或遮挡关系；主栏句柄只用来取 DPI 和投递唤醒消息。
 
 use deskmat_core::error::{Error, Result};
 use deskmat_core::theme::Theme;
@@ -40,16 +44,16 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CallWindowProcW, CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, GetParent,
-    GetSystemMetrics, GetWindowLongPtrW, GetWindowRect, GetWindowTextLengthW, GetWindowTextW,
-    IsChild, IsZoomed, LoadCursorW, MoveWindow, PostMessageW, RegisterClassExW, SendMessageW,
-    SetForegroundWindow, SetWindowLongPtrW, SetWindowTextW, ShowWindow, BM_GETCHECK, BM_SETCHECK,
-    BS_AUTOCHECKBOX, BS_PUSHBUTTON, CBS_DROPDOWNLIST, CB_ADDSTRING, CB_GETCURSEL,
-    CB_GETDROPPEDSTATE, CB_RESETCONTENT, CB_SETCURSEL, ES_AUTOHSCROLL, GWLP_USERDATA, GWLP_WNDPROC,
-    HMENU, IDC_ARROW, MSG, OBJID_CLIENT, SM_CXSCREEN, SW_HIDE, SW_SHOW, WINDOW_EX_STYLE,
-    WINDOW_STYLE, WM_CLOSE, WM_COMMAND, WM_CTLCOLORBTN, WM_CTLCOLOREDIT, WM_CTLCOLORLISTBOX,
-    WM_CTLCOLORSTATIC, WM_DPICHANGED, WM_ERASEBKGND, WM_KEYDOWN, WM_MOUSEMOVE, WM_NCDESTROY,
-    WM_NULL, WM_PAINT, WM_SETFONT, WM_SIZE, WNDCLASSEXW, WNDPROC, WS_BORDER, WS_CAPTION, WS_CHILD,
-    WS_POPUP, WS_SYSMENU, WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
+    GetWindowLongPtrW, GetWindowRect, GetWindowTextLengthW, GetWindowTextW, IsChild, IsZoomed,
+    LoadCursorW, MoveWindow, PostMessageW, RegisterClassExW, SendMessageW, SetForegroundWindow,
+    SetWindowLongPtrW, SetWindowTextW, ShowWindow, BM_GETCHECK, BM_SETCHECK, BS_AUTOCHECKBOX,
+    BS_PUSHBUTTON, CBS_DROPDOWNLIST, CB_ADDSTRING, CB_GETCURSEL, CB_GETDROPPEDSTATE,
+    CB_RESETCONTENT, CB_SETCURSEL, ES_AUTOHSCROLL, GWLP_USERDATA, GWLP_WNDPROC, HMENU, IDC_ARROW,
+    MSG, OBJID_CLIENT, SW_HIDE, SW_SHOW, WINDOW_EX_STYLE, WINDOW_STYLE, WM_CLOSE, WM_COMMAND,
+    WM_CTLCOLORBTN, WM_CTLCOLOREDIT, WM_CTLCOLORLISTBOX, WM_CTLCOLORSTATIC, WM_DPICHANGED,
+    WM_ERASEBKGND, WM_KEYDOWN, WM_MOUSEMOVE, WM_NCDESTROY, WM_NULL, WM_PAINT, WM_SETFONT, WM_SIZE,
+    WNDCLASSEXW, WNDPROC, WS_BORDER, WS_CAPTION, WS_CHILD, WS_POPUP, WS_SYSMENU, WS_TABSTOP,
+    WS_VISIBLE, WS_VSCROLL,
 };
 
 /// 设置面板窗口类名。
@@ -66,11 +70,8 @@ const ID_REVOKE_BASE: u32 = 2001;
 // 间距令牌：元素之间的横向/纵向留白。
 const SPACE_XS: i32 = 4;
 const BUTTON_GAP: i32 = 8;
-const SCREEN_LEFT_GAP: i32 = 20;
-const SCREEN_RIGHT_GAP: i32 = 90;
 
-// 位置令牌：控件在面板内与相对屏幕的坐标基准。
-const WINDOW_TOP: i32 = 100;
+// 位置令牌：控件在面板内的坐标基准（窗口自身的落点由 `deskmat_core::panel::centered` 决定）。
 const LABEL_X: i32 = 16;
 const CONTROL_X: i32 = 150;
 const STATUS_OFFSET_Y: i32 = 34;
@@ -317,6 +318,7 @@ struct PanelState {
     /// 控制台窗口当前是否可见（决定按钮文字是「打开」还是「隐藏」）。
     console_visible: bool,
     status_label: HWND,
+    /// 唤醒目标与 DPI 来源（主栏窗口）。**不是窗口 owner**：面板是独立顶层窗口。
     owner: HWND,
     pending: PendingSubmission,
     /// 待处理的权限撤销请求（plugin_id, capability）。
@@ -351,10 +353,13 @@ pub struct SettingsPanel {
 
 #[allow(unsafe_code)]
 impl SettingsPanel {
-    /// 创建隐藏的设置面板（不显示）。`owner` 为接收保存后唤醒消息的边栏窗口。
+    /// 创建隐藏的设置面板（不显示）。
     ///
-    /// `strings` 注入面板全部用户可见文案及读屏 / Tooltip 快捷键提示；`theme` 决定面板配色令牌；
-    /// 字体和所有间距按 `owner` 当前窗口 DPI 缩放。
+    /// `owner` 只承担两件事：取它的 DPI 来缩放字体与间距、保存后向它投递 `WM_NULL` 唤醒 UI 循环。
+    /// 面板本身是**独立顶层普通窗口**（无 owner、`WS_EX_APPWINDOW`、居中于工作区），
+    /// 因此不跟随主栏滑动、不置顶、也不影响其他软件的窗口位置。
+    ///
+    /// `strings` 注入面板全部用户可见文案及读屏 / Tooltip 快捷键提示；`theme` 决定面板配色令牌。
     ///
     /// # Errors
     ///
@@ -394,23 +399,25 @@ impl SettingsPanel {
             let outer_height = tokens.scale(OUTER_HEIGHT_BASE)
                 + fields.len() as i32 * tokens.scale(ROW_HEIGHT)
                 + permission_height;
-            let screen_width = GetSystemMetrics(SM_CXSCREEN);
-            let x = (screen_width - outer_width - tokens.scale(SCREEN_RIGHT_GAP))
-                .max(tokens.scale(SCREEN_LEFT_GAP));
-            let y = tokens.scale(WINDOW_TOP);
+            // 普通软件窗口的落点：居中于工作区，不贴主栏、不压屏幕边角。
+            // 几何决策在 core（`panel::centered`）里做，平台层只取工作区。
+            let bounds =
+                deskmat_core::panel::centered(outer_width, outer_height, crate::dpi::work_area()?);
             let title_wide = wide(&strings.title);
             let hwnd = crate::error::map_result(CreateWindowExW(
-                // 工具窗口样式：面板只在托盘 / 主栏右键唤起，不进任务栏、不参与 Alt+Tab。
+                // 普通应用窗口：独立顶层、进任务栏与 Alt+Tab，不再是主栏的附属工具窗口。
+                // 与主栏没有 owner 关系，所以不会跟着条体滑动、也不会永远压在别人之上。
                 // 不加 `WS_EX_NOACTIVATE`——面板要拿键盘焦点才能用 Tab / Enter / Esc。
-                WINDOW_EX_STYLE(windows::Win32::UI::WindowsAndMessaging::WS_EX_TOOLWINDOW.0),
+                WINDOW_EX_STYLE(windows::Win32::UI::WindowsAndMessaging::WS_EX_APPWINDOW.0),
                 PANEL_CLASS_NAME,
                 PCWSTR(title_wide.as_ptr()),
                 WS_POPUP | WS_CAPTION | WS_SYSMENU,
-                x,
-                y,
-                outer_width,
-                outer_height,
-                owner,
+                bounds.x,
+                bounds.y,
+                bounds.w,
+                bounds.h,
+                // 不传 owner：面板是独立界面，`owner` 句柄只用于取 DPI 与投递唤醒消息。
+                HWND::default(),
                 HMENU(std::ptr::null_mut()),
                 HINSTANCE::from(hinstance),
                 None,
@@ -2061,6 +2068,54 @@ mod tests {
             console_hide_button: "隐藏命令行".to_string(),
             console_tooltip: "按配置的命令行程序打开控制台，再点一次隐藏（不结束进程）".to_string(),
         }
+    }
+
+    #[test]
+    #[allow(unsafe_code)]
+    fn panel_is_standalone_window_centered_on_work_area() -> Result<()> {
+        use windows::Win32::UI::WindowsAndMessaging::{
+            GWLP_HWNDPARENT, GWL_EXSTYLE, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW,
+        };
+
+        let _guard = crate::UI_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let owner = Win32Window::create(
+            "设置面板独立窗口 Owner",
+            Rect::new(0, 0, 48, 100),
+            &Theme::DARK,
+        )?;
+        let strings = test_strings();
+        let panel = SettingsPanel::create(owner.hwnd(), &strings, &[], &[], &[], Theme::DARK)?;
+        let hwnd = panel.hwnd();
+        assert!(!hwnd.0.is_null());
+
+        // 无 owner：面板不会跟着主栏滑动，也不会被主栏永远抬高在别人之上。
+        let owner_handle = unsafe { GetWindowLongPtrW(hwnd, GWLP_HWNDPARENT) };
+        assert_eq!(owner_handle, 0, "设置面板不应挂在主栏窗口下");
+
+        // 普通应用窗口：进任务栏与 Alt+Tab，而不是不进任务栏的工具窗口。
+        let ex_style = unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) } as u32;
+        assert_ne!(ex_style & WS_EX_APPWINDOW.0, 0, "设置面板应为普通应用窗口");
+        assert_eq!(ex_style & WS_EX_TOOLWINDOW.0, 0, "设置面板不应是工具窗口");
+
+        // 居中于工作区（不是贴右缘压住别人的窗口）。
+        let mut rect = RECT::default();
+        crate::error::map_result(unsafe { GetWindowRect(hwnd, &mut rect) })?;
+        let work = crate::dpi::work_area()?;
+        let panel_cx = (rect.left + rect.right) / 2;
+        let panel_cy = (rect.top + rect.bottom) / 2;
+        let work_cx = work.x + work.w / 2;
+        let work_cy = work.y + work.h / 2;
+        assert!(
+            (panel_cx - work_cx).abs() <= 2,
+            "面板应横向居中于工作区：面板中心 {panel_cx}，工作区中心 {work_cx}"
+        );
+        assert!(
+            (panel_cy - work_cy).abs() <= 2,
+            "面板应纵向居中于工作区：面板中心 {panel_cy}，工作区中心 {work_cy}"
+        );
+        Ok(())
     }
 
     #[test]

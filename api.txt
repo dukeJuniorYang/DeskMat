@@ -968,6 +968,7 @@ pub fn deskmat_core::bus::EventPublisher::publish(&self, deskmat_core::bus::AppE
 pub fn deskmat_core::bus::EventSubscriber::try_recv(&mut self) -> core::option::Option<deskmat_core::bus::AppEvent>
 pub fn deskmat_core::bus::PluginActivated::new(impl core::convert::Into<alloc::string::String>) -> Self
 pub fn deskmat_core::bus::PluginPreviewRequested::new(impl core::convert::Into<alloc::string::String>) -> Self
+pub fn deskmat_core::centered(i32, i32, deskmat_core::types::Rect) -> deskmat_core::types::Rect
 pub fn deskmat_core::coalesce(&str, &[deskmat_core::notify::Notification]) -> core::option::Option<deskmat_core::notify::Notification>
 pub fn deskmat_core::config::ConfigChange::new(impl core::convert::Into<alloc::string::String>, core::option::Option<alloc::string::String>, core::option::Option<alloc::string::String>) -> Self
 pub fn deskmat_core::config::ConfigChange::new(impl core::convert::Into<alloc::string::String>, core::option::Option<alloc::string::String>, core::option::Option<alloc::string::String>) -> Self
@@ -1186,6 +1187,7 @@ pub fn deskmat_core::notify::Notification::new(&str, &str) -> deskmat_core::erro
 pub fn deskmat_core::notify::Notification::title(&self) -> &str
 pub fn deskmat_core::notify::Notification::title(&self) -> &str
 pub fn deskmat_core::notify::coalesce(&str, &[deskmat_core::notify::Notification]) -> core::option::Option<deskmat_core::notify::Notification>
+pub fn deskmat_core::panel::centered(i32, i32, deskmat_core::types::Rect) -> deskmat_core::types::Rect
 pub fn deskmat_core::permission::MemoryAuthorizer::authorize(&self, &str) -> deskmat_core::permission::PermissionDecision
 pub fn deskmat_core::permission::MemoryAuthorizer::authorize(&self, &str) -> deskmat_core::permission::PermissionDecision
 pub fn deskmat_core::permission::MemoryAuthorizer::authorize(&self, &str) -> deskmat_core::permission::PermissionDecision
@@ -1404,6 +1406,7 @@ pub mod deskmat_core::flyout
 pub mod deskmat_core::lifecycle
 pub mod deskmat_core::log
 pub mod deskmat_core::notify
+pub mod deskmat_core::panel
 pub mod deskmat_core::permission
 pub mod deskmat_core::plugin
 pub mod deskmat_core::request

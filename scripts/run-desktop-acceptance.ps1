@@ -1,4 +1,4 @@
-# 真机桌面验收入口：把 exe 图标资源、主栏几何、任务栏/多屏矩阵、读屏、自动隐藏、保留区稳定性、悬停浮层、托盘、插件通知、命令行按钮十套脚本串成一次运行。
+# 真机桌面验收入口：把 exe 图标资源、主栏几何、任务栏/多屏矩阵、读屏、自动隐藏、保留区稳定性、悬停浮层、托盘、插件通知、命令行按钮、界面布局口径十一套脚本串成一次运行。
 #
 # 这几项都要真的起进程、真的读屏幕、真的挪鼠标，CI 的无人会话跑不了，
 # 所以它们不进 `cargo xtask gate` 的默认步骤；本地提交前用
@@ -10,7 +10,7 @@
 # 无交互桌面时自动跳过（退出码 0），避免在 CI 上误判为失败。
 #
 # 用法：
-#   pwsh -NoProfile -File scripts/run-desktop-acceptance.ps1 [-Only icon,geometry,edges,a11y,autohide,reserve,flyout,tray,notify,console] [-Skip ...] [-Plugins 6]
+#   pwsh -NoProfile -File scripts/run-desktop-acceptance.ps1 [-Only icon,geometry,edges,a11y,autohide,reserve,flyout,tray,notify,console,panel] [-Skip ...] [-Plugins 6]
 
 [CmdletBinding()]
 param(
@@ -33,6 +33,7 @@ $stages = [ordered]@{
     tray     = 'run-tray-check.ps1'
     notify   = 'run-notify-check.ps1'
     console  = 'run-console-check.ps1'
+    panel    = 'run-panel-check.ps1'
 }
 
 # 无交互桌面（CI runner / 服务会话）：跑不了 GUI 验收，跳过而不是失败。
