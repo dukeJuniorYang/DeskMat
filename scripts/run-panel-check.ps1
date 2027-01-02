@@ -1,10 +1,11 @@
-# DeskMat 界面布局口径（L-1 / L-2 / L-3）真机验收脚本。
+# DeskMat 界面布局口径（L-1 / L-2 / L-3）+ 面板弹出淡入（U4）真机验收脚本。
 #
 # 三条口径要能各自被断言，而不是靠肉眼：
 #   L-1 主栏固定只在屏幕右侧，栏体右缘钉在屏幕右缘（与任务栏一致）；
 #   L-2 其它界面（设置面板）是普通软件界面：不改变工作区、不动别人窗口的矩形；
 #   L-3 每个界面独立：面板无 owner（不挂在主栏下）、是普通应用窗口（进任务栏 / Alt+Tab，
 #       不是 `WS_EX_TOOLWINDOW` 工具窗口）、居中于工作区。
+#   U4  面板弹出淡入：分层窗口整窗 alpha 从 0 逐帧升到 255，落定后必须完全不透明。
 #
 # 做法：以 `--no-appbar` 预览模式 + `--open-panel` 启动（不注册 AppBar 保留区，跑完不留空带；
 # 面板由自检参数直接打开，因为主栏右键已是弹菜单，模拟右键会卡在模态循环里）→ 自建一个
@@ -109,6 +110,18 @@ namespace DeskMatPanel
             RECT rect;
             SystemParametersInfoW(0x0030, 0, out rect, 0);
             return rect;
+        }
+
+        [DllImport("user32.dll")] public static extern bool GetLayeredWindowAttributes(
+            IntPtr hwnd, IntPtr pcrKey, out byte pbalpha, out uint pdwFlags);
+
+        /// <summary>读分层窗口的整窗不透明度；非分层窗口按「不透明」处理。</summary>
+        public static byte LayeredAlpha(IntPtr hwnd)
+        {
+            byte alpha;
+            uint flags;
+            if (!GetLayeredWindowAttributes(hwnd, IntPtr.Zero, out alpha, out flags)) { return 255; }
+            return alpha;
         }
 
         public static string Describe(IntPtr hwnd)
@@ -222,6 +235,16 @@ try {
         Ok     = ([Math]::Abs($panelCx - $workCx) -le 2) -and ([Math]::Abs($panelCy - $workCy) -le 2)
         Detail = "面板 {0}，中心 ({1},{2}) / 工作区中心 ({3},{4})" -f `
             ([DeskMatPanel.Native]::Describe($panel)), $panelCx, $panelCy, $workCx, $workCy
+    }
+
+    # ---- U4 弹出淡入 ------------------------------------------------------------
+    # 面板带 WS_EX_LAYERED 做整窗 alpha 淡入；等定时器走完（150ms + 余量）后必须
+    # 落到 alpha=255——停在半透明会让用户觉得界面「没画完」。
+    $alpha = [DeskMatPanel.Native]::LayeredAlpha($panel)
+    $checks += @{
+        Name   = 'U4 面板弹出淡入落定后完全不透明'
+        Ok     = ($alpha -eq 255)
+        Detail = "alpha=$alpha（淡入结束后应为 255）"
     }
 }
 finally {

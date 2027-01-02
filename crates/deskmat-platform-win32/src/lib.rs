@@ -42,6 +42,7 @@ pub mod error;
 pub mod flyout_window;
 mod icon;
 pub mod menu;
+mod motion;
 pub mod settings_panel;
 pub mod single_instance;
 pub mod theme;

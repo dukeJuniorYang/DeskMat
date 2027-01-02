@@ -57,6 +57,8 @@
 #[non_exhaustive] pub struct deskmat_core::skin::BarSkin
 #[non_exhaustive] pub struct deskmat_core::theme::Theme
 #[non_exhaustive] pub struct deskmat_core::types::Rect
+impl core::default::Default for deskmat_core::animation::HoverPill
+impl core::default::Default for deskmat_core::animation::HoverPill
 impl core::default::Default for deskmat_core::bus::EventBus
 impl core::default::Default for deskmat_core::console::ConsoleLaunch
 impl core::default::Default for deskmat_core::console::ConsoleLaunch
@@ -77,6 +79,10 @@ impl core::fmt::Debug for deskmat_core::startup::StartupOutcome
 impl core::fmt::Display for deskmat_core::plugin::SemVer
 impl core::str::traits::FromStr for deskmat_core::log::Level
 impl core::str::traits::FromStr for deskmat_core::log::Level
+impl deskmat_core::animation::Fade
+impl deskmat_core::animation::Fade
+impl deskmat_core::animation::HoverPill
+impl deskmat_core::animation::HoverPill
 impl deskmat_core::autohide::AutoHide
 impl deskmat_core::autohide::AutoHide
 impl deskmat_core::background::BackgroundCloseReport
@@ -214,15 +220,21 @@ pub const deskmat_core::BADGE_OVERFLOW_TEXT: &str
 pub const deskmat_core::DEFAULT_CONSOLE_ARGS: &str
 pub const deskmat_core::DEFAULT_CONSOLE_PROGRAM: &str
 pub const deskmat_core::FORWARD_TIMEOUT: core::time::Duration
+pub const deskmat_core::FRAME_MS: u32
 pub const deskmat_core::HIDE_DELAY_MS: u64
+pub const deskmat_core::HOVER_FADE_MS: u32
 pub const deskmat_core::NOTIFY_BODY_MAX_CHARS: usize
 pub const deskmat_core::NOTIFY_PENDING_MAX: usize
 pub const deskmat_core::NOTIFY_TITLE_MAX_CHARS: usize
+pub const deskmat_core::PANEL_POPUP_MS: u32
 pub const deskmat_core::REDACTED: &str
 pub const deskmat_core::SAFE_MODE_THRESHOLD: u32
 pub const deskmat_core::SHUTDOWN_ACTION_TIMEOUT: core::time::Duration
 pub const deskmat_core::STRIP_LOGICAL: i32
 pub const deskmat_core::TOOLTIP_MAX_CHARS: usize
+pub const deskmat_core::animation::FRAME_MS: u32
+pub const deskmat_core::animation::HOVER_FADE_MS: u32
+pub const deskmat_core::animation::PANEL_POPUP_MS: u32
 pub const deskmat_core::autohide::HIDE_DELAY_MS: u64
 pub const deskmat_core::autohide::STRIP_LOGICAL: i32
 pub const deskmat_core::background::BACKGROUND_COLLECT_BUDGET: core::time::Duration
@@ -840,6 +852,37 @@ pub fn deskmat_core::UiDispatcher::is_ui_thread(&self) -> bool
 pub fn deskmat_core::UiDispatcher::post(&self, deskmat_core::dispatch::UiJob) -> deskmat_core::error::Result<()>
 pub fn deskmat_core::UiHost::appbar_mut(&mut self, deskmat_core::dispatch::AppBarId) -> core::option::Option<&mut (dyn deskmat_core::appbar::AppBarHost + 'static)>
 pub fn deskmat_core::UiHost::surface_mut(&mut self, deskmat_core::dispatch::SurfaceId) -> core::option::Option<&mut (dyn deskmat_core::surface::Surface + 'static)>
+pub fn deskmat_core::alpha_u8(f32) -> u8
+pub fn deskmat_core::animation::Fade::between(f32, f32, u32) -> Self
+pub fn deskmat_core::animation::Fade::between(f32, f32, u32) -> Self
+pub fn deskmat_core::animation::Fade::is_running(&self) -> bool
+pub fn deskmat_core::animation::Fade::is_running(&self) -> bool
+pub fn deskmat_core::animation::Fade::settled(f32) -> Self
+pub fn deskmat_core::animation::Fade::settled(f32) -> Self
+pub fn deskmat_core::animation::Fade::target(&self) -> f32
+pub fn deskmat_core::animation::Fade::target(&self) -> f32
+pub fn deskmat_core::animation::Fade::tick(&mut self, u32) -> bool
+pub fn deskmat_core::animation::Fade::tick(&mut self, u32) -> bool
+pub fn deskmat_core::animation::Fade::value(&self) -> f32
+pub fn deskmat_core::animation::Fade::value(&self) -> f32
+pub fn deskmat_core::animation::HoverPill::alpha(&self, usize) -> f32
+pub fn deskmat_core::animation::HoverPill::alpha(&self, usize) -> f32
+pub fn deskmat_core::animation::HoverPill::default() -> Self
+pub fn deskmat_core::animation::HoverPill::default() -> Self
+pub fn deskmat_core::animation::HoverPill::hover(&mut self, core::option::Option<usize>, u32)
+pub fn deskmat_core::animation::HoverPill::hover(&mut self, core::option::Option<usize>, u32)
+pub fn deskmat_core::animation::HoverPill::is_running(&self) -> bool
+pub fn deskmat_core::animation::HoverPill::is_running(&self) -> bool
+pub fn deskmat_core::animation::HoverPill::new() -> Self
+pub fn deskmat_core::animation::HoverPill::new() -> Self
+pub fn deskmat_core::animation::HoverPill::settle(&mut self)
+pub fn deskmat_core::animation::HoverPill::settle(&mut self)
+pub fn deskmat_core::animation::HoverPill::tick(&mut self, u32) -> bool
+pub fn deskmat_core::animation::HoverPill::tick(&mut self, u32) -> bool
+pub fn deskmat_core::animation::alpha_u8(f32) -> u8
+pub fn deskmat_core::animation::ease_out(f32) -> f32
+pub fn deskmat_core::animation::lerp(f32, f32, f32) -> f32
+pub fn deskmat_core::animation::progress(u32, u32) -> f32
 pub fn deskmat_core::appbar::AppBarHost::is_registered(&self) -> bool
 pub fn deskmat_core::appbar::AppBarHost::register(&mut self, deskmat_core::types::Edge, i32) -> deskmat_core::error::Result<()>
 pub fn deskmat_core::appbar::AppBarHost::set_auto_hide(&mut self, bool) -> deskmat_core::error::Result<()>
@@ -1146,6 +1189,7 @@ pub fn deskmat_core::dispatch::UiDispatcher::is_ui_thread(&self) -> bool
 pub fn deskmat_core::dispatch::UiDispatcher::post(&self, deskmat_core::dispatch::UiJob) -> deskmat_core::error::Result<()>
 pub fn deskmat_core::dispatch::UiHost::appbar_mut(&mut self, deskmat_core::dispatch::AppBarId) -> core::option::Option<&mut (dyn deskmat_core::appbar::AppBarHost + 'static)>
 pub fn deskmat_core::dispatch::UiHost::surface_mut(&mut self, deskmat_core::dispatch::SurfaceId) -> core::option::Option<&mut (dyn deskmat_core::surface::Surface + 'static)>
+pub fn deskmat_core::ease_out(f32) -> f32
 pub fn deskmat_core::edge_strip(deskmat_core::types::Edge, i32, deskmat_core::types::Rect) -> deskmat_core::types::Rect
 pub fn deskmat_core::flyout::FlyoutContent::from_item(&deskmat_core::bar::BarItem) -> core::option::Option<Self>
 pub fn deskmat_core::flyout::FlyoutContent::from_item(&deskmat_core::bar::BarItem) -> core::option::Option<Self>
@@ -1165,6 +1209,7 @@ pub fn deskmat_core::flyout::bounds(deskmat_core::types::Rect, i32, i32, deskmat
 pub fn deskmat_core::flyout_bounds(deskmat_core::types::Rect, i32, i32, deskmat_core::types::Rect) -> deskmat_core::types::Rect
 pub fn deskmat_core::format_badge(u32) -> core::option::Option<alloc::string::String>
 pub fn deskmat_core::is_sensitive_key(&str) -> bool
+pub fn deskmat_core::lerp(f32, f32, f32) -> f32
 pub fn deskmat_core::lifecycle::AppState::as_str(self) -> &'static str
 pub fn deskmat_core::lifecycle::AppState::as_str(self) -> &'static str
 pub fn deskmat_core::lifecycle::AppState::can_transition(self, deskmat_core::lifecycle::AppState) -> bool
@@ -1311,6 +1356,7 @@ pub fn deskmat_core::plugin::StorageNamespace::scoped_key(&self, &str) -> alloc:
 pub fn deskmat_core::plugin::StorageWriteDecision::allowed(self) -> bool
 pub fn deskmat_core::plugin::check_storage_quota(u64, u64, u64) -> deskmat_core::plugin::StorageWriteDecision
 pub fn deskmat_core::plugin::compatibility(&deskmat_core::plugin::SemVer, &deskmat_core::plugin::Manifest) -> deskmat_core::plugin::CompatibilityStatus
+pub fn deskmat_core::progress(u32, u32) -> f32
 pub fn deskmat_core::render_tooltip(&str, usize, usize) -> alloc::string::String
 pub fn deskmat_core::request::Request<Req, Resp>::new(deskmat_core::request::RequestId, core::time::Duration, Req) -> Self
 pub fn deskmat_core::request::Request<Req, Resp>::new(deskmat_core::request::RequestId, core::time::Duration, Req) -> Self
@@ -1420,6 +1466,7 @@ pub fn deskmat_core::types::Rect::area(&self) -> i64
 pub fn deskmat_core::types::Rect::new(i32, i32, i32, i32) -> Self
 pub fn deskmat_core::types::Rect::new(i32, i32, i32, i32) -> Self
 pub mod deskmat_core
+pub mod deskmat_core::animation
 pub mod deskmat_core::appbar
 pub mod deskmat_core::autohide
 pub mod deskmat_core::backdrop
@@ -1463,6 +1510,8 @@ pub struct deskmat_core::ConsoleLaunch
 pub struct deskmat_core::CrashRecord
 pub struct deskmat_core::CrashTracker
 pub struct deskmat_core::DiagnosticSnapshot
+pub struct deskmat_core::Fade
+pub struct deskmat_core::HoverPill
 pub struct deskmat_core::LevelFilter
 pub struct deskmat_core::LoadedPlugin
 pub struct deskmat_core::LogExcerpt
@@ -1492,6 +1541,8 @@ pub struct deskmat_core::TrayLabels
 pub struct deskmat_core::TrayMenu
 pub struct deskmat_core::ValidatingConfigStore<S>
 pub struct deskmat_core::VersionedConfig
+pub struct deskmat_core::animation::Fade
+pub struct deskmat_core::animation::HoverPill
 pub struct deskmat_core::background::BackgroundCloseReport
 pub struct deskmat_core::background::BackgroundRecord
 pub struct deskmat_core::background::CancellationToken

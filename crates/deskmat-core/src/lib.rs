@@ -17,6 +17,7 @@
 //! |---|---|
 //! | [`error`] | 统一错误类型 |
 //! | [`types`] | 跨模块共享的值对象 |
+//! | [`animation`] | 过渡动效：缓动、帧进度与交叉淡入淡出 |
 //! | [`appbar`] | 桌面边缘占位（AppBar） |
 //! | [`bar`] | 主栏图标列的视图模型与纯布局 |
 //! | [`badge`] | 徽标数字与进度条的格式化与纯几何 |
@@ -48,6 +49,7 @@
 //! 它们代表只属于 UI 线程的对象。跨线程访问必须经 [`dispatch::SurfaceHandle`] /
 //! [`dispatch::AppBarHandle`] 投递，详见 [`dispatch`] 模块文档。
 
+pub mod animation;
 pub mod appbar;
 pub mod autohide;
 pub mod backdrop;
@@ -83,6 +85,9 @@ pub mod types;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
 
+pub use animation::{
+    alpha_u8, ease_out, lerp, progress, Fade, HoverPill, FRAME_MS, HOVER_FADE_MS, PANEL_POPUP_MS,
+};
 pub use autohide::{AutoHide, AutoHidePhase, HIDE_DELAY_MS, STRIP_LOGICAL};
 pub use backdrop::{box_blur, tint};
 pub use background::{

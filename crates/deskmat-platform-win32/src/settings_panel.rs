@@ -12,10 +12,12 @@
 //! 居中于工作区、不置顶。因此它不跟随主栏滑动、不占据保留区、也不改变其他软件窗口的位置
 //! 或遮挡关系；主栏句柄只用来取 DPI 和投递唤醒消息。
 
+use deskmat_core::animation::{alpha_u8, Fade, FRAME_MS, PANEL_POPUP_MS};
 use deskmat_core::error::{Error, Result};
 use deskmat_core::theme::Theme;
 use deskmat_core::types::ThemeMode;
 use std::ffi::c_void;
+use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, Mutex};
 use windows::core::{w, PCWSTR, PWSTR};
 use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, RECT, TRUE, WPARAM};
@@ -45,15 +47,16 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 use windows::Win32::UI::WindowsAndMessaging::{
     CallWindowProcW, CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, GetParent,
     GetWindowLongPtrW, GetWindowRect, GetWindowTextLengthW, GetWindowTextW, IsChild, IsZoomed,
-    LoadCursorW, MoveWindow, PostMessageW, RegisterClassExW, SendMessageW, SetForegroundWindow,
-    SetWindowLongPtrW, SetWindowTextW, ShowWindow, BM_GETCHECK, BM_SETCHECK, BS_AUTOCHECKBOX,
-    BS_PUSHBUTTON, CBS_DROPDOWNLIST, CB_ADDSTRING, CB_GETCURSEL, CB_GETDROPPEDSTATE,
-    CB_RESETCONTENT, CB_SETCURSEL, ES_AUTOHSCROLL, GWLP_USERDATA, GWLP_WNDPROC, HMENU, IDC_ARROW,
-    MSG, OBJID_CLIENT, SW_HIDE, SW_SHOW, WINDOW_EX_STYLE, WINDOW_STYLE, WM_CLOSE, WM_COMMAND,
-    WM_CTLCOLORBTN, WM_CTLCOLOREDIT, WM_CTLCOLORLISTBOX, WM_CTLCOLORSTATIC, WM_DPICHANGED,
-    WM_ERASEBKGND, WM_KEYDOWN, WM_MOUSEMOVE, WM_NCDESTROY, WM_NULL, WM_PAINT, WM_SETFONT, WM_SIZE,
-    WNDCLASSEXW, WNDPROC, WS_BORDER, WS_CAPTION, WS_CHILD, WS_POPUP, WS_SYSMENU, WS_TABSTOP,
-    WS_VISIBLE, WS_VSCROLL,
+    KillTimer, LoadCursorW, MoveWindow, PostMessageW, RegisterClassExW, SendMessageW,
+    SetForegroundWindow, SetLayeredWindowAttributes, SetTimer, SetWindowLongPtrW, SetWindowTextW,
+    ShowWindow, BM_GETCHECK, BM_SETCHECK, BS_AUTOCHECKBOX, BS_PUSHBUTTON, CBS_DROPDOWNLIST,
+    CB_ADDSTRING, CB_GETCURSEL, CB_GETDROPPEDSTATE, CB_RESETCONTENT, CB_SETCURSEL, ES_AUTOHSCROLL,
+    GWLP_USERDATA, GWLP_WNDPROC, HMENU, IDC_ARROW, LWA_ALPHA, MSG, OBJID_CLIENT, SW_HIDE, SW_SHOW,
+    WINDOW_EX_STYLE, WINDOW_STYLE, WM_CLOSE, WM_COMMAND, WM_CTLCOLORBTN, WM_CTLCOLOREDIT,
+    WM_CTLCOLORLISTBOX, WM_CTLCOLORSTATIC, WM_DPICHANGED, WM_ERASEBKGND, WM_KEYDOWN, WM_MOUSEMOVE,
+    WM_NCDESTROY, WM_NULL, WM_PAINT, WM_SETFONT, WM_SIZE, WM_TIMER, WNDCLASSEXW, WNDPROC,
+    WS_BORDER, WS_CAPTION, WS_CHILD, WS_EX_LAYERED, WS_POPUP, WS_SYSMENU, WS_TABSTOP, WS_VISIBLE,
+    WS_VSCROLL,
 };
 
 /// 设置面板窗口类名。
@@ -105,16 +108,13 @@ const TOOLTIP_MAX_WIDTH: i32 = 320;
 // 浮窗圆角半径（96 DPI 基准，随 DPI 缩放）；最大化/全屏时复位为直角。
 const CORNER_RADIUS: i32 = 8;
 
-// 过渡动效时长令牌（毫秒，对齐 Win11 平滑过渡观感）。
-//
-// 当前消息循环尚未接入帧定时器，悬停背景与面板弹出为即时切换；下列时长先作为
-// 设计令牌沉淀，待后续接入动画帧循环后按令牌播放淡入 / 弹出渐变，不在此阶段空转。
-/// 控件悬停态背景淡入时长。
-#[allow(dead_code)]
-const HOVER_FADE_MS: u32 = 120;
-/// 设置面板弹出 / 收起过渡时长。
-#[allow(dead_code)]
-const PANEL_POPUP_MS: u32 = 150;
+// 过渡动效的时长令牌已迁到 `deskmat_core::animation`（`HOVER_FADE_MS` / `PANEL_POPUP_MS`），
+// 平台层不再各留一份：悬停胶囊与面板弹出用同一套曲线与时长的口径。
+
+/// 设置面板弹出淡入的帧定时器（16ms ≈ 60fps）。
+///
+/// 只在淡入进行中挂表，到终点即停；面板静止时没有任何定时器唤醒。
+const TIMER_PANEL_POPUP: usize = 1;
 
 /// 设置字段的控件类型。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -356,6 +356,15 @@ struct PanelState {
     permission_title: HWND,
     permission_empty: HWND,
     permission_rows: Vec<PermissionRow>,
+    /// 弹出淡入的过渡（0 → 1 的窗口不透明度）。
+    ///
+    /// 窗口带 `WS_EX_LAYERED`，每帧用 `SetLayeredWindowAttributes` 写整窗 alpha：
+    /// 子控件照常绘制，只是整窗被合成器按当前 alpha 混到桌面上。
+    popup: Fade,
+    /// 上一动画帧的时间戳（`GetTickCount64`，0 = 未起帧），用来算真实帧间隔。
+    popup_frame_ms: AtomicU64,
+    /// 系统「显示动画」开关；关掉时淡入时长取 0，面板直接到位。
+    animations: bool,
 }
 
 /// 原生设置面板句柄。**只能在创建它的 UI 线程上使用。**
@@ -423,7 +432,10 @@ impl SettingsPanel {
                 // 普通应用窗口：独立顶层、进任务栏与 Alt+Tab，不再是主栏的附属工具窗口。
                 // 与主栏没有 owner 关系，所以不会跟着条体滑动、也不会永远压在别人之上。
                 // 不加 `WS_EX_NOACTIVATE`——面板要拿键盘焦点才能用 Tab / Enter / Esc。
-                WINDOW_EX_STYLE(windows::Win32::UI::WindowsAndMessaging::WS_EX_APPWINDOW.0),
+                // `WS_EX_LAYERED` 只为弹出淡入服务：整窗 alpha 逐帧推进，子控件绘制路径不变。
+                WINDOW_EX_STYLE(
+                    windows::Win32::UI::WindowsAndMessaging::WS_EX_APPWINDOW.0 | WS_EX_LAYERED.0,
+                ),
                 PANEL_CLASS_NAME,
                 PCWSTR(title_wide.as_ptr()),
                 WS_POPUP | WS_CAPTION | WS_SYSMENU,
@@ -818,6 +830,10 @@ impl SettingsPanel {
                 permission_title,
                 permission_empty,
                 permission_rows,
+                // 创建时是隐藏的：过渡停在「全透明」，首次 show 时从 0 起步。
+                popup: Fade::settled(0.0),
+                popup_frame_ms: AtomicU64::new(0),
+                animations: crate::motion::animations_enabled(),
             }));
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, state as isize);
             // 初始浮动尺寸挂圆角区域；最大化/全屏时由 WM_SIZE 复位为直角。
@@ -837,9 +853,13 @@ impl SettingsPanel {
     }
 
     /// 显示设置面板、尝试置于前台，并把键盘焦点落到第一个字段。
+    ///
+    /// 弹出带 [`PANEL_POPUP_MS`] 的淡入：先写 alpha=0 再 `ShowWindow`，避免出现
+    /// 「先闪一帧满色再渐变」；随后挂帧定时器逐帧推进。系统关掉动画时直接到位。
     pub fn show(&self) {
         // SAFETY: hwnd 由本结构持有且仍在有效期内，仅在 UI 线程调用。
         unsafe {
+            let _ = SetLayeredWindowAttributes(self.hwnd, COLORREF(0), 0, LWA_ALPHA);
             let _ = ShowWindow(self.hwnd, SW_SHOW);
             let _ = SetForegroundWindow(self.hwnd);
             let state = GetWindowLongPtrW(self.hwnd, GWLP_USERDATA) as *mut PanelState;
@@ -849,6 +869,7 @@ impl SettingsPanel {
                     .first()
                     .map_or((*state).save_button, |field| field.control);
                 let _ = SetFocus(target);
+                start_panel_popup(self.hwnd, &mut *state);
             }
         }
     }
@@ -857,6 +878,12 @@ impl SettingsPanel {
     pub fn hide(&self) {
         // SAFETY: hwnd 有效且仅在 UI 线程调用。
         unsafe {
+            let _ = KillTimer(self.hwnd, TIMER_PANEL_POPUP);
+            let state = GetWindowLongPtrW(self.hwnd, GWLP_USERDATA) as *mut PanelState;
+            if !state.is_null() {
+                // 隐藏时把过渡推开：下次 show 从 0 重新起步，不会停在上一轮的中途。
+                stop_panel_popup(&mut *state);
+            }
             let _ = ShowWindow(self.hwnd, SW_HIDE);
         }
     }
@@ -892,6 +919,7 @@ impl SettingsPanel {
                     }
                     // Esc 与窗口关闭等价：丢弃未提交的编辑，下次打开是全新一份。
                     discard_transient(state_ref);
+                    let _ = KillTimer(self.hwnd, TIMER_PANEL_POPUP);
                     let _ = ShowWindow(self.hwnd, SW_HIDE);
                     true
                 }
@@ -1387,6 +1415,33 @@ unsafe extern "system" fn save_button_subclass_proc(
     }
 }
 
+/// 起一次面板弹出淡入：过渡从 0 走到 1，并按需挂帧定时器。
+///
+/// 时长取 [`PANEL_POPUP_MS`]；系统关掉动画时为 0，`Fade` 立即到位、定时器根本不会挂。
+#[allow(unsafe_code)]
+unsafe fn start_panel_popup(hwnd: HWND, state: &mut PanelState) {
+    let duration = if state.animations { PANEL_POPUP_MS } else { 0 };
+    state.popup = Fade::between(0.0, 1.0, duration);
+    state
+        .popup_frame_ms
+        .store(0, std::sync::atomic::Ordering::Release);
+    if state.popup.is_running() {
+        let _ = SetTimer(hwnd, TIMER_PANEL_POPUP, FRAME_MS, None);
+    } else {
+        // 关闭动画：一次写到位，别让窗口停在半透明。
+        let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), u8::MAX, LWA_ALPHA);
+    }
+}
+
+/// 收掉面板弹出淡入：摘定时器、过渡复位到全透明（下次 show 重新起步）。
+#[allow(unsafe_code)]
+unsafe fn stop_panel_popup(state: &mut PanelState) {
+    state.popup = Fade::settled(0.0);
+    state
+        .popup_frame_ms
+        .store(0, std::sync::atomic::Ordering::Release);
+}
+
 #[allow(unsafe_code)]
 unsafe fn create_control(
     hinstance: HINSTANCE,
@@ -1838,6 +1893,19 @@ unsafe extern "system" fn panel_wndproc(
             }
             LRESULT(0)
         }
+        WM_TIMER if !state.is_null() && wparam.0 == TIMER_PANEL_POPUP => {
+            // 弹出淡入：按真实帧间隔推进整窗 alpha，到终点摘表并落定不透明。
+            let state_ref = &mut *state;
+            let delta = crate::motion::frame_elapsed_ms(&state_ref.popup_frame_ms);
+            let running = state_ref.popup.tick(delta);
+            let alpha = alpha_u8(state_ref.popup.value());
+            let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), alpha, LWA_ALPHA);
+            if !running {
+                let _ = KillTimer(hwnd, TIMER_PANEL_POPUP);
+                let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), u8::MAX, LWA_ALPHA);
+            }
+            LRESULT(0)
+        }
         WM_DPICHANGED => {
             if !state.is_null() {
                 let new_dpi = (wparam.0 & 0xFFFF) as u32;
@@ -1892,7 +1960,9 @@ unsafe extern "system" fn panel_wndproc(
             // 持久值，用户视角等价于「每次都是全新一份」。
             if !state.is_null() {
                 discard_transient(&*state);
+                stop_panel_popup(&mut *state);
             }
+            let _ = KillTimer(hwnd, TIMER_PANEL_POPUP);
             let _ = ShowWindow(hwnd, SW_HIDE);
             LRESULT(0)
         }
@@ -2138,6 +2208,76 @@ mod tests {
             (panel_cy - work_cy).abs() <= 2,
             "面板应纵向居中于工作区：面板中心 {panel_cy}，工作区中心 {work_cy}"
         );
+        Ok(())
+    }
+
+    #[test]
+    #[allow(unsafe_code)]
+    fn panel_pops_in_with_frame_by_frame_alpha() -> Result<()> {
+        use windows::Win32::UI::WindowsAndMessaging::{
+            GetLayeredWindowAttributes, GWL_EXSTYLE, WS_EX_LAYERED,
+        };
+
+        let _guard = crate::UI_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let owner =
+            Win32Window::create("面板淡入测试 Owner", Rect::new(0, 0, 48, 100), &Theme::DARK)?;
+        let strings = test_strings();
+        let panel = SettingsPanel::create(owner.hwnd(), &strings, &[], &[], &[], Theme::DARK)?;
+        let hwnd = panel.hwnd();
+
+        // 淡入靠分层窗口的整窗 alpha，先确认窗口确实是 layered。
+        let ex_style = unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) } as u32;
+        assert_ne!(ex_style & WS_EX_LAYERED.0, 0, "弹出淡入需要 WS_EX_LAYERED");
+
+        let read_alpha = || -> u8 {
+            let mut alpha: u8 = 255;
+            let mut flags =
+                windows::Win32::UI::WindowsAndMessaging::LAYERED_WINDOW_ATTRIBUTES_FLAGS(0);
+            let _ = unsafe {
+                GetLayeredWindowAttributes(hwnd, None, Some(&mut alpha), Some(&mut flags))
+            };
+            alpha
+        };
+        let animated = unsafe {
+            let state = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut PanelState;
+            !state.is_null() && (*state).animations
+        };
+
+        panel.show();
+        let first = read_alpha();
+        if animated {
+            assert_eq!(first, 0, "淡入首帧必须全透明（不能先闪一帧满色）");
+            // 手动喂 WM_TIMER 逐帧推进；帧间隔取自真实时间，所以每帧之间要真等一会儿。
+            let mut last = first;
+            let mut risen = false;
+            for _ in 0..24 {
+                std::thread::sleep(std::time::Duration::from_millis(17));
+                unsafe {
+                    windows::Win32::UI::WindowsAndMessaging::SendMessageW(
+                        hwnd,
+                        WM_TIMER,
+                        WPARAM(TIMER_PANEL_POPUP),
+                        LPARAM(0),
+                    );
+                }
+                let now = read_alpha();
+                if now > last {
+                    risen = true;
+                }
+                assert!(now >= last, "alpha 必须单调上升：{last} → {now}");
+                last = now;
+                if now == u8::MAX {
+                    break;
+                }
+            }
+            assert!(risen, "淡入过程中 alpha 应有中间帧");
+            assert_eq!(last, u8::MAX, "淡入结束应落到完全不透明");
+        } else {
+            assert_eq!(first, u8::MAX, "关闭系统动画时应一步到位");
+        }
+        panel.hide();
         Ok(())
     }
 
@@ -2405,9 +2545,8 @@ mod tests {
         assert_eq!(dark.hover.0, 0x002D_2D2D, "深色 hover 应为 #2D2D2D");
         assert_eq!(contrast.hover.0, 0x001A_1A1A, "高对比 hover 应为 #1A1A1A");
 
-        // 预留动效时长：对齐 Win11 平滑过渡，落在短促区间内，待帧循环接入后播放。
-        assert!((0..=500).contains(&HOVER_FADE_MS));
-        assert!((0..=500).contains(&PANEL_POPUP_MS));
+        // 动效时长令牌由 `deskmat_core::animation` 统一持有（那边有范围与单调性测试），
+        // 面板只消费它，不再在本文件里重复断言。
     }
 
     #[test]

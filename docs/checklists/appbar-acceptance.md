@@ -351,3 +351,26 @@ pwsh scripts/run-appbar-acceptance.ps1 -Capture
 - `WindowEvent::SettingsRequested` 已删除（无生产方），改用 `WindowEvent::MenuCommand(TrayCommand)`；仓内引用全部更新，未留死变体。
 
 
+
+### 2027-01-02 · 悬停胶囊与面板弹出动画（U4，同机 150%）
+
+口径（`docs/roadmap-2027-01-01.md` §1.1 决策 D-5）：时长与曲线统一在 `core::animation`，
+平台层只负责「喂真实帧间隔」和「把进度落成像素或整窗不透明度」。
+
+| 动效 | 时长 | 驱动 | 落地方式 |
+| --- | --- | --- | --- |
+| 悬停胶囊 | `HOVER_FADE_MS` 120ms | `TIMER_HOVER`（16ms，仅过渡中挂表） | 客户区自绘：胶囊色按 `blend_onto(surface, hover, alpha)` 折成实色；相邻格**交叉过渡**（旧格淡出 + 新格淡入） |
+| 面板弹出 | `PANEL_POPUP_MS` 150ms | `TIMER_PANEL_POPUP`（16ms） | `WS_EX_LAYERED` + 逐帧 `SetLayeredWindowAttributes`（整窗 alpha 0→255），到终点落定 255 |
+
+三条实现约定，后续改这块别踩：
+
+1. **只在过渡进行中挂定时器**，走完立刻 `KillTimer`。静止的主栏与面板不产生任何定时器唤醒（否则 16ms 一次的 `WM_TIMER` 会让空闲 CPU 常驻）。
+2. **帧间隔取真实时间差**（`GetTickCount64` 差值），不是固定 16ms。系统合并定时器时动画总时长不变；首帧基准为 0 时按一帧标称时长补，避免把过渡一步跳完。
+3. **系统关掉「显示动画」时时长传 0**（`SPI_GETCLIENTAREAANIMATION`）：`Fade` 立即到位，连定时器都不挂。这是无障碍口径，不是可选优化。
+
+验收：
+
+- 单测：core 9 条（缓动曲线、进度端点与单调、时长 0 立即到位、`Fade` 8 帧走完 120ms、胶囊进场/离场/相邻格交叉/同格不重启、`lerp` 夹紧）；platform 2 条——`painted_bar_fades_hover_pill_in_from_bare_surface`（像素级三段：首帧=栏体本色 → 中段半色 → 终点=胶囊实色）、`panel_pops_in_with_frame_by_frame_alpha`（`GetLayeredWindowAttributes` 逐帧读 alpha，断言单调升到 255）。
+- 真机：`pwsh -NoProfile -File scripts\run-panel-check.ps1` **8/8 PASS**（较上一版新增「U4 面板弹出淡入落定后完全不透明」）。本机数据：面板 `(532,252) 440x450`、`ex=0xC0100`（APPWINDOW + **LAYERED**）、淡入结束后 `alpha=255`、工作区 `0,0 1504x955` 前后不变。
+- 改动波及的旧断言：`painted_bar_draws_hover_pill_*` 与 `painted_bar_greys_out_disabled_item_and_skips_hover` 原来直接断言「悬停即画满」，现在悬停首帧是全透明的，故改为显式落定胶囊状态再断言像素——这两条测的是**最终观感**，淡入过程由新测试单独覆盖。
+- 撤掉平台层那两个 `#[allow(dead_code)]` 时长常量：令牌只有一份，在 `core::animation`。

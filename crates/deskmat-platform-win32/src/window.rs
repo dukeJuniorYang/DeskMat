@@ -2,12 +2,13 @@
 //!
 //! 对应 [`deskmat_core::surface::Surface`]。
 
+use deskmat_core::animation::{alpha_u8, HoverPill, FRAME_MS, HOVER_FADE_MS};
 use deskmat_core::autohide::{AutoHide, AutoHidePhase, HIDE_DELAY_MS};
 use deskmat_core::badge::{format_badge, BadgeMetrics, Progress};
 use deskmat_core::bar::{BarItem, BarLayout, BarMetrics, BarTile};
 use deskmat_core::error::{Error, Result};
 use deskmat_core::flyout::FlyoutContent;
-use deskmat_core::skin::BarSkin;
+use deskmat_core::skin::{blend_onto, BarSkin};
 use deskmat_core::surface::Surface;
 use deskmat_core::theme::Theme;
 use deskmat_core::types::Rect;
@@ -66,6 +67,11 @@ const TIMER_FLYOUT: usize = 3;
 /// 悬停浮层的显示延迟（毫秒）。
 const FLYOUT_DELAY_MS: u32 = 350;
 
+/// 悬停胶囊淡入淡出的帧定时器（16ms ≈ 60fps）。
+///
+/// 只在过渡进行中挂表，走完即停：静止时的主栏不产生任何定时器唤醒。
+const TIMER_HOVER: usize = 4;
+
 /// 浮层状态码：已安排延迟显示（悬停在插件项上）。
 const FLYOUT_SCHEDULED: i32 = 1;
 /// 浮层状态码：当前悬停位置不是插件项（或没有悬停）。
@@ -109,6 +115,8 @@ struct BarTokens {
     foreground: COLORREF,
     /// 悬停胶囊（已叠成实色）。
     hover: COLORREF,
+    /// 同一悬停色的 `0xRRGGBB` 形式：过渡帧要按 RGBA 混色，需要非 COLORREF 的值。
+    hover_rgb: u32,
     /// 按下胶囊（已叠成实色）。
     pressed: COLORREF,
     /// 运行指示条：运行中但不在前台。
@@ -130,6 +138,7 @@ impl BarTokens {
             surface_rgb: skin.surface,
             foreground: rgb(skin.foreground),
             hover: rgb(skin.hover_solid()),
+            hover_rgb: skin.hover_solid(),
             pressed: rgb(skin.pressed_solid()),
             indicator: rgb(skin.indicator),
             indicator_active: rgb(skin.indicator_active),
@@ -151,6 +160,41 @@ impl BarTokens {
 /// 把 `0xRRGGBB` 转为 GDI `COLORREF`（`0x00BBGGRR`）。
 fn rgb(rgb: u32) -> COLORREF {
     COLORREF(((rgb & 0xFF) << 16) | (rgb & 0xFF00) | ((rgb >> 16) & 0xFF))
+}
+
+/// 某一格此刻应填的悬停胶囊颜色。
+///
+/// GDI 不吃 alpha，所以「过渡到一半」按 [`blend_onto`] 预先折成实色再填充——
+/// 与禁用图标灰化同一套口径。返回 `None` 表示这一格此刻完全透明，连圆角区域
+/// 都不用建（省掉每帧一次 `CreateRoundRectRgn`）。
+#[allow(unsafe_code)]
+unsafe fn hover_pill_color(
+    state: *mut WindowProcState,
+    slot: usize,
+    tokens: &BarTokens,
+) -> Option<COLORREF> {
+    if state.is_null() {
+        return None;
+    }
+    // 锁序恒为「先 bar 后 pill」：调用方已持有 bar 锁，这里不再反向去拿别的锁。
+    let alpha = {
+        let pill = (*state)
+            .hover_pill
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        pill.alpha(slot)
+    };
+    if alpha <= 0.0 {
+        return None;
+    }
+    if alpha >= 1.0 {
+        return Some(tokens.hover);
+    }
+    Some(rgb(blend_onto(
+        tokens.surface_rgb,
+        tokens.hover_rgb,
+        alpha_u8(alpha),
+    )))
 }
 
 /// 抓一次栏体背后的屏幕像素并压色，作为栏体底色。
@@ -327,6 +371,14 @@ struct WindowProcState {
     ///
     /// 与托盘共用同一份菜单契约（[`deskmat_core::tray::menu_items`]），右键时现算菜单项。
     menu: Mutex<deskmat_core::tray::TrayMenu>,
+    /// 悬停胶囊的交叉过渡状态（旧格淡出 + 新格淡入）。
+    ///
+    /// 指针位置仍是 [`BarState::hover`]（命中判定只有一份），这里只负责「画多浓」。
+    hover_pill: Mutex<HoverPill>,
+    /// 上一动画帧的时间戳（`GetTickCount64`，0 = 未起帧），用来算真实帧间隔。
+    hover_frame_ms: AtomicU64,
+    /// 系统「显示动画」开关；关掉时过渡时长取 0，立即到位。
+    animations: AtomicBool,
 }
 
 /// Win32 窗口实现。
@@ -412,6 +464,9 @@ impl Win32Window {
                 flyout_status: AtomicI32::new(0),
                 a11y_announces: AtomicU64::new(0),
                 menu: Mutex::new(deskmat_core::tray::TrayMenu::default()),
+                hover_pill: Mutex::new(HoverPill::new()),
+                hover_frame_ms: AtomicU64::new(0),
+                animations: AtomicBool::new(crate::motion::animations_enabled()),
             }));
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, state as isize);
             Ok((
@@ -573,7 +628,7 @@ impl Win32Window {
                 .collect()
         };
         // SAFETY: 同上；只改写状态并释放锁。
-        let announce = unsafe {
+        let (announce, lost_hover) = unsafe {
             let mut bar = (*state)
                 .bar
                 .lock()
@@ -583,20 +638,26 @@ impl Win32Window {
             // 名称与状态都没变就不必重播读屏（角标/进度更新走这条高频路径）。
             let announce = bar.a11y_signature != Some(signature);
             let slots = layout.page_tiles(page).len();
+            let mut lost_hover = false;
             bar.items = items.to_vec();
             bar.icons = icons;
             bar.page = page;
             bar.a11y_signature = Some(signature);
             if bar.hover.is_some_and(|slot| slot >= slots) {
                 bar.hover = None;
+                lost_hover = true;
             }
             if bar.focus.is_some_and(|slot| slot >= slots) {
                 bar.focus = None;
             }
-            announce
+            (announce, lost_hover)
         };
         // SAFETY: 同上；名称/状态真变了才重播读屏，其余情况只请求重绘。
         unsafe {
+            if lost_hover {
+                // 悬停格已不存在：胶囊没有可延续的起点，立即归位比停在半透明更像样。
+                settle_hover(self.hwnd, state);
+            }
             if announce {
                 (*state).a11y_announces.fetch_add(1, Ordering::Relaxed);
                 publish_bar_a11y(self.hwnd, state);
@@ -839,6 +900,9 @@ unsafe fn clamp_bar_state(state: *mut WindowProcState) {
     // 命中位置与页容量都随栏厚 / DPI 变化失效：悬停与页码一并复位，避免停在不存在的页。
     bar.hover = None;
     bar.page = 0;
+    drop(bar);
+    // 胶囊按旧栏厚算出来的位置已经失效：直接归位，别留在半透明状态。
+    settle_hover_state(state);
 }
 
 /// DPI 变化后按新边长重建图标缓存（项内容与顺序保持不变）。
@@ -987,9 +1051,11 @@ unsafe fn paint_bar_items(hdc: HDC, hwnd: HWND, state: *mut WindowProcState) {
                 let Some(item) = bar.items.get(*index) else {
                     continue;
                 };
-                if item.enabled && bar.hover == Some(slot) {
+                if item.enabled {
                     // 禁用项不画悬停胶囊：它本来就不能点，不该给出可点反馈。
-                    fill_round(hdc, &hover_rect, radius, tokens.hover);
+                    if let Some(color) = hover_pill_color(state, slot, &tokens) {
+                        fill_round(hdc, &hover_rect, radius, color);
+                    }
                 }
                 match bar.icons.get(*index).copied().flatten() {
                     Some(icon) if item.enabled => {
@@ -1051,8 +1117,8 @@ unsafe fn paint_bar_items(hdc: HDC, hwnd: HWND, state: *mut WindowProcState) {
                 }
             }
             BarTile::More { .. } => {
-                if bar.hover == Some(slot) {
-                    fill_round(hdc, &hover_rect, radius, tokens.hover);
+                if let Some(color) = hover_pill_color(state, slot, &tokens) {
+                    fill_round(hdc, &hover_rect, radius, color);
                 }
                 // 「更多」格：三个并排小方块（省略号），沿用前景色；
                 // 具体剩余项数由读屏与后续浮出列表承担，这里只做可点入口。
@@ -1523,6 +1589,8 @@ unsafe fn set_bar_page(hwnd: HWND, state: *mut WindowProcState, page: usize) {
         }
     };
     if changed {
+        // 翻页后原悬停格已换语义：胶囊直接归位，不跟到新页的同一槽位。
+        settle_hover(hwnd, state);
         publish_bar_a11y(hwnd, state);
         let _ = InvalidateRect(hwnd, None, false);
     }
@@ -1866,6 +1934,64 @@ unsafe fn handle_autohide_timer(hwnd: HWND, state: *mut WindowProcState, id: usi
     }
 }
 
+/// 悬停胶囊的过渡时长：系统关掉「显示动画」时为 0（立即到位）。
+#[allow(unsafe_code)]
+unsafe fn hover_fade_ms(state: *mut WindowProcState) -> u32 {
+    if state.is_null() || !(*state).animations.load(Ordering::Acquire) {
+        return 0;
+    }
+    HOVER_FADE_MS
+}
+
+/// 立即归位悬停胶囊：摘掉帧定时器、清掉当前与淡出格、透明度归 0。
+///
+/// 用于「悬停已失去意义」的时机（换页、条目变化、栏厚 / DPI 变化）：这些场景没有
+/// 可延续的起点，停在半透明反而像残影。
+#[allow(unsafe_code)]
+unsafe fn settle_hover(hwnd: HWND, state: *mut WindowProcState) {
+    let _ = KillTimer(hwnd, TIMER_HOVER);
+    settle_hover_state(state);
+}
+
+/// [`settle_hover`] 的纯状态部分：把胶囊清到无色、帧基准归零（不碰定时器）。
+#[allow(unsafe_code)]
+unsafe fn settle_hover_state(state: *mut WindowProcState) {
+    if state.is_null() {
+        return;
+    }
+    (*state).hover_frame_ms.store(0, Ordering::Release);
+    let mut pill = (*state)
+        .hover_pill
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    // 时长 0：这一步本身也是瞬时的，随后 settle 把旧格彻底清掉。
+    pill.hover(None, 0);
+    pill.settle();
+}
+
+/// 推进悬停胶囊过渡：按真实帧间隔更新透明度并重绘，走完即停表。
+///
+/// 只在过渡进行中响：静止的主栏不唤醒消息循环（`SetTimer` 已在帧推进里按需挂/摘）。
+#[allow(unsafe_code)]
+unsafe fn handle_hover_timer(hwnd: HWND, state: *mut WindowProcState) {
+    if state.is_null() {
+        let _ = KillTimer(hwnd, TIMER_HOVER);
+        return;
+    }
+    let delta = crate::motion::frame_elapsed_ms(&(*state).hover_frame_ms);
+    let running = {
+        let mut pill = (*state)
+            .hover_pill
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        pill.tick(delta)
+    };
+    let _ = InvalidateRect(hwnd, None, false);
+    if !running {
+        let _ = KillTimer(hwnd, TIMER_HOVER);
+    }
+}
+
 /// 窗口过程。
 ///
 /// # Safety
@@ -1965,6 +2091,19 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                     }
                 };
                 if changed {
+                    // 换格：胶囊交叉过渡（旧格淡出、新格淡入）；过渡进行中才挂帧定时器。
+                    let running = {
+                        let mut pill = (*state)
+                            .hover_pill
+                            .lock()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner());
+                        pill.hover(hovered, hover_fade_ms(state));
+                        pill.is_running()
+                    };
+                    if running {
+                        (*state).hover_frame_ms.store(0, Ordering::Release);
+                        let _ = SetTimer(hwnd, TIMER_HOVER, FRAME_MS, None);
+                    }
                     let _ = InvalidateRect(hwnd, None, false);
                     // 换格才重新计时：同一格内的微动不无限推迟浮层出现。
                     schedule_flyout(hwnd, state);
@@ -1993,6 +2132,19 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                     bar.hover.take().is_some()
                 };
                 if changed {
+                    // 离开栏体：胶囊淡出（不是瞬间消失），同样只在过渡中挂帧定时器。
+                    let running = {
+                        let mut pill = (*state)
+                            .hover_pill
+                            .lock()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner());
+                        pill.hover(None, hover_fade_ms(state));
+                        pill.is_running()
+                    };
+                    if running {
+                        (*state).hover_frame_ms.store(0, Ordering::Release);
+                        let _ = SetTimer(hwnd, TIMER_HOVER, FRAME_MS, None);
+                    }
                     let _ = InvalidateRect(hwnd, None, false);
                 }
                 // 指针离开栏体：浮层先收起，再按任务栏口径等 400ms 收栏。
@@ -2008,6 +2160,8 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 // 停留够久：定时器只响一次，响完就地按当前悬停格弹浮层。
                 let _ = KillTimer(hwnd, TIMER_FLYOUT);
                 show_flyout(hwnd, state);
+            } else if wparam.0 == TIMER_HOVER {
+                handle_hover_timer(hwnd, state);
             } else {
                 handle_autohide_timer(hwnd, state, wparam.0);
             }
@@ -2896,6 +3050,13 @@ mod tests {
                 WPARAM(0),
                 LPARAM(((slot0.y + slot0.h / 2) as isize) << 16),
             );
+            // 悬停刚落下时胶囊是**全透明**（淡入首帧），这里直接把过渡推到终点，
+            // 断言的是「完全显示后」的皮肤色；淡入过程本身由下一条测试单独验。
+            (*state)
+                .hover_pill
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .settle();
         }
 
         let pixels = unsafe { render_bar_pixels(window.hwnd(), state, 72, 300) };
@@ -2973,6 +3134,79 @@ mod tests {
 
     #[test]
     #[allow(unsafe_code)]
+    fn painted_bar_fades_hover_pill_in_from_bare_surface() -> Result<()> {
+        let _guard = crate::UI_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let theme = Theme::new(ThemeMode::Light, 0x0078D4);
+        let (window, _events) =
+            Win32Window::create_with_events("淡入校验", Rect::new(-400, -400, 72, 300), &theme)?;
+        window.set_bar_items(&[BarItem::new("solo", "唯一项", None)])?;
+        // SAFETY: 窗口刚创建，USERDATA 指向存活的状态。
+        let state =
+            unsafe { GetWindowLongPtrW(window.hwnd(), GWLP_USERDATA) as *mut WindowProcState };
+        assert!(!state.is_null());
+        let layout = unsafe { bar_layout(window.hwnd(), state) }
+            .ok_or_else(|| Error::InvalidState("取不到栏布局".into()))?;
+        let slot = layout
+            .tile_rect(0, 0)
+            .ok_or_else(|| Error::InvalidState("布局缺格".into()))?;
+        let hover = layout.hover_rect(slot);
+        let tokens = BarTokens::for_theme(&theme);
+        let probe = |pixels: &[u8]| pixel_at(pixels, 72, hover.x + 1, hover.y + hover.h / 2);
+
+        // 基线：没有悬停时胶囊位置就是栏体本身。
+        let baseline = unsafe { render_bar_pixels(window.hwnd(), state, 72, 300) };
+        let bare = probe(&baseline);
+
+        // 悬停落下：过渡启动在 0，第一帧还没着色。
+        unsafe {
+            windows::Win32::UI::WindowsAndMessaging::SendMessageW(
+                window.hwnd(),
+                WM_MOUSEMOVE,
+                WPARAM(0),
+                LPARAM(((slot.y + slot.h / 2) as isize) << 16),
+            );
+        }
+        let first = unsafe { render_bar_pixels(window.hwnd(), state, 72, 300) };
+        assert_eq!(
+            probe(&first),
+            bare,
+            "淡入首帧必须还是栏体本色（不能一步到位）"
+        );
+
+        // 推进半程：既已着色，又还没到胶囊实色。
+        unsafe {
+            (*state)
+                .hover_pill
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .tick(HOVER_FADE_MS / 2);
+        }
+        let middle = unsafe { render_bar_pixels(window.hwnd(), state, 72, 300) };
+        let mid = probe(&middle);
+        assert_ne!(mid, bare, "过渡中段必须已经着色");
+        assert_ne!(mid, colorref_bgr(tokens.hover), "过渡中段还不该到满色");
+
+        // 走完：与「直接画满」的皮肤色完全一致。
+        unsafe {
+            (*state)
+                .hover_pill
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .settle();
+        }
+        let done = unsafe { render_bar_pixels(window.hwnd(), state, 72, 300) };
+        assert_eq!(
+            probe(&done),
+            colorref_bgr(tokens.hover),
+            "过渡结束应到胶囊实色"
+        );
+        Ok(())
+    }
+
+    #[test]
+    #[allow(unsafe_code)]
     fn painted_bar_greys_out_disabled_item_and_skips_hover() -> Result<()> {
         let _guard = crate::UI_TEST_LOCK
             .lock()
@@ -3007,6 +3241,13 @@ mod tests {
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             bar.hover = Some(1);
+            drop(bar);
+            // 胶囊透明度也要给到满：否则「没画」可能只是因为过渡还没开始。
+            (*state)
+                .hover_pill
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .hover(Some(1), 0);
         }
 
         let pixels = unsafe { render_bar_pixels(window.hwnd(), state, 72, 300) };
