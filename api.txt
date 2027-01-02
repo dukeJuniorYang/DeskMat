@@ -152,6 +152,8 @@ impl deskmat_core::log::LogField
 impl deskmat_core::log::LogField
 impl deskmat_core::log::RetentionPolicy
 impl deskmat_core::log::RetentionPolicy
+impl deskmat_core::notify::Notification
+impl deskmat_core::notify::Notification
 impl deskmat_core::permission::MemoryAuthorizer
 impl deskmat_core::permission::MemoryAuthorizer
 impl deskmat_core::permission::PermissionAuthorizer for deskmat_core::permission::MemoryAuthorizer
@@ -213,6 +215,9 @@ pub const deskmat_core::DEFAULT_CONSOLE_ARGS: &str
 pub const deskmat_core::DEFAULT_CONSOLE_PROGRAM: &str
 pub const deskmat_core::FORWARD_TIMEOUT: core::time::Duration
 pub const deskmat_core::HIDE_DELAY_MS: u64
+pub const deskmat_core::NOTIFY_BODY_MAX_CHARS: usize
+pub const deskmat_core::NOTIFY_PENDING_MAX: usize
+pub const deskmat_core::NOTIFY_TITLE_MAX_CHARS: usize
 pub const deskmat_core::REDACTED: &str
 pub const deskmat_core::SAFE_MODE_THRESHOLD: u32
 pub const deskmat_core::SHUTDOWN_ACTION_TIMEOUT: core::time::Duration
@@ -229,6 +234,9 @@ pub const deskmat_core::console::DEFAULT_CONSOLE_PROGRAM: &str
 pub const deskmat_core::crash::SAFE_MODE_THRESHOLD: u32
 pub const deskmat_core::diagnostic::REDACTED: &str
 pub const deskmat_core::dispatch::UI_CALL_TIMEOUT: core::time::Duration
+pub const deskmat_core::notify::NOTIFY_BODY_MAX_CHARS: usize
+pub const deskmat_core::notify::NOTIFY_PENDING_MAX: usize
+pub const deskmat_core::notify::NOTIFY_TITLE_MAX_CHARS: usize
 pub const deskmat_core::plugin::HOOK_TIMEOUT: core::time::Duration
 pub const deskmat_core::plugin::MANIFEST_SCHEMA_VERSION: &str
 pub const deskmat_core::plugin::PLUGIN_API_VERSION: &str
@@ -798,6 +806,7 @@ pub fn deskmat_core::SingleInstanceGuard::poll_intent(&self) -> core::option::Op
 pub fn deskmat_core::TrayHost::install(&self, &deskmat_core::tray::TrayLabels) -> deskmat_core::error::Result<()>
 pub fn deskmat_core::TrayHost::poll_commands(&self) -> alloc::vec::Vec<deskmat_core::tray::TrayCommand>
 pub fn deskmat_core::TrayHost::set_tooltip(&self, &str) -> deskmat_core::error::Result<()>
+pub fn deskmat_core::TrayHost::show_notification(&self, &deskmat_core::notify::Notification) -> deskmat_core::error::Result<()>
 pub fn deskmat_core::UiDispatcher::detach(&self)
 pub fn deskmat_core::UiDispatcher::drain(&self, &mut dyn deskmat_core::dispatch::UiHost) -> deskmat_core::error::Result<usize>
 pub fn deskmat_core::UiDispatcher::is_ui_thread(&self) -> bool
@@ -1169,6 +1178,12 @@ pub fn deskmat_core::log::RetentionPolicy::evict_list(&self, &[deskmat_core::log
 pub fn deskmat_core::log::RetentionPolicy::evict_list(&self, &[deskmat_core::log::LogFileStat], std::time::SystemTime) -> alloc::vec::Vec<alloc::string::String>
 pub fn deskmat_core::log::RetentionPolicy::new(u64, u64) -> Self
 pub fn deskmat_core::log::RetentionPolicy::new(u64, u64) -> Self
+pub fn deskmat_core::notify::Notification::body(&self) -> &str
+pub fn deskmat_core::notify::Notification::body(&self) -> &str
+pub fn deskmat_core::notify::Notification::new(&str, &str) -> deskmat_core::error::Result<Self>
+pub fn deskmat_core::notify::Notification::new(&str, &str) -> deskmat_core::error::Result<Self>
+pub fn deskmat_core::notify::Notification::title(&self) -> &str
+pub fn deskmat_core::notify::Notification::title(&self) -> &str
 pub fn deskmat_core::permission::MemoryAuthorizer::authorize(&self, &str) -> deskmat_core::permission::PermissionDecision
 pub fn deskmat_core::permission::MemoryAuthorizer::authorize(&self, &str) -> deskmat_core::permission::PermissionDecision
 pub fn deskmat_core::permission::MemoryAuthorizer::authorize(&self, &str) -> deskmat_core::permission::PermissionDecision
@@ -1241,6 +1256,7 @@ pub fn deskmat_core::plugin::Plugin::on_suspend(&mut self) -> deskmat_core::erro
 pub fn deskmat_core::plugin::Plugin::on_theme_changed(&mut self) -> deskmat_core::error::Result<()>
 pub fn deskmat_core::plugin::Plugin::on_tick(&mut self) -> deskmat_core::error::Result<()>
 pub fn deskmat_core::plugin::PluginContext::notify(&mut self, &str, &str)
+pub fn deskmat_core::plugin::PluginContext::notify_result(&mut self, &str, &str) -> deskmat_core::error::Result<()>
 pub fn deskmat_core::plugin::PluginContext::request_capability(&mut self, &str) -> bool
 pub fn deskmat_core::plugin::PluginContext::set_badge(&mut self, core::option::Option<u32>)
 pub fn deskmat_core::plugin::PluginContext::set_preview_actions(&mut self, alloc::vec::Vec<alloc::string::String>)
@@ -1362,6 +1378,7 @@ pub fn deskmat_core::tint(&mut [u8], usize, usize, u32, u8)
 pub fn deskmat_core::tray::TrayHost::install(&self, &deskmat_core::tray::TrayLabels) -> deskmat_core::error::Result<()>
 pub fn deskmat_core::tray::TrayHost::poll_commands(&self) -> alloc::vec::Vec<deskmat_core::tray::TrayCommand>
 pub fn deskmat_core::tray::TrayHost::set_tooltip(&self, &str) -> deskmat_core::error::Result<()>
+pub fn deskmat_core::tray::TrayHost::show_notification(&self, &deskmat_core::notify::Notification) -> deskmat_core::error::Result<()>
 pub fn deskmat_core::tray::render_tooltip(&str, usize, usize) -> alloc::string::String
 pub fn deskmat_core::types::Rect::area(&self) -> i64
 pub fn deskmat_core::types::Rect::area(&self) -> i64
@@ -1384,6 +1401,7 @@ pub mod deskmat_core::error
 pub mod deskmat_core::flyout
 pub mod deskmat_core::lifecycle
 pub mod deskmat_core::log
+pub mod deskmat_core::notify
 pub mod deskmat_core::permission
 pub mod deskmat_core::plugin
 pub mod deskmat_core::request
@@ -1416,6 +1434,7 @@ pub struct deskmat_core::LogField
 pub struct deskmat_core::LogFileStat
 pub struct deskmat_core::MemoryAuthorizer
 pub struct deskmat_core::MigrationChain
+pub struct deskmat_core::Notification
 pub struct deskmat_core::NullConsole
 pub struct deskmat_core::Request<Req, Resp>
 pub struct deskmat_core::RequestId(_)
@@ -1464,6 +1483,7 @@ pub struct deskmat_core::log::LevelFilter
 pub struct deskmat_core::log::LogField
 pub struct deskmat_core::log::LogFileStat
 pub struct deskmat_core::log::RetentionPolicy
+pub struct deskmat_core::notify::Notification
 pub struct deskmat_core::permission::MemoryAuthorizer
 pub struct deskmat_core::plugin::EngineRequirement
 pub struct deskmat_core::plugin::ManifestCheck

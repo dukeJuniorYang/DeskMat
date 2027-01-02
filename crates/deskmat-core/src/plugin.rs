@@ -453,7 +453,26 @@ pub trait PluginContext: Send {
     fn set_preview_actions(&mut self, actions: Vec<String>);
 
     /// 发送一条系统通知。
-    fn notify(&mut self, title: &str, body: &str);
+    ///
+    /// 兼容口径：本方法没有失败回报（WASM guest 侧也无法拿到返回值），一律委托给
+    /// [`Self::notify_result`] 并丢弃结果；需要知道「到底弹没弹出去、是不是被拒了」的
+    /// 调用方（Rust 侧插件、编排层夹具）直接用 `notify_result`。
+    fn notify(&mut self, title: &str, body: &str) {
+        let _ = self.notify_result(title, body);
+    }
+
+    /// 发送一条系统通知并回报失败原因。
+    ///
+    /// 失败口径（按优先级）：
+    /// - 未授予 `notify` 能力 → [`Error::PermissionDenied`]；
+    /// - 内容非法（标题清洗后为空）→ [`Error::InvalidArgument`]；
+    /// - 平台不支持 / 托盘未就绪 → [`Error::Unsupported`] / [`Error::InvalidState`]。
+    ///
+    /// 默认实现按「本上下文未接入通知」返回 `Unsupported`，不会静默成功。
+    fn notify_result(&mut self, title: &str, body: &str) -> Result<()> {
+        let _ = (title, body);
+        Err(Error::Unsupported("插件上下文未接入系统通知".into()))
+    }
 
     /// 请求一项能力，返回是否已授予。
     fn request_capability(&mut self, name: &str) -> bool;

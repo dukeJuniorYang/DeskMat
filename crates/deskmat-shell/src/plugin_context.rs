@@ -8,11 +8,13 @@
 //! 语义；core `Plugin::activate` 借用参数的收敛见 ADR-0006 §5。
 
 use deskmat_core::badge::Progress;
-use deskmat_core::error::Result;
+use deskmat_core::error::{Error, Result};
+use deskmat_core::notify::{Notification, NOTIFY_PENDING_MAX};
 use deskmat_core::permission::{
     PermissionAuthorizer, PermissionPrompter, PermissionState, PromptDecision,
 };
 use deskmat_core::plugin::{PluginContext, PluginStorage};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use crate::permission_store::PermissionStore;
@@ -67,6 +69,62 @@ impl PluginUiState {
 /// 注册表与上下文共享的 UI 状态槽。
 pub(crate) type SharedUiState = Arc<Mutex<PluginUiState>>;
 
+/// 插件通知的投递槽：插件线程入队，UI 线程每轮取走弹托盘气泡（U3b）。
+///
+/// 与 [`SharedUiState`] 的区别：徽标 / 进度是「覆盖式状态」，通知是「一次性事件」，
+/// 故这里用队列而非单值。队列有上限（[`NOTIFY_PENDING_MAX`]），满了丢最旧的一条并计数，
+/// 避免插件一次刷屏把 UI 线程拖住。
+#[derive(Default)]
+pub(crate) struct NotificationSink {
+    /// 待弹通知，按入队顺序保存。
+    queue: Mutex<Vec<Notification>>,
+    /// 因未授予 `notify` 能力被拒的次数（可观测：宿主不静默吞掉拒绝）。
+    rejected: AtomicU64,
+    /// 因队列满被丢弃的次数。
+    dropped: AtomicU64,
+}
+
+impl NotificationSink {
+    /// 入队一条通知；队列满时丢最旧的一条并计数。
+    fn push(&self, notification: Notification) {
+        let Ok(mut queue) = self.queue.lock() else {
+            self.dropped.fetch_add(1, Ordering::Relaxed);
+            return;
+        };
+        if queue.len() >= NOTIFY_PENDING_MAX {
+            queue.remove(0);
+            self.dropped.fetch_add(1, Ordering::Relaxed);
+        }
+        queue.push(notification);
+    }
+
+    /// 取走当前全部待弹通知（UI 线程调用）。
+    pub(crate) fn take(&self) -> Vec<Notification> {
+        let Ok(mut queue) = self.queue.lock() else {
+            return Vec::new();
+        };
+        std::mem::take(&mut *queue)
+    }
+
+    /// 记一次「未授予被拒」。
+    fn record_rejected(&self) {
+        self.rejected.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// 被拒次数。
+    pub(crate) fn rejected(&self) -> u64 {
+        self.rejected.load(Ordering::Relaxed)
+    }
+
+    /// 丢弃次数。
+    pub(crate) fn dropped(&self) -> u64 {
+        self.dropped.load(Ordering::Relaxed)
+    }
+}
+
+/// 注册表与上下文共享的通知投递槽。
+pub(crate) type SharedNotificationSink = Arc<NotificationSink>;
+
 /// 装配层宿主上下文转发器：按插件持有私有存储与（可选）授权检查点。
 pub struct HostPluginContext {
     /// 插件标识，用于授权询问定位。
@@ -85,6 +143,8 @@ pub struct HostPluginContext {
     /// 与注册表条目共享的图标状态槽；未装配时徽标 / 进度只做能力校验、不落地（测试与
     /// 旧构造路径按此兜底）。
     ui: Option<SharedUiState>,
+    /// 与注册表条目共享的通知投递槽；未装配时 `notify` 按 `InvalidState` 失败（旧构造路径）。
+    notifications: Option<SharedNotificationSink>,
 }
 
 // 授权状态查询 / 授予 / 拒绝 / 撤销端口供后续设置面板（B6.4）逐项查看与撤销接线；
@@ -108,12 +168,19 @@ impl HostPluginContext {
             prompter,
             permissions,
             ui: None,
+            notifications: None,
         }
     }
 
     /// 接上图标状态槽（链式）：装配时注册表与上下文共享同一个 [`SharedUiState`]。
     pub(crate) fn with_ui(mut self, ui: SharedUiState) -> Self {
         self.ui = Some(ui);
+        self
+    }
+
+    /// 接上通知投递槽（链式）：装配时注册表与上下文共享同一个 [`NotificationSink`]。
+    pub(crate) fn with_notifications(mut self, notifications: SharedNotificationSink) -> Self {
+        self.notifications = Some(notifications);
         self
     }
 
@@ -235,11 +302,28 @@ impl PluginContext for HostPluginContext {
         }
     }
 
-    fn notify(&mut self, _title: &str, _body: &str) {
-        // R2 通知委托待接：系统通知需经平台通知通道；未授予 `notify` 能力直接拒绝（C2.1）。
-        if self.ensure(CAP_NOTIFY) {
-            // 待 R2 UI 委托接入。
+    fn notify_result(&mut self, title: &str, body: &str) -> Result<()> {
+        // 未授予 `notify` 能力直接拒绝（C2.1）：拒绝要能被调用方看到，不静默吞掉。
+        if !self.ensure(CAP_NOTIFY) {
+            if let Some(sink) = self.notifications.as_ref() {
+                sink.record_rejected();
+            }
+            tracing::warn!(
+                plugin_id = %self.plugin_id,
+                "插件调用 notify 但未授予 notify 能力，通知被拒绝"
+            );
+            return Err(Error::PermissionDenied(format!(
+                "插件 {} 未授予 notify 能力",
+                self.plugin_id
+            )));
         }
+        // 内容校验 / 清洗 / 截断在 core 完成；平台层只负责把结果塞进气泡。
+        let notification = Notification::new(title, body)?;
+        let Some(sink) = self.notifications.as_ref() else {
+            return Err(Error::InvalidState("通知投递槽未装配".into()));
+        };
+        sink.push(notification);
+        Ok(())
     }
 
     fn request_capability(&mut self, name: &str) -> bool {
@@ -289,7 +373,8 @@ impl PluginContext for NullPluginContext {
 
     fn set_preview_actions(&mut self, _actions: Vec<String>) {}
 
-    fn notify(&mut self, _title: &str, _body: &str) {}
+    // 通知不覆盖：走 trait 默认实现（转发 `notify_result` → `Unsupported`），
+    // 让「激活占位上下文没有通知通路」成为可被调用方看到的失败，而不是静默无操作。
 
     fn request_capability(&mut self, _name: &str) -> bool {
         false

@@ -11,6 +11,7 @@
 //! 边长，用 4×4 超采样出抗锯齿的 32bpp 图，再经 `CreateIconIndirect` 合成 `HICON`。
 
 use deskmat_core::error::{Error, Result};
+use deskmat_core::notify::Notification;
 use deskmat_core::tray::{TrayCommand, TrayHost, TrayLabels, TOOLTIP_MAX_CHARS};
 use std::cell::Cell;
 use std::ffi::c_void;
@@ -22,8 +23,8 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Shell::{
-    Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_SHOWTIP, NIF_TIP, NIM_ADD, NIM_DELETE,
-    NIM_MODIFY, NOTIFYICONDATAW, NOTIFY_ICON_DATA_FLAGS,
+    Shell_NotifyIconW, NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_SHOWTIP, NIF_TIP, NIIF_INFO, NIM_ADD,
+    NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW, NOTIFY_ICON_DATA_FLAGS,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreateIconIndirect, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyIcon,
@@ -46,6 +47,9 @@ const ICON_ID: u32 = 1;
 /// 右键菜单项 id。
 const MENU_OPEN_SETTINGS: usize = 1;
 const MENU_QUIT: usize = 2;
+
+/// 通知气泡的停留毫秒数（老系统生效；Win10+ 由通知中心托管）。
+const BALLOON_TIMEOUT_MS: u32 = 5000;
 
 /// 菜单与图标绘制用的品牌色 `#0078D4`（与主栏浅色主题强调色一致）。
 const BRAND: (u8, u8, u8) = (0x00, 0x78, 0xD4);
@@ -221,6 +225,34 @@ impl TrayHost for Win32TrayIcon {
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         std::mem::take(&mut *queue)
     }
+
+    fn show_notification(&self, notification: &Notification) -> Result<()> {
+        // 托盘没装上就没有承载气泡的图标；这里明确报错，不假装弹出去过。
+        if !self.installed.get() {
+            return Err(Error::InvalidState("托盘未安装，通知无处显示".into()));
+        }
+        let data = balloon_data(self.notify_data(NIF_INFO, self.icon.get()), notification);
+        // SAFETY: data 在栈上有效；hWnd 属于本进程 UI 线程。
+        if unsafe { Shell_NotifyIconW(NIM_MODIFY, &data) }.as_bool() {
+            Ok(())
+        } else {
+            Err(Error::InvalidState("托盘气泡弹出失败".into()))
+        }
+    }
+}
+
+/// 把一条已校验的通知组装成气泡 `NOTIFYICONDATAW`（`NIF_INFO`）。
+///
+/// 纯数据组装、不触 Syscall，便于单测核对字段与截断；真正弹出由调用方发起。
+fn balloon_data(mut data: NOTIFYICONDATAW, notification: &Notification) -> NOTIFYICONDATAW {
+    data.uFlags |= NIF_INFO;
+    data.cbSize = std::mem::size_of::<NOTIFYICONDATAW>() as u32;
+    fill_field(&mut data.szInfoTitle, notification.title());
+    fill_field(&mut data.szInfo, notification.body());
+    data.dwInfoFlags = NIIF_INFO;
+    // 气泡停留 5s（Win10+ 已改由通知中心托管，此值仅老系统生效）。
+    data.Anonymous.uTimeout = BALLOON_TIMEOUT_MS;
+    data
 }
 
 #[allow(unsafe_code)]
@@ -247,6 +279,21 @@ impl Drop for Win32TrayIcon {
 #[allow(unsafe_code)]
 unsafe fn state_of(hwnd: HWND) -> *mut TrayState {
     GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut TrayState
+}
+
+/// 把 utf16 文本写进固定长度字段（末尾补 NUL，最多 `target.len() - 1` 个 UTF-16 单元）。
+///
+/// 传入文本的长度上限已由 core 的 [`deskmat_core::notify`] / `TOOLTIP_MAX_CHARS` 收敛，
+/// 这里只按字段容量做最后一道截断，避免越界写。
+fn fill_field<const N: usize>(target: &mut [u16; N], text: &str) {
+    let limit = N.saturating_sub(1);
+    let mut written = 0usize;
+    for unit in text.encode_utf16().take(limit) {
+        target[written] = unit;
+        written += 1;
+    }
+    // 写满时仍保证结尾有 NUL：`written <= limit`，即 `target[N-1]` 始终可写。
+    target[written] = 0;
 }
 
 /// 把 utf16 文本写进 `szTip`（最多 `TOOLTIP_MAX_CHARS` 个字符，末尾补 NUL）。
@@ -624,5 +671,58 @@ mod tests {
     #[test]
     fn icon_generation_is_deterministic() {
         assert_eq!(icon_pixels(24), icon_pixels(24));
+    }
+
+    /// 把定长 UTF-16 字段解回 `String`（到第一个 NUL 为止）。
+    fn decode_field(field: &[u16]) -> String {
+        let end = field
+            .iter()
+            .position(|unit| *unit == 0)
+            .unwrap_or(field.len());
+        String::from_utf16_lossy(&field[..end])
+    }
+
+    #[test]
+    #[allow(unsafe_code)]
+    fn balloon_data_carries_title_body_and_info_flags() {
+        let built = deskmat_core::notify::Notification::new("同步完成", "3 项已更新");
+        assert!(built.is_ok(), "内容合法");
+        let Some(note) = built.ok() else {
+            return;
+        };
+        let data = balloon_data(NOTIFYICONDATAW::default(), &note);
+
+        assert!(data.uFlags.contains(NIF_INFO), "uFlags 必须带 NIF_INFO");
+        assert_eq!(data.dwInfoFlags, NIIF_INFO);
+        assert_eq!(decode_field(&data.szInfoTitle), "同步完成");
+        assert_eq!(decode_field(&data.szInfo), "3 项已更新");
+        // SAFETY: `Anonymous` 已在 `balloon_data` 里写入 `uTimeout`，按同一字段读回。
+        let timeout = unsafe { data.Anonymous.uTimeout };
+        assert_eq!(timeout, BALLOON_TIMEOUT_MS);
+        assert_eq!(
+            data.cbSize as usize,
+            std::mem::size_of::<NOTIFYICONDATAW>(),
+            "cbSize 必须与结构体实际大小一致"
+        );
+    }
+
+    #[test]
+    fn fill_field_truncates_and_keeps_terminator() {
+        // 直接把超长文本塞进字段：写满时最后一个单元必须是 NUL，不得越界。
+        let long: String = "栏".repeat(64);
+        let mut field = [0u16; 64];
+        fill_field(&mut field, &long);
+        assert_eq!(field[63], 0, "末尾必须留 NUL");
+        assert_eq!(
+            decode_field(&field).chars().count(),
+            63,
+            "最多写 N-1 个单元"
+        );
+
+        // 短文本原样写入并补 NUL。
+        let mut short = [0u16; 64];
+        fill_field(&mut short, "ok");
+        assert_eq!(decode_field(&short), "ok");
+        assert_eq!(short[2], 0);
     }
 }

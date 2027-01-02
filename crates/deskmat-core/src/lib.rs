@@ -35,6 +35,7 @@
 //! | [`crash`] | 崩溃记录与安全模式恢复 |
 //! | [`diagnostic`] | 诊断快照模型与脱敏决策 |
 //! | [`log`] | 日志级别与级别过滤 |
+//! | [`notify`] | 系统通知的内容校验与截断 |
 //! | [`startup`] | 声明式启动计划与执行记录 |
 //! | [`shutdown`] | 逆序关闭编排与幂等控制器 |
 //! | [`single_instance`] | 单实例守卫与意图转发 |
@@ -62,6 +63,7 @@ pub mod error;
 pub mod flyout;
 pub mod lifecycle;
 pub mod log;
+pub mod notify;
 pub mod permission;
 pub mod plugin;
 pub mod request;
@@ -105,6 +107,7 @@ pub use error::{Error, Result};
 pub use flyout::{bounds as flyout_bounds, FlyoutContent, FlyoutMetrics};
 pub use lifecycle::{AppState, StateMachine};
 pub use log::{FieldValue, Level, LevelFilter, LogField, LogFileStat, RetentionPolicy};
+pub use notify::{Notification, NOTIFY_BODY_MAX_CHARS, NOTIFY_PENDING_MAX, NOTIFY_TITLE_MAX_CHARS};
 pub use permission::{
     MemoryAuthorizer, PermissionAuthorizer, PermissionDecision, PermissionPrompter,
     PermissionState, PromptDecision,

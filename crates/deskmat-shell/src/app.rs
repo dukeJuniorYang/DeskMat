@@ -449,6 +449,8 @@ impl App {
 
         // 托盘在图标列推完之后装：此时运行态计数已确定，悬停提示无需再补一次。
         self.install_tray();
+        // 调试自检：`--notify-probe "标题|正文"` 装好托盘后弹一条气泡（验收脚本用）。
+        self.probe_notification_if_requested();
 
         self.publish(AppEvent::ThemeChanged);
 
@@ -552,6 +554,26 @@ impl App {
         #[cfg(not(feature = "tray"))]
         {
             let _ = (tray, running, total);
+        }
+    }
+
+    /// 调试自检：命令行带 `--notify-probe "标题|正文"` 时，装好的托盘弹一条气泡。
+    ///
+    /// 只为真机验收脚本提供「通知通路真的通」的证据，正常运行不触发。
+    fn probe_notification_if_requested(&self) {
+        let args: Vec<String> = std::env::args().collect();
+        let Some((title, body)) = notify_probe_args(&args) else {
+            return;
+        };
+        let Some(tray) = self.tray.as_ref() else {
+            tracing::warn!("通知自检：托盘未注册，跳过气泡");
+            return;
+        };
+        match deskmat_core::notify::Notification::new(&title, &body)
+            .and_then(|notification| tray.show_notification(&notification))
+        {
+            Ok(()) => tracing::info!(title = %title, "通知自检：气泡已弹出"),
+            Err(err) => tracing::warn!(error = %err, "通知自检：气泡弹出失败"),
         }
     }
 
@@ -933,6 +955,31 @@ impl App {
         self.refresh_bar();
     }
 
+    /// 把插件待弹通知派发到托盘气泡（U3b）。
+    ///
+    /// 未装托盘（`tray` feature 关闭或安装失败）时只落 debug 日志；单条弹失败记 warn 后
+    /// 继续下一条——通知是旁路能力，不该把消息循环拖垮。
+    fn dispatch_plugin_notifications(&mut self) {
+        let pending = self.registry.take_notifications();
+        for (plugin_id, notification) in pending {
+            let Some(tray) = self.tray.as_ref() else {
+                tracing::debug!(
+                    plugin_id = %plugin_id,
+                    title = notification.title(),
+                    "托盘未安装，插件通知无处显示"
+                );
+                continue;
+            };
+            if let Err(err) = tray.show_notification(&notification) {
+                tracing::warn!(
+                    plugin_id = %plugin_id,
+                    error = %err,
+                    "插件通知弹出失败"
+                );
+            }
+        }
+    }
+
     /// 排空订阅队列，把待处理事件转交给注册表派发（事件泵调用点）。
     ///
     /// 事件在 UI 线程消息循环内同步排空；注册表再经 F3 actor 独占 worker 并发派发。
@@ -1173,6 +1220,8 @@ impl App {
                 self.dispatch_pending_events();
                 // 插件自报的徽标 / 进度有变化时重建主栏项（U3）。
                 self.refresh_bar_if_plugin_ui_changed();
+                // 插件待弹通知逐条弹托盘气泡（U3b）。
+                self.dispatch_plugin_notifications();
                 self.dispatch_config_changes();
                 // 设置面板保存提交：写入配置存储，后续变更继续走配置泵链路。
                 self.apply_settings_submission();
@@ -1352,6 +1401,17 @@ fn collect_grants(registry: &PluginRegistry) -> Vec<PermissionGrant> {
         .collect()
 }
 
+/// 解析 `--notify-probe "标题|正文"`（真机验收用的通知自检入口）。
+///
+/// 只认第一个 `--notify-probe`；没有分隔符时整段当标题、正文留空；
+/// 参数缺失或缺值返回 `None`（等价于未请求自检）。
+fn notify_probe_args(args: &[String]) -> Option<(String, String)> {
+    let index = args.iter().position(|arg| arg == "--notify-probe")?;
+    let spec = args.get(index + 1)?;
+    let (title, body) = spec.split_once('|').unwrap_or((spec.as_str(), ""));
+    Some((title.to_owned(), body.to_owned()))
+}
+
 /// 非阻塞排空配置变更收件箱，逐条派发到注册表并汇总钩子失败。
 #[cfg(test)]
 fn drain_config_changes(inbox: &ConfigInbox, registry: &mut PluginRegistry) -> Vec<HookFailure> {
@@ -1383,6 +1443,28 @@ mod tests {
     use std::sync::Mutex;
     use std::time::{Duration, SystemTime};
     use windows::Win32::UI::WindowsAndMessaging::{PeekMessageW, PM_REMOVE, QS_ALLINPUT};
+
+    #[test]
+    fn notify_probe_args_parses_spec_and_ignores_absence() {
+        fn args(items: &[&str]) -> Vec<String> {
+            items.iter().map(|item| (*item).to_owned()).collect()
+        }
+
+        assert_eq!(notify_probe_args(&args(&["deskmat"])), None);
+        assert_eq!(
+            notify_probe_args(&args(&["deskmat", "--notify-probe"])),
+            None
+        );
+        assert_eq!(
+            notify_probe_args(&args(&["deskmat", "--notify-probe", "同步|3 项已更新"])),
+            Some(("同步".to_owned(), "3 项已更新".to_owned()))
+        );
+        // 没有分隔符：整段当标题，正文留空。
+        assert_eq!(
+            notify_probe_args(&args(&["deskmat", "--notify-probe", "只有标题"])),
+            Some(("只有标题".to_owned(), String::new()))
+        );
+    }
 
     /// 等待调度线程把「未取消任务数」记账到期望值（最多约 1 秒）。
     ///

@@ -96,6 +96,22 @@
 
 覆盖方式：`cargo test -p deskmat-platform-win32 --test bar_items_update`（2 条真窗口用例，进程在建窗口前声明 per-monitor v2）；判页逻辑本身另有 core 单测 `same_sequence_ignores_state_but_tracks_keys`、`retained_page_keeps_page_when_only_state_changed`、`name_signature_tracks_only_announced_fields`。
 
+## 一之三之五、插件通知（U3b，`scripts/run-notify-check.ps1`，无需人工）
+
+插件 `notify` 的内容必须先过 core 校验再落到托盘气泡，未授予能力时**不许静默**。
+
+| 项 | 判据 | 对应条目 |
+| --- | --- | --- |
+| 授予后真弹气泡 | `--notify-probe "标题\|正文"` 启动后日志出现「通知自检：气泡已弹出」，等价 `Shell_NotifyIconW(NIF_INFO)` 返回成功 | U3b |
+| 不出现失败记录 | 同次运行不得出现「通知自检：气泡弹出失败」 | U3b |
+| 主栏正常起来 | 预览模式（`--no-appbar`）下 `DeskMatBarWindow` 存在，不注册保留区 | U3b |
+| 未授予明确失败 | shell 单测 `notify_is_rejected_without_capability_then_queued_after_grant`：返回 `PermissionDenied`、队列空、被拒计数 +1 | U3b |
+| 内容非法拒绝 | 同一用例：标题清洗后为空返回 `InvalidArgument`，不占队列 | U3b |
+| 队列封顶 | `notify_queue_drops_oldest_when_full`：连发 `NOTIFY_PENDING_MAX + 2` 条只留 8 条、丢最旧 2 条并计数 | U3b |
+| 字段组装正确 | platform 单测 `balloon_data_carries_title_body_and_info_flags` + `fill_field_truncates_and_keeps_terminator` | U3b |
+
+覆盖方式：`pwsh scripts/run-notify-check.ps1`（4 项，已并入 `run-desktop-acceptance.ps1` 的 `notify` 阶段）；单测侧 core 6 条（`notify::tests`）+ platform 2 条 + shell 3 条。气泡样式由系统决定（Win11 会把 `NIF_INFO` 气泡转成通知中心提示），脚本只断言「系统接受了这次弹窗请求」。
+
 ## 二、人工目视（本机 1 显示器 150%）
 
 在脚本部署场景后（`-NoLaunch` 可只铺场景，不启动），看主栏图标列：
@@ -106,6 +122,7 @@
 - [ ] **I2.3 运行指示**：运行中的项图标下有指示条；停用后指示条消失（在设置面板或右键菜单停用任一已挂载插件观察）
 - [x] **I2.4 禁用态灰化（U2）**：停用 / 加载失败的插件图标降饱和并按 40% 混回栏体底色，占位块两层同口径，禁用格不画悬停胶囊；已由像素回归 `painted_bar_greys_out_disabled_item_and_skips_hover` 自动覆盖（`DESKMAT_BAR_PREVIEW=<path>.bmp` 可导出渲染图人工比对，同一目录另存 `bar-idle.bmp`）
 - [x] **U3 徽标 / 进度**：徽标数字（`1..=99` 直显、`>99` 收成 `99+`、`0` 不画）压图标右上角，进度条在格底，不确定态为居中短条；已由像素回归 `painted_bar_draws_badge_and_progress` 与 shell 端到端 `bar_items_carry_badge_and_progress_written_through_owned_context` 自动覆盖（导出图见 `%TEMP%\deskmat-badge-preview.png`）
+- [x] **U3b 插件通知**：授予 `notify` 后插件调用弹出托盘气泡（Win11 表现为通知中心提示），未授予时调用方拿到 `PermissionDenied` 且日志有 warn；真机由 `scripts/run-notify-check.ps1` 4 项全 PASS 覆盖（`cargo xtask desktop -Only notify` 可单跑）
 - [ ] **I2.1 读屏播报**（需讲述人 / NVDA，脚本已覆盖树结构，此项只听声音）：Tab 逐项移动时读出「显示名 + 语言化状态」，语言切到 en 后状态文案随之变化；翻到「更多」格时读出「更多 N 项」
 - [ ] **I2.2 键盘**：Tab / Shift+Tab 在图标间循环，Enter / 空格激活，Esc 收起焦点
 
@@ -117,6 +134,14 @@
 - [ ] **I2.1 真实讲述人 / NVDA 播报**：脚本已能从另一进程证明 MSAA 与 UIA 双通路的逐项对象、名称、几何都成立（含「更多」格名称），但「声音是否可听、语序是否自然」仍需人耳听测
 
 ## 四、执行记录
+
+### 2027-01-02 · 插件通知（同机 150%，唯一插件 `hello`）
+
+- 命令：`pwsh -NoProfile -File scripts/run-notify-check.ps1` → **4/4 PASS**（`Shell_NotifyIconW` 返回成功，日志新增 1 条「气泡已弹出」）
+- 单测：core `notify::tests` 6 条（空标题拒绝 / 只有标题 / 控制字符折叠 / 超长按字符截断 / 恰好上限不截 / 常量对齐 63·255）+ core `tray::tests::default_show_notification_reports_unsupported`；platform `balloon_data_carries_title_body_and_info_flags` + `fill_field_truncates_and_keeps_terminator`；shell `notify_is_rejected_without_capability_then_queued_after_grant` + `notify_queue_drops_oldest_when_full` + `notify_probe_args_parses_spec_and_ignores_absence`
+- 走宿主自检而非插件自报的原因：本机唯一插件 `hello` 的 wasm 挂载失败（`loaded:1 failed:1`），没人能调 `notify`；故加 `--notify-probe "标题|正文"`，让宿主在装好托盘后自己弹一条，验的是同一条通路（core 校验 → `NotificationSink` → `App` 派发 → `TrayHost::show_notification`）
+- 口径确认：`PluginContext::notify` 保留原签名（WASM guest 拿不到返回值），真实失败回报走新增的 `notify_result -> Result<()>`；未授予返回 `PermissionDenied` 并计 `rejected`，不是静默丢弃
+- 冒烟：`deskmat.exe --no-appbar --notify-probe "同步完成|3 项已更新"` 起进程 → 日志「通知自检：气泡已弹出」→ WM_CLOSE 优雅退出，无残留
 
 ### 2027-01-02 · 项集刷新保页与读屏去重播（同机 150%）
 

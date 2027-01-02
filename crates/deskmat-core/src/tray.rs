@@ -1,11 +1,16 @@
-//! 系统托盘契约：图标、右键菜单与悬停提示。
+//! 系统托盘契约：图标、右键菜单、悬停提示与通知气泡。
 //!
 //! 托盘图标与窗口同属 UI 线程（同一套消息循环），因此本 trait **刻意不要求 `Send` /
 //! `Sync`**；用户操作由平台层在消息过程里入队，编排层在消息循环每轮排空队列后处理。
 //!
 //! 文案一律由编排层按当前语言填进 [`TrayLabels`]，平台层不硬编码任何语言。
+//!
+//! 插件通知也走这条通路：内容先在 [`crate::notify`] 里校验 / 清洗 / 截断，
+//! 再交给 [`TrayHost::show_notification`] 显示（`NIF_INFO` 气泡），
+//! 平台层不接触未经校验的插件原文。
 
-use crate::error::Result;
+use crate::error::{Error, Result};
+use crate::notify::Notification;
 
 /// 悬停提示的最大可见字符数。
 ///
@@ -43,6 +48,16 @@ pub trait TrayHost {
 
     /// 排空用户操作命令队列，按发生顺序返回。
     fn poll_commands(&self) -> Vec<TrayCommand>;
+
+    /// 弹一条系统通知（托盘气泡）。
+    ///
+    /// 内容已由 [`Notification::new`] 校验并按字段上限截断，平台层不再做长度 / 空值判断。
+    /// 托盘未安装或平台不支持气泡时按 `Unsupported` / `InvalidState` 返回错误，
+    /// 由编排层决定「通知丢了」的可观测口径——**不得静默丢弃**。
+    fn show_notification(&self, notification: &Notification) -> Result<()> {
+        let _ = notification;
+        Err(Error::Unsupported("当前平台未实现系统通知".into()))
+    }
 }
 
 /// 渲染悬停提示：先替换 `{running}` / `{total}`，再按托盘上限截断。
@@ -111,5 +126,33 @@ mod tests {
         assert!(labels.tooltip.is_empty());
         assert!(labels.open_settings.is_empty());
         assert!(labels.quit.is_empty());
+    }
+
+    #[test]
+    fn default_show_notification_reports_unsupported() {
+        // 只装图标 / 提示的托盘宿主不实现气泡：默认实现必须明确报不支持，不得静默成功。
+        struct BareTray;
+        impl TrayHost for BareTray {
+            fn install(&self, _labels: &TrayLabels) -> Result<()> {
+                Ok(())
+            }
+            fn set_tooltip(&self, _tooltip: &str) -> Result<()> {
+                Ok(())
+            }
+            fn poll_commands(&self) -> Vec<TrayCommand> {
+                Vec::new()
+            }
+        }
+
+        let built = Notification::new("同步完成", "3 项已更新");
+        assert!(built.is_ok(), "内容合法");
+        let Some(notification) = built.ok() else {
+            return;
+        };
+        let shown = BareTray.show_notification(&notification);
+        assert!(
+            matches!(shown, Err(Error::Unsupported(_))),
+            "未实现气泡的平台应当报错，实际 {shown:?}"
+        );
     }
 }

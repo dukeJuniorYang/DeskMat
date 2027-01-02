@@ -20,7 +20,10 @@ use deskmat_core::plugin::{
 use deskmat_core::scheduler::{ScheduledJob, Scheduler, TaskId};
 
 use crate::permission_store::PermissionStore;
-use crate::plugin_context::{HostPluginContext, PluginUiState, SharedAuthorizer, SharedUiState};
+use crate::plugin_context::{
+    HostPluginContext, NotificationSink, PluginUiState, SharedAuthorizer, SharedNotificationSink,
+    SharedUiState,
+};
 use crate::plugin_storage::FilePluginStorage;
 use crate::plugin_worker::PluginWorker;
 
@@ -59,6 +62,8 @@ struct RegistryEntry {
     activated: bool,
     /// 与上下文共享的图标状态槽（徽标 / 进度）：插件在工作线程里写入，UI 线程读出来刷新主栏。
     ui: SharedUiState,
+    /// 与上下文共享的通知投递槽：插件入队，UI 线程取出来弹托盘气泡（U3b）。
+    notifications: SharedNotificationSink,
 }
 
 impl RegistryEntry {
@@ -230,6 +235,8 @@ impl PluginRegistry {
                 let storage = FilePluginStorage::new(data_root, &namespace);
                 // 每个插件一枚图标状态槽：上下文写、条目读（徽标 / 进度回传通路）。
                 let ui: SharedUiState = Arc::new(Mutex::new(PluginUiState::default()));
+                // 每个插件一条通知投递槽：上下文入队、条目取走（U3b 通知通路）。
+                let notifications: SharedNotificationSink = Arc::new(NotificationSink::default());
                 // 权限决策模型按清单声明能力装配；未授予前一律拒绝（C2.2 deny-by-default）。
                 // 检查点与上下文共享同一 `Arc<Mutex<..>>`，上下文交出适配器后编排层仍可撤销。
                 let mut authorizer_inner = MemoryAuthorizer::new(manifest.capabilities.clone());
@@ -259,7 +266,8 @@ impl PluginRegistry {
                         prompter.clone(),
                         permissions.clone(),
                     )
-                    .with_ui(ui.clone()),
+                    .with_ui(ui.clone())
+                    .with_notifications(notifications.clone()),
                 );
                 RegistryEntry {
                     manifest,
@@ -271,6 +279,7 @@ impl PluginRegistry {
                     task_ids: Vec::new(),
                     activated: false,
                     ui,
+                    notifications,
                 }
             })
             .collect();
@@ -335,6 +344,30 @@ impl PluginRegistry {
     pub(crate) fn ui_revision(&self) -> u64 {
         self.entries.iter().fold(0u64, |acc, entry| {
             acc.wrapping_add(entry.ui_snapshot().revision)
+        })
+    }
+
+    /// 取走全部插件待弹的通知，按「注册表顺序 + 各自入队顺序」返回并带插件 id（U3b）。
+    ///
+    /// 逐条取走（而非汇总后再统一清空）保证：即使某插件队列在遍历期间又被写入，
+    /// 也不会丢失或重复——剩下的留到下一轮消息循环。
+    pub(crate) fn take_notifications(&self) -> Vec<(String, deskmat_core::notify::Notification)> {
+        let mut drained = Vec::new();
+        for entry in &self.entries {
+            for notification in entry.notifications.take() {
+                drained.push((entry.id().to_owned(), notification));
+            }
+        }
+        drained
+    }
+
+    /// 通知被拒 / 丢弃的累计计数（`未授予被拒`、`队列满丢弃`），供测试与诊断核对。
+    pub(crate) fn notification_stats(&self) -> (u64, u64) {
+        self.entries.iter().fold((0u64, 0u64), |acc, entry| {
+            (
+                acc.0 + entry.notifications.rejected(),
+                acc.1 + entry.notifications.dropped(),
+            )
         })
     }
 
@@ -2217,6 +2250,122 @@ mod tests {
             PermissionState::Unknown
         );
         assert!(registry3.granted_capabilities("clock").is_empty());
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn notify_is_rejected_without_capability_then_queued_after_grant() {
+        let root = test_dir("notify-queue");
+        let privileged = manifest("clock").with_capabilities(vec!["notify".to_owned()]);
+        let mut report = LoadReport::new();
+        report.push(LoadOutcome::Loaded(privileged.clone()));
+        let mut registry = PluginRegistry::from_report(report, &root);
+        let adapter = Box::new(ContextCapturingPlugin {
+            manifest: privileged,
+            attached: Mutex::new(None),
+        });
+        if registry.attach_adapter("clock", adapter).is_err() {
+            let _ = fs::remove_dir_all(&root);
+            return;
+        }
+
+        // 未授予：必须拿到明确失败（PermissionDenied），队列里不落任何东西，拒绝计数 +1。
+        let denied = with_captured_context(&mut registry, "clock", |context| {
+            context.notify_result("同步完成", "3 项已更新")
+        });
+        let Some(denied) = denied else {
+            let _ = fs::remove_dir_all(&root);
+            return;
+        };
+        assert!(
+            matches!(denied, Err(Error::PermissionDenied(_))),
+            "未授予 notify 能力必须回报 PermissionDenied，实际 {denied:?}"
+        );
+        assert!(registry.take_notifications().is_empty(), "被拒通知不得入队");
+        assert_eq!(registry.notification_stats().0, 1, "被拒要计数可观测");
+
+        // 授予后：内容清洗（控制字符 → 空格、折叠空白）后入队。
+        if registry.grant_capability("clock", "notify").is_err() {
+            let _ = fs::remove_dir_all(&root);
+            return;
+        }
+        let accepted = with_captured_context(&mut registry, "clock", |context| {
+            context.notify_result("  同步\t完成 ", "3 项\r\n已更新")
+        });
+        let Some(accepted) = accepted else {
+            let _ = fs::remove_dir_all(&root);
+            return;
+        };
+        assert!(accepted.is_ok(), "授予后应当入队成功，实际 {accepted:?}");
+        let drained = registry.take_notifications();
+        assert_eq!(drained.len(), 1);
+        assert_eq!(drained[0].0, "clock");
+        assert_eq!(drained[0].1.title(), "同步 完成");
+        assert_eq!(drained[0].1.body(), "3 项 已更新");
+        assert!(registry.take_notifications().is_empty(), "取走后队列应为空");
+
+        // 内容非法：标题清洗后为空，按 InvalidArgument 拒绝，不占队列。
+        let blank = with_captured_context(&mut registry, "clock", |context| {
+            context.notify_result(" \t\n ", "正文")
+        });
+        let Some(blank) = blank else {
+            let _ = fs::remove_dir_all(&root);
+            return;
+        };
+        assert!(
+            matches!(blank, Err(Error::InvalidArgument(_))),
+            "空标题必须回报 InvalidArgument，实际 {blank:?}"
+        );
+        assert!(registry.take_notifications().is_empty());
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn notify_queue_drops_oldest_when_full() {
+        let root = test_dir("notify-overflow");
+        let privileged = manifest("clock").with_capabilities(vec!["notify".to_owned()]);
+        let mut report = LoadReport::new();
+        report.push(LoadOutcome::Loaded(privileged.clone()));
+        let mut registry = PluginRegistry::from_report(report, &root);
+        let adapter = Box::new(ContextCapturingPlugin {
+            manifest: privileged,
+            attached: Mutex::new(None),
+        });
+        if registry.attach_adapter("clock", adapter).is_err() {
+            let _ = fs::remove_dir_all(&root);
+            return;
+        }
+        if registry.grant_capability("clock", "notify").is_err() {
+            let _ = fs::remove_dir_all(&root);
+            return;
+        }
+
+        let push = with_captured_context(&mut registry, "clock", |context| {
+            let total = deskmat_core::notify::NOTIFY_PENDING_MAX + 2;
+            for index in 0..total {
+                let _ = context.notify_result(&format!("通知 {index}"), "正文");
+            }
+            total
+        });
+        let Some(total) = push else {
+            let _ = fs::remove_dir_all(&root);
+            return;
+        };
+        let drained = registry.take_notifications();
+        assert_eq!(
+            drained.len(),
+            deskmat_core::notify::NOTIFY_PENDING_MAX,
+            "队列容量封顶"
+        );
+        // 丢的是最旧的两条：队首应当是「通知 2」。
+        assert_eq!(drained[0].1.title(), "通知 2");
+        assert_eq!(
+            drained[drained.len() - 1].1.title(),
+            format!("通知 {}", total - 1)
+        );
+        assert_eq!(registry.notification_stats().1, 2, "丢弃要计数可观测");
 
         let _ = fs::remove_dir_all(&root);
     }
