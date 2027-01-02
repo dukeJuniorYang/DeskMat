@@ -160,6 +160,8 @@ impl deskmat_core::log::RetentionPolicy
 impl deskmat_core::log::RetentionPolicy
 impl deskmat_core::notify::Notification
 impl deskmat_core::notify::Notification
+impl deskmat_core::number_field::NumberSpec
+impl deskmat_core::number_field::NumberSpec
 impl deskmat_core::permission::MemoryAuthorizer
 impl deskmat_core::permission::MemoryAuthorizer
 impl deskmat_core::permission::PermissionAuthorizer for deskmat_core::permission::MemoryAuthorizer
@@ -230,6 +232,7 @@ pub const deskmat_core::PANEL_POPUP_MS: u32
 pub const deskmat_core::REDACTED: &str
 pub const deskmat_core::SAFE_MODE_THRESHOLD: u32
 pub const deskmat_core::SHUTDOWN_ACTION_TIMEOUT: core::time::Duration
+pub const deskmat_core::SLIDER_STEPS: u32
 pub const deskmat_core::STRIP_LOGICAL: i32
 pub const deskmat_core::TOOLTIP_MAX_CHARS: usize
 pub const deskmat_core::animation::FRAME_MS: u32
@@ -249,6 +252,7 @@ pub const deskmat_core::dispatch::UI_CALL_TIMEOUT: core::time::Duration
 pub const deskmat_core::notify::NOTIFY_BODY_MAX_CHARS: usize
 pub const deskmat_core::notify::NOTIFY_PENDING_MAX: usize
 pub const deskmat_core::notify::NOTIFY_TITLE_MAX_CHARS: usize
+pub const deskmat_core::number_field::SLIDER_STEPS: u32
 pub const deskmat_core::plugin::HOOK_TIMEOUT: core::time::Duration
 pub const deskmat_core::plugin::MANIFEST_SCHEMA_VERSION: &str
 pub const deskmat_core::plugin::PLUGIN_API_VERSION: &str
@@ -406,6 +410,11 @@ pub deskmat_core::MenuItem::checked: bool
 pub deskmat_core::MenuItem::command: deskmat_core::tray::TrayCommand
 pub deskmat_core::MenuItem::label: alloc::string::String
 pub deskmat_core::MenuItem::separator_before: bool
+pub deskmat_core::NumberSpec::integer: bool
+pub deskmat_core::NumberSpec::max: f64
+pub deskmat_core::NumberSpec::min: f64
+pub deskmat_core::NumberSpec::step: f64
+pub deskmat_core::NumberSpec::unit: core::option::Option<alloc::string::String>
 pub deskmat_core::PermissionDecision::Allowed
 pub deskmat_core::PermissionDecision::Denied
 pub deskmat_core::PermissionState::Denied
@@ -625,6 +634,11 @@ pub deskmat_core::log::LogFileStat::name: alloc::string::String
 pub deskmat_core::log::LogFileStat::size: u64
 pub deskmat_core::log::RetentionPolicy::max_total_bytes: u64
 pub deskmat_core::log::RetentionPolicy::retain_days: u64
+pub deskmat_core::number_field::NumberSpec::integer: bool
+pub deskmat_core::number_field::NumberSpec::max: f64
+pub deskmat_core::number_field::NumberSpec::min: f64
+pub deskmat_core::number_field::NumberSpec::step: f64
+pub deskmat_core::number_field::NumberSpec::unit: core::option::Option<alloc::string::String>
 pub deskmat_core::permission::PermissionDecision::Allowed
 pub deskmat_core::permission::PermissionDecision::Denied
 pub deskmat_core::permission::PermissionState::Denied
@@ -1260,6 +1274,28 @@ pub fn deskmat_core::notify::Notification::new(&str, &str) -> deskmat_core::erro
 pub fn deskmat_core::notify::Notification::title(&self) -> &str
 pub fn deskmat_core::notify::Notification::title(&self) -> &str
 pub fn deskmat_core::notify::coalesce(&str, &[deskmat_core::notify::Notification]) -> core::option::Option<deskmat_core::notify::Notification>
+pub fn deskmat_core::number_field::NumberSpec::commit(&self, &str) -> deskmat_core::error::Result<alloc::string::String>
+pub fn deskmat_core::number_field::NumberSpec::commit(&self, &str) -> deskmat_core::error::Result<alloc::string::String>
+pub fn deskmat_core::number_field::NumberSpec::format(&self, f64) -> alloc::string::String
+pub fn deskmat_core::number_field::NumberSpec::format(&self, f64) -> alloc::string::String
+pub fn deskmat_core::number_field::NumberSpec::from_range(f64, f64, bool) -> core::option::Option<Self>
+pub fn deskmat_core::number_field::NumberSpec::from_range(f64, f64, bool) -> core::option::Option<Self>
+pub fn deskmat_core::number_field::NumberSpec::index_of(&self, f64) -> u32
+pub fn deskmat_core::number_field::NumberSpec::index_of(&self, f64) -> u32
+pub fn deskmat_core::number_field::NumberSpec::normalize(&self, f64) -> f64
+pub fn deskmat_core::number_field::NumberSpec::normalize(&self, f64) -> f64
+pub fn deskmat_core::number_field::NumberSpec::parse(&self, &str) -> deskmat_core::error::Result<f64>
+pub fn deskmat_core::number_field::NumberSpec::parse(&self, &str) -> deskmat_core::error::Result<f64>
+pub fn deskmat_core::number_field::NumberSpec::range_parts(&self) -> (alloc::string::String, alloc::string::String, alloc::string::String)
+pub fn deskmat_core::number_field::NumberSpec::range_parts(&self) -> (alloc::string::String, alloc::string::String, alloc::string::String)
+pub fn deskmat_core::number_field::NumberSpec::steps(&self) -> u32
+pub fn deskmat_core::number_field::NumberSpec::steps(&self) -> u32
+pub fn deskmat_core::number_field::NumberSpec::value_of(&self, u32) -> f64
+pub fn deskmat_core::number_field::NumberSpec::value_of(&self, u32) -> f64
+pub fn deskmat_core::number_field::NumberSpec::with_step(self, f64) -> Self
+pub fn deskmat_core::number_field::NumberSpec::with_step(self, f64) -> Self
+pub fn deskmat_core::number_field::NumberSpec::with_unit(self, impl core::convert::Into<alloc::string::String>) -> Self
+pub fn deskmat_core::number_field::NumberSpec::with_unit(self, impl core::convert::Into<alloc::string::String>) -> Self
 pub fn deskmat_core::panel::centered(i32, i32, deskmat_core::types::Rect) -> deskmat_core::types::Rect
 pub fn deskmat_core::permission::MemoryAuthorizer::authorize(&self, &str) -> deskmat_core::permission::PermissionDecision
 pub fn deskmat_core::permission::MemoryAuthorizer::authorize(&self, &str) -> deskmat_core::permission::PermissionDecision
@@ -1484,6 +1520,7 @@ pub mod deskmat_core::flyout
 pub mod deskmat_core::lifecycle
 pub mod deskmat_core::log
 pub mod deskmat_core::notify
+pub mod deskmat_core::number_field
 pub mod deskmat_core::panel
 pub mod deskmat_core::permission
 pub mod deskmat_core::plugin
@@ -1522,6 +1559,7 @@ pub struct deskmat_core::MenuItem
 pub struct deskmat_core::MigrationChain
 pub struct deskmat_core::Notification
 pub struct deskmat_core::NullConsole
+pub struct deskmat_core::NumberSpec
 pub struct deskmat_core::Request<Req, Resp>
 pub struct deskmat_core::RequestId(_)
 pub struct deskmat_core::Response<Resp>
@@ -1573,6 +1611,7 @@ pub struct deskmat_core::log::LogField
 pub struct deskmat_core::log::LogFileStat
 pub struct deskmat_core::log::RetentionPolicy
 pub struct deskmat_core::notify::Notification
+pub struct deskmat_core::number_field::NumberSpec
 pub struct deskmat_core::permission::MemoryAuthorizer
 pub struct deskmat_core::plugin::EngineRequirement
 pub struct deskmat_core::plugin::ManifestCheck

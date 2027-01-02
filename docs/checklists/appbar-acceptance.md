@@ -374,3 +374,28 @@ pwsh scripts/run-appbar-acceptance.ps1 -Capture
 - 真机：`pwsh -NoProfile -File scripts\run-panel-check.ps1` **8/8 PASS**（较上一版新增「U4 面板弹出淡入落定后完全不透明」）。本机数据：面板 `(532,252) 440x450`、`ex=0xC0100`（APPWINDOW + **LAYERED**）、淡入结束后 `alpha=255`、工作区 `0,0 1504x955` 前后不变。
 - 改动波及的旧断言：`painted_bar_draws_hover_pill_*` 与 `painted_bar_greys_out_disabled_item_and_skips_hover` 原来直接断言「悬停即画满」，现在悬停首帧是全透明的，故改为显式落定胶囊状态再断言像素——这两条测的是**最终观感**，淡入过程由新测试单独覆盖。
 - 撤掉平台层那两个 `#[allow(dead_code)]` 时长常量：令牌只有一份，在 `core::animation`。
+
+### 2027-01-02 · 设置面板数值字段改成滑块 + 数字框（U7，同机 150%）
+
+口径（`docs/roadmap-2027-01-01.md` §1.1 决策 D-6）：滑轨 100 格、步长按区间派生；键入文本在
+**回车 / 失焦 / 松手**才落定（夹区间 + 落格位 + 回填规范文本），**落定不等于写盘**；解析失败回退到
+滑轨承载的上一个有效值。
+
+| 字段 | 控件 | 区间与步长 | 落定行为 |
+| --- | --- | --- | --- |
+| `opacity`（不透明度） | `msctls_trackbar32` + 右对齐 `EDIT` | 0–1，步长 0.01（100 格） | 拖滑轨 → 数字框实时跟随；数字框键入 `7` → 夹到 `1`；键入 `abc` → 回退滑轨值并在状态栏报错 |
+| 其它 Free 文本（`console.program` / `console.args`） | 仍是 `EDIT` | — | 任何输入都合法，schema 兜底 |
+| 枚举 / 布尔 | 下拉框 / 复选框 | — | 不变 |
+
+三条实现约定，后续改这块别踩：
+
+1. **字段层不写盘**。保存仍由「保存」按钮或 Enter 统一触发，走 `ConfigSchema` 整批校验后落盘；数值控件只保证「交出去的永远是规范文本」，不替配置层做决定。
+2. **拖动中只改草稿**。`WM_HSCROLL` 只把滑轨位置同步成数字框文本，一次拖动不会产生一批磁盘写入，Esc 丢弃仍然有效。
+3. **`f64` 进不了 `Eq`**。`SettingsFieldKind` / `SettingsField` 的 `Eq` 已去掉，别再给它们加回去。
+
+验收：
+
+- 单测：core 11 条（区间派生拒绝退化区间与 NaN/inf、浮点 100 格往返、整数步长 ≥1 与细区间、空白/符号/单位后缀、空串与 `nan`/`inf` 拒绝、整数接受 `5.0` 拒绝 `5.5`、夹取与落格、整数取整、`commit` 幂等与越界夹取、非法步长忽略、`range_parts` 格式）；platform 1 条（`number_field_slider_and_edit_stay_in_sync`：初始 `0.8` → 第 80 格且文本 `0.8`；滑轨到 25 + `WM_HSCROLL` → `0.25`；键入 `7` 失焦 → `1`；滑轨 40 + 键入 `abc` 失焦 → 回退 `0.4` 且状态栏错误色；提交值是规范文本）；shell 1 条（`opacity` 映射成 `Number` 且 `min/max/step`、格数正确，文本 / 布尔 / 枚举不变）。
+- 真机：`pwsh -NoProfile -File scripts\run-panel-check.ps1` **8/8 PASS**，面板几何 **440x450 不变**（数值行复用 `ROW_HEIGHT`，滑轨与数字框同排），`ex=0xC0100`、工作区 `0,0 1504x955` 前后不变。
+- 改动波及的旧断言：shell 端到端 `settings_panel_save_writes_store_and_reaches_plugin_hook` 原以 `opacity=1.5` 验证「整批拒绝并回滚」，而数值控件已把越界夹到 `1`——改为断言「夹取后照常落盘」，整批拒绝能力仍由 `ConfigSchema::validate` 的 core 单测覆盖。
+

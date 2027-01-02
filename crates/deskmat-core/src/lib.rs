@@ -18,6 +18,7 @@
 //! | [`error`] | 统一错误类型 |
 //! | [`types`] | 跨模块共享的值对象 |
 //! | [`animation`] | 过渡动效：缓动、帧进度与交叉淡入淡出 |
+//! | [`number_field`] | 数值字段：滑轨与数字框的取值口径 |
 //! | [`appbar`] | 桌面边缘占位（AppBar） |
 //! | [`bar`] | 主栏图标列的视图模型与纯布局 |
 //! | [`badge`] | 徽标数字与进度条的格式化与纯几何 |
@@ -67,6 +68,7 @@ pub mod flyout;
 pub mod lifecycle;
 pub mod log;
 pub mod notify;
+pub mod number_field;
 pub mod panel;
 pub mod permission;
 pub mod plugin;
@@ -117,6 +119,7 @@ pub use log::{FieldValue, Level, LevelFilter, LogField, LogFileStat, RetentionPo
 pub use notify::{
     coalesce, Notification, NOTIFY_BODY_MAX_CHARS, NOTIFY_PENDING_MAX, NOTIFY_TITLE_MAX_CHARS,
 };
+pub use number_field::{NumberSpec, SLIDER_STEPS};
 pub use panel::centered;
 pub use permission::{
     MemoryAuthorizer, PermissionAuthorizer, PermissionDecision, PermissionPrompter,

@@ -14,6 +14,7 @@
 
 use deskmat_core::animation::{alpha_u8, Fade, FRAME_MS, PANEL_POPUP_MS};
 use deskmat_core::error::{Error, Result};
+use deskmat_core::number_field::NumberSpec;
 use deskmat_core::theme::Theme;
 use deskmat_core::types::ThemeMode;
 use std::ffi::c_void;
@@ -53,10 +54,10 @@ use windows::Win32::UI::WindowsAndMessaging::{
     CB_ADDSTRING, CB_GETCURSEL, CB_GETDROPPEDSTATE, CB_RESETCONTENT, CB_SETCURSEL, ES_AUTOHSCROLL,
     GWLP_USERDATA, GWLP_WNDPROC, HMENU, IDC_ARROW, LWA_ALPHA, MSG, OBJID_CLIENT, SW_HIDE, SW_SHOW,
     WINDOW_EX_STYLE, WINDOW_STYLE, WM_CLOSE, WM_COMMAND, WM_CTLCOLORBTN, WM_CTLCOLOREDIT,
-    WM_CTLCOLORLISTBOX, WM_CTLCOLORSTATIC, WM_DPICHANGED, WM_ERASEBKGND, WM_KEYDOWN, WM_MOUSEMOVE,
-    WM_NCDESTROY, WM_NULL, WM_PAINT, WM_SETFONT, WM_SIZE, WM_TIMER, WNDCLASSEXW, WNDPROC,
-    WS_BORDER, WS_CAPTION, WS_CHILD, WS_EX_LAYERED, WS_POPUP, WS_SYSMENU, WS_TABSTOP, WS_VISIBLE,
-    WS_VSCROLL,
+    WM_CTLCOLORLISTBOX, WM_CTLCOLORSTATIC, WM_DPICHANGED, WM_ERASEBKGND, WM_HSCROLL, WM_KEYDOWN,
+    WM_MOUSEMOVE, WM_NCDESTROY, WM_NULL, WM_PAINT, WM_SETFONT, WM_SIZE, WM_TIMER, WNDCLASSEXW,
+    WNDPROC, WS_BORDER, WS_CAPTION, WS_CHILD, WS_EX_LAYERED, WS_POPUP, WS_SYSMENU, WS_TABSTOP,
+    WS_VISIBLE, WS_VSCROLL,
 };
 
 /// 设置面板窗口类名。
@@ -93,6 +94,12 @@ const BUTTON_WIDTH: i32 = 90;
 const BUTTON_HEIGHT: i32 = 26;
 const STATUS_WIDTH: i32 = 400;
 const STATUS_HEIGHT: i32 = 22;
+// 数值字段令牌：滑轨占控件区左侧大部分，数字框靠右（滑轨 + 数字框同一行）。
+const NUMBER_SLIDER_WIDTH: i32 = 142;
+const NUMBER_SLIDER_HEIGHT: i32 = 24;
+const NUMBER_EDIT_GAP: i32 = 8;
+const NUMBER_EDIT_WIDTH: i32 = 110;
+const NUMBER_EDIT_HEIGHT: i32 = 22;
 // 权限段令牌：段标题与字段区间距、每行高度、撤销按钮宽度。
 const PERMISSION_TITLE_GAP: i32 = 12;
 const PERMISSION_ROW_HEIGHT: i32 = 30;
@@ -116,8 +123,23 @@ const CORNER_RADIUS: i32 = 8;
 /// 只在淡入进行中挂表，到终点即停；面板静止时没有任何定时器唤醒。
 const TIMER_PANEL_POPUP: usize = 1;
 
+/// 滑轨控件的窗口类名（原生 `msctls_trackbar32`，无需额外的公共控件初始化）。
+const TRACKBAR_CLASS: PCWSTR = w!("msctls_trackbar32");
+/// 滑轨样式：水平、不画刻度（刻度在高 DPI 下噪点明显，价值不如数字框）。
+const TRACKBAR_STYLE: u32 = 0x0000_0010; // TBS_NOTICKS（水平是默认方向）
+/// `TBM_SETRANGE`：设置滑轨区间（wparam 非零时传 `(min, max)` 打包）。
+const TBM_SETRANGE: u32 = 0x0406;
+/// `TBM_SETPOS`：移到指定位置（wparam 非零时重绘）。
+const TBM_SETPOS: u32 = 0x0405;
+/// `TBM_GETPOS`：读当前位置。
+const TBM_GETPOS: u32 = 0x0400;
+/// 编辑框「失去焦点」通知码（`WM_COMMAND` 的高位字）。
+const EN_KILLFOCUS_NOTIFY: u16 = 0x0200;
+/// 编辑框右对齐样式（`ES_RIGHT`）：数字框里的数值靠右，与 Windows 设置页一致。
+const ES_RIGHT_STYLE: u32 = 0x0002;
+
 /// 设置字段的控件类型。
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum SettingsFieldKind {
     /// 枚举字段：下拉框，取值限定在给定选项中。
     Enum(Vec<String>),
@@ -125,10 +147,12 @@ pub enum SettingsFieldKind {
     Bool,
     /// 文本 / 数值字段：单行编辑框。
     Text,
+    /// 数值字段：滑轨 + 数字框（取值口径在 `deskmat_core::number_field`）。
+    Number(NumberSpec),
 }
 
 /// 一条设置字段的视图描述（由 shell 按 `ConfigSchema` 生成）。
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct SettingsField {
     /// 配置键，用于把控件值映射回 `ConfigStore::set`。
     pub key: String,
@@ -180,6 +204,10 @@ pub struct SettingsPanelStrings {
     pub console_hide_button: String,
     /// 命令行按钮的 Tooltip / 读屏说明（不含当前命令行预览）。
     pub console_tooltip: String,
+    /// 数值字段的范围提示模板（占位符 `{min}` / `{max}` / `{step}`）。
+    pub number_tooltip: String,
+    /// 数值字段输入非法时的状态栏模板（占位符 `{min}` / `{max}` / `{error}`）。
+    pub number_invalid: String,
 }
 
 /// 设置面板底部状态提示的语义类别，用于区分文字颜色。
@@ -194,12 +222,16 @@ pub enum PanelStatusKind {
     Error,
 }
 
+#[derive(Clone)]
 struct PanelField {
     key: String,
     kind: SettingsFieldKind,
     label_text: String,
     label: HWND,
+    /// 主控件：下拉框 / 复选框 / 编辑框 / 数字框。
     control: HWND,
+    /// 数值字段的滑轨句柄；非数值字段为空句柄。
+    slider: HWND,
 }
 
 /// 权限段一行：展示文本句柄 + 撤销按钮句柄，携带回传给编排层的插件 / 能力标识。
@@ -468,46 +500,97 @@ impl SettingsPanel {
                     0,
                 )?;
 
-                let style = match &field.kind {
-                    SettingsFieldKind::Enum(_) => {
-                        let base = WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_VSCROLL;
-                        base | WINDOW_STYLE(CBS_DROPDOWNLIST as u32)
+                // 数值字段比其他字段多一个滑轨：控制区左侧放滑轨、右侧放数字框，
+                // 两者共用同一行（`slider` 只对数值字段有效，其余为空句柄）。
+                let (control, slider) = match &field.kind {
+                    SettingsFieldKind::Number(spec) => {
+                        let slider = create_control(
+                            hinstance.into(),
+                            TRACKBAR_CLASS,
+                            "",
+                            WS_CHILD | WS_VISIBLE | WINDOW_STYLE(TRACKBAR_STYLE),
+                            (
+                                tokens.scale(CONTROL_X),
+                                row_y + tokens.scale(SPACE_XS),
+                                tokens.scale(NUMBER_SLIDER_WIDTH),
+                                tokens.scale(NUMBER_SLIDER_HEIGHT),
+                            ),
+                            hwnd,
+                            0,
+                        )?;
+                        // 区间按格数设（0..=steps），位置与值的换算全在 core 的 `NumberSpec`。
+                        SendMessageW(
+                            slider,
+                            TBM_SETRANGE,
+                            WPARAM(1),
+                            LPARAM(pack_slider_range(0, spec.steps())),
+                        );
+                        let edit = create_control(
+                            hinstance.into(),
+                            w!("EDIT"),
+                            "",
+                            WS_CHILD
+                                | WS_VISIBLE
+                                | WS_TABSTOP
+                                | WS_BORDER
+                                | WINDOW_STYLE((ES_AUTOHSCROLL as u32) | ES_RIGHT_STYLE),
+                            (
+                                tokens.scale(CONTROL_X)
+                                    + tokens.scale(NUMBER_SLIDER_WIDTH)
+                                    + tokens.scale(NUMBER_EDIT_GAP),
+                                row_y + tokens.scale(SPACE_XS),
+                                tokens.scale(NUMBER_EDIT_WIDTH),
+                                tokens.scale(NUMBER_EDIT_HEIGHT),
+                            ),
+                            hwnd,
+                            0,
+                        )?;
+                        (edit, slider)
                     }
-                    SettingsFieldKind::Bool => {
-                        let base = WS_CHILD | WS_VISIBLE | WS_TABSTOP;
-                        base | WINDOW_STYLE(BS_AUTOCHECKBOX as u32)
-                    }
-                    SettingsFieldKind::Text => {
-                        WS_CHILD
-                            | WS_VISIBLE
-                            | WS_TABSTOP
-                            | WS_BORDER
-                            | WINDOW_STYLE(ES_AUTOHSCROLL as u32)
+                    _ => {
+                        let style = match &field.kind {
+                            SettingsFieldKind::Enum(_) => {
+                                let base = WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_VSCROLL;
+                                base | WINDOW_STYLE(CBS_DROPDOWNLIST as u32)
+                            }
+                            SettingsFieldKind::Bool => {
+                                let base = WS_CHILD | WS_VISIBLE | WS_TABSTOP;
+                                base | WINDOW_STYLE(BS_AUTOCHECKBOX as u32)
+                            }
+                            _ => {
+                                WS_CHILD
+                                    | WS_VISIBLE
+                                    | WS_TABSTOP
+                                    | WS_BORDER
+                                    | WINDOW_STYLE(ES_AUTOHSCROLL as u32)
+                            }
+                        };
+                        let (class, text, height) = match &field.kind {
+                            SettingsFieldKind::Bool => (
+                                w!("BUTTON"),
+                                strings.bool_checked_text.as_str(),
+                                BOOL_HEIGHT,
+                            ),
+                            SettingsFieldKind::Enum(_) => (w!("COMBOBOX"), "", COMBO_HEIGHT),
+                            _ => (w!("EDIT"), "", EDIT_HEIGHT),
+                        };
+                        let control = create_control(
+                            hinstance.into(),
+                            class,
+                            text,
+                            style,
+                            (
+                                tokens.scale(CONTROL_X),
+                                row_y,
+                                tokens.scale(CONTROL_WIDTH),
+                                tokens.scale(height),
+                            ),
+                            hwnd,
+                            0,
+                        )?;
+                        (control, HWND(std::ptr::null_mut()))
                     }
                 };
-                let (class, text, height) = match &field.kind {
-                    SettingsFieldKind::Enum(_) => (w!("COMBOBOX"), "", COMBO_HEIGHT),
-                    SettingsFieldKind::Bool => (
-                        w!("BUTTON"),
-                        strings.bool_checked_text.as_str(),
-                        BOOL_HEIGHT,
-                    ),
-                    SettingsFieldKind::Text => (w!("EDIT"), "", EDIT_HEIGHT),
-                };
-                let control = create_control(
-                    hinstance.into(),
-                    class,
-                    text,
-                    style,
-                    (
-                        tokens.scale(CONTROL_X),
-                        row_y,
-                        tokens.scale(CONTROL_WIDTH),
-                        tokens.scale(height),
-                    ),
-                    hwnd,
-                    0,
-                )?;
 
                 if let SettingsFieldKind::Enum(variants) = &field.kind {
                     for (index, variant) in variants.iter().enumerate() {
@@ -531,6 +614,7 @@ impl SettingsPanel {
                     label_text: field.label.clone(),
                     label,
                     control,
+                    slider,
                 };
                 if let Some((_, value)) = values.iter().find(|(key, _)| key == &field.key) {
                     set_control_value(&panel_field, value);
@@ -737,7 +821,7 @@ impl SettingsPanel {
                     LPARAM(tokens.scale(TOOLTIP_MAX_WIDTH) as isize),
                 );
                 for field in &panel_fields {
-                    let tooltip = field_tooltip_text(strings, &field.label_text);
+                    let tooltip = field_tooltip_text(strings, field);
                     add_tooltip(
                         tooltip_hwnd,
                         hwnd,
@@ -745,6 +829,16 @@ impl SettingsPanel {
                         &tooltip,
                         &mut tooltip_texts,
                     );
+                    // 滑轨也是操作面：鼠标停在滑轨上同样给出「范围 + 步长」提示。
+                    if !field.slider.0.is_null() {
+                        add_tooltip(
+                            tooltip_hwnd,
+                            hwnd,
+                            field.slider,
+                            &tooltip,
+                            &mut tooltip_texts,
+                        );
+                    }
                 }
                 add_tooltip(
                     tooltip_hwnd,
@@ -772,13 +866,16 @@ impl SettingsPanel {
             }
             annotate_accessibility(hwnd, &strings.title, Some(&strings.panel_description), None);
             for field in &panel_fields {
-                let tooltip = field_tooltip_text(strings, &field.label_text);
+                let tooltip = field_tooltip_text(strings, field);
                 annotate_accessibility(
                     field.control,
                     &field.label_text,
                     Some(&tooltip),
                     Some("Tab"),
                 );
+                if !field.slider.0.is_null() {
+                    annotate_accessibility(field.slider, &field.label_text, Some(&tooltip), None);
+                }
             }
             annotate_accessibility(
                 save_button,
@@ -905,9 +1002,8 @@ impl SettingsPanel {
             if state.is_null() {
                 return false;
             }
-            let state_ref = &*state;
             let focus = GetFocus();
-            let focused_dropdown = state_ref.fields.iter().any(|field| {
+            let focused_dropdown = (&*state).fields.iter().any(|field| {
                 matches!(&field.kind, SettingsFieldKind::Enum(_))
                     && field.control == focus
                     && SendMessageW(field.control, CB_GETDROPPEDSTATE, WPARAM(0), LPARAM(0)).0 != 0
@@ -918,7 +1014,7 @@ impl SettingsPanel {
                         return false;
                     }
                     // Esc 与窗口关闭等价：丢弃未提交的编辑，下次打开是全新一份。
-                    discard_transient(state_ref);
+                    discard_transient(&*state);
                     let _ = KillTimer(self.hwnd, TIMER_PANEL_POPUP);
                     let _ = ShowWindow(self.hwnd, SW_HIDE);
                     true
@@ -927,10 +1023,24 @@ impl SettingsPanel {
                     if focused_dropdown {
                         return false;
                     }
+                    // 焦点在数字框上：先按规格把键入文本落定，再走回车原本的「保存面板」语义，
+                    // 避免刚键入的越界值被当成保存失败。
+                    let number_field = (&*state)
+                        .fields
+                        .iter()
+                        .find(|field| {
+                            field.control == focus
+                                && matches!(&field.kind, SettingsFieldKind::Number(_))
+                        })
+                        .cloned();
+                    if let Some(field) = number_field {
+                        commit_number_field(&mut *state, &field);
+                    }
                     submit_state(state);
                     true
                 }
                 VK_TAB => {
+                    let state_ref = &*state;
                     let reverse = GetKeyState(VK_SHIFT.0 as i32) < 0;
                     let field_count = state_ref.fields.len();
                     let row_count = state_ref.permission_rows.len();
@@ -1210,10 +1320,10 @@ impl SettingsPanel {
                             LPARAM(0),
                         );
                     }
-                    SettingsFieldKind::Text => {}
+                    SettingsFieldKind::Text | SettingsFieldKind::Number(_) => {}
                 }
 
-                let tooltip = field_tooltip_text(strings, &label_text);
+                let tooltip = field_tooltip_text(strings, field);
                 update_tooltip_text(
                     state.tooltip_hwnd,
                     self.hwnd,
@@ -1222,6 +1332,16 @@ impl SettingsPanel {
                     &mut tooltip_buffers,
                 );
                 annotate_accessibility(field.control, &label_text, Some(&tooltip), Some("Tab"));
+                if !field.slider.0.is_null() {
+                    update_tooltip_text(
+                        state.tooltip_hwnd,
+                        self.hwnd,
+                        field.slider,
+                        &tooltip,
+                        &mut tooltip_buffers,
+                    );
+                    annotate_accessibility(field.slider, &label_text, Some(&tooltip), None);
+                }
             }
 
             update_tooltip_text(
@@ -1496,6 +1616,93 @@ unsafe fn set_control_value(field: &PanelField, value: &str) {
         SettingsFieldKind::Text => {
             write_control_text(field.control, value);
         }
+        SettingsFieldKind::Number(spec) => {
+            // 灌入的值可能不是规范文本（配置文件被手改过），先按规格夹取再回填：
+            // 数字框拿到规范文本，滑轨拿到落格后的位置，两边从同一份值出发。
+            let parsed = spec.parse(value).unwrap_or(spec.min);
+            let normalized = spec.normalize(parsed);
+            write_control_text(field.control, &spec.format(normalized));
+            set_slider_position(field, spec.index_of(normalized));
+        }
+    }
+}
+
+/// 把滑轨移到指定格位（非数值字段或滑轨未建时什么都不做）。
+#[allow(unsafe_code)]
+unsafe fn set_slider_position(field: &PanelField, index: u32) {
+    if field.slider.0.is_null() {
+        return;
+    }
+    SendMessageW(field.slider, TBM_SETPOS, WPARAM(1), LPARAM(index as isize));
+}
+
+/// 读滑轨当前格位（滑轨未建时返回 0）。
+#[allow(unsafe_code)]
+unsafe fn slider_position(field: &PanelField) -> u32 {
+    if field.slider.0.is_null() {
+        return 0;
+    }
+    SendMessageW(field.slider, TBM_GETPOS, WPARAM(0), LPARAM(0))
+        .0
+        .max(0) as u32
+}
+
+/// 打包滑轨区间：`(min, max)` 各占低 / 高 16 位。
+fn pack_slider_range(min: u32, max: u32) -> isize {
+    ((max.min(0xFFFF) << 16) | min.min(0xFFFF)) as isize
+}
+
+/// 滑轨滚动后把当前位置写回数字框（拖动中只更新草稿，不触发保存）。
+#[allow(unsafe_code)]
+unsafe fn sync_number_from_slider(state: &PanelState, slider: HWND) {
+    if slider.0.is_null() {
+        return;
+    }
+    let Some(field) = state.fields.iter().find(|field| field.slider == slider) else {
+        return;
+    };
+    let SettingsFieldKind::Number(spec) = &field.kind else {
+        return;
+    };
+    let value = spec.value_of(slider_position(field));
+    write_control_text(field.control, &spec.format(value));
+}
+
+/// 数字框提交：回车 / 失焦时把键入文本规范化回填，并与滑轨对齐。
+///
+/// 解析失败不阻塞面板保存：回退到滑轨承载的上一个有效值，同时在状态栏写一条错误提示。
+#[allow(unsafe_code)]
+unsafe fn commit_number_field(state: &mut PanelState, field: &PanelField) {
+    let SettingsFieldKind::Number(spec) = &field.kind else {
+        return;
+    };
+    let raw = read_control_text(field.control);
+    match spec.commit(&raw) {
+        Ok(text) => {
+            let value = spec.parse(&text).unwrap_or(spec.min);
+            write_control_text(field.control, &text);
+            set_slider_position(field, spec.index_of(value));
+            if state.status_kind == PanelStatusKind::Error {
+                // 上一次的输入错误已经修好：把状态栏收回中性态。
+                state.status_kind = PanelStatusKind::Neutral;
+                write_control_text(state.status_label, "");
+                let _ = InvalidateRect(state.status_label, None, true);
+            }
+        }
+        Err(err) => {
+            let fallback = spec.value_of(slider_position(field));
+            write_control_text(field.control, &spec.format(fallback));
+            let (min, max, _) = spec.range_parts();
+            let text = state
+                .strings
+                .number_invalid
+                .replace("{min}", &min)
+                .replace("{max}", &max)
+                .replace("{error}", &err.to_string());
+            state.status_kind = PanelStatusKind::Error;
+            write_control_text(state.status_label, &text);
+            let _ = InvalidateRect(state.status_label, None, true);
+        }
     }
 }
 
@@ -1515,6 +1722,13 @@ unsafe fn read_control_value(field: &PanelField) -> String {
             }
         }
         SettingsFieldKind::Text => read_control_text(field.control),
+        SettingsFieldKind::Number(spec) => {
+            // 以数字框文本为准（用户可能刚键入还没失焦）；文本非法时回退滑轨位置，
+            // 保证交出去的值永远能通过 schema 校验。
+            let text = read_control_text(field.control);
+            spec.commit(&text)
+                .unwrap_or_else(|_| spec.format(spec.value_of(slider_position(field))))
+        }
     }
 }
 
@@ -1589,12 +1803,40 @@ unsafe fn layout_controls(state: &PanelState) {
             SettingsFieldKind::Enum(_) => COMBO_HEIGHT,
             SettingsFieldKind::Bool => BOOL_HEIGHT,
             SettingsFieldKind::Text => EDIT_HEIGHT,
+            SettingsFieldKind::Number(_) => NUMBER_EDIT_HEIGHT,
+        };
+        if !field.slider.0.is_null() {
+            let _ = MoveWindow(
+                field.slider,
+                tokens.scale(CONTROL_X),
+                row_y + tokens.scale(SPACE_XS),
+                tokens.scale(NUMBER_SLIDER_WIDTH),
+                tokens.scale(NUMBER_SLIDER_HEIGHT),
+                true,
+            );
+        }
+        let control_x = if matches!(&field.kind, SettingsFieldKind::Number(_)) {
+            tokens.scale(CONTROL_X)
+                + tokens.scale(NUMBER_SLIDER_WIDTH)
+                + tokens.scale(NUMBER_EDIT_GAP)
+        } else {
+            tokens.scale(CONTROL_X)
+        };
+        let control_width = if matches!(&field.kind, SettingsFieldKind::Number(_)) {
+            tokens.scale(NUMBER_EDIT_WIDTH)
+        } else {
+            tokens.scale(CONTROL_WIDTH)
         };
         let _ = MoveWindow(
             field.control,
-            tokens.scale(CONTROL_X),
-            row_y,
-            tokens.scale(CONTROL_WIDTH),
+            control_x,
+            row_y
+                + if matches!(&field.kind, SettingsFieldKind::Number(_)) {
+                    tokens.scale(SPACE_XS)
+                } else {
+                    0
+                },
+            control_width,
             tokens.scale(height),
             true,
         );
@@ -1923,9 +2165,32 @@ unsafe extern "system" fn panel_wndproc(
             }
             LRESULT(0)
         }
+        WM_HSCROLL => {
+            // 滑轨滚动（拖动 / 键盘 / 点击槽位）：位置本身就是合法值，直接同步数字框文本。
+            // 这里不写盘、不提交——真正的保存仍由保存按钮或 Enter 统一触发。
+            if !state.is_null() {
+                sync_number_from_slider(&*state, HWND(lparam.0 as *mut c_void));
+            }
+            LRESULT(0)
+        }
         WM_COMMAND => {
             let id = (wparam.0 & 0xFFFF) as u32;
+            let code = ((wparam.0 >> 16) & 0xFFFF) as u16;
             if state.is_null() {
+                return LRESULT(0);
+            }
+            let control = HWND(lparam.0 as *mut c_void);
+            // 数字框失焦 = 一次「提交」：把键入文本规范化回填（不改滑轨以外的任何状态）。
+            if code == EN_KILLFOCUS_NOTIFY && id == 0 {
+                let number_field = (&*state)
+                    .fields
+                    .iter()
+                    .find(|field| field.control == control)
+                    .filter(|field| matches!(&field.kind, SettingsFieldKind::Number(_)))
+                    .cloned();
+                if let Some(field) = number_field {
+                    commit_number_field(&mut *state, &field);
+                }
                 return LRESULT(0);
             }
             let state_ref = &*state;
@@ -1993,8 +2258,22 @@ unsafe extern "system" fn panel_wndproc(
     }
 }
 
-fn field_tooltip_text(strings: &SettingsPanelStrings, label: &str) -> String {
-    format!("{label}{}", strings.field_tooltip_suffix)
+/// 字段的 Tooltip / 读屏说明：标签 + 快捷键后缀；数值字段再追加取值范围与步长。
+fn field_tooltip_text(strings: &SettingsPanelStrings, field: &PanelField) -> String {
+    let base = format!("{}{}", field.label_text, strings.field_tooltip_suffix);
+    let SettingsFieldKind::Number(spec) = &field.kind else {
+        return base;
+    };
+    let (min, max, step) = spec.range_parts();
+    let mut hint = strings
+        .number_tooltip
+        .replace("{min}", &min)
+        .replace("{max}", &max)
+        .replace("{step}", &step);
+    if let Some(unit) = spec.unit.as_deref() {
+        hint = hint.replace("{unit}", unit);
+    }
+    format!("{base} {hint}")
 }
 
 /// 按当前控制台可见性重写「打开 / 隐藏命令行」按钮的文字、读屏名称与 Tooltip。
@@ -2160,6 +2439,8 @@ mod tests {
             console_show_button: "打开命令行".to_string(),
             console_hide_button: "隐藏命令行".to_string(),
             console_tooltip: "按配置的命令行程序打开控制台，再点一次隐藏（不结束进程）".to_string(),
+            number_tooltip: "范围 {min}–{max}，步长 {step}".to_string(),
+            number_invalid: "数值需在 {min}–{max} 之间（{error}）".to_string(),
         }
     }
 
@@ -2336,6 +2617,77 @@ mod tests {
         assert!(panel.take_submission().is_none(), "提交值应被一次性取走");
         panel.hide();
         panel.set_status("已保存", PanelStatusKind::Success);
+        Ok(())
+    }
+
+    #[test]
+    #[allow(unsafe_code)]
+    fn number_field_slider_and_edit_stay_in_sync() -> Result<()> {
+        let _guard = crate::UI_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let owner = Win32Window::create("数值字段 Owner", Rect::new(0, 0, 48, 100), &Theme::DARK)?;
+        let spec = NumberSpec::from_range(0.0, 1.0, false)
+            .ok_or_else(|| Error::InvalidState("0..1 应能派生数值规格".into()))?;
+        let fields = vec![SettingsField {
+            key: "opacity".to_string(),
+            label: "不透明度".to_string(),
+            kind: SettingsFieldKind::Number(spec),
+            option_labels: Vec::new(),
+        }];
+        let initial = vec![("opacity".to_string(), "0.8".to_string())];
+        let strings = test_strings();
+        let panel =
+            SettingsPanel::create(owner.hwnd(), &strings, &fields, &initial, &[], Theme::DARK)?;
+
+        unsafe {
+            let state = GetWindowLongPtrW(panel.hwnd(), GWLP_USERDATA) as *mut PanelState;
+            assert!(!state.is_null());
+            let field = (&(*state).fields)[0].clone();
+            assert!(!field.slider.0.is_null(), "数值字段应建滑轨");
+            // 初始值灌进两个控件：滑轨落到第 80 格，数字框是规范文本。
+            assert_eq!(slider_position(&field), 80, "0.8 应落在第 80 格");
+            assert_eq!(read_control_text(field.control), "0.8");
+
+            // 滑轨滚动：位置直接同步成数字框文本（拖动中不提交）。
+            set_slider_position(&field, 25);
+            SendMessageW(
+                panel.hwnd(),
+                WM_HSCROLL,
+                WPARAM(0),
+                LPARAM(field.slider.0 as isize),
+            );
+            assert_eq!(read_control_text(field.control), "0.25");
+
+            // 键入越界值 + 失焦：夹到边界，不阻塞保存。
+            write_control_text(field.control, "7");
+            SendMessageW(
+                panel.hwnd(),
+                WM_COMMAND,
+                WPARAM((EN_KILLFOCUS_NOTIFY as usize) << 16),
+                LPARAM(field.control.0 as isize),
+            );
+            assert_eq!(read_control_text(field.control), "1");
+
+            // 键入乱码 + 失焦：回退到滑轨承载的上一个有效值。
+            set_slider_position(&field, 40);
+            write_control_text(field.control, "abc");
+            SendMessageW(
+                panel.hwnd(),
+                WM_COMMAND,
+                WPARAM((EN_KILLFOCUS_NOTIFY as usize) << 16),
+                LPARAM(field.control.0 as isize),
+            );
+            assert_eq!(read_control_text(field.control), "0.4");
+            // 非法输入在状态栏留了提示，且是错误色。
+            assert_eq!((*state).status_kind, PanelStatusKind::Error);
+        }
+
+        // 交出去的是规范文本（能直接过 schema 校验）。
+        panel.submit_current_values();
+        let submitted = panel.take_submission().unwrap_or_default();
+        assert_eq!(submitted, vec![("opacity".to_string(), "0.4".to_string())]);
+        panel.hide();
         Ok(())
     }
 
@@ -2603,6 +2955,8 @@ mod tests {
             console_hide_button: "Hide command line".to_string(),
             console_tooltip: "Open a console with the configured shell; click again to hide it"
                 .to_string(),
+            number_tooltip: "Range {min}–{max}, step {step}".to_string(),
+            number_invalid: "Value must be between {min} and {max} ({error})".to_string(),
         };
         panel.apply_strings(&en_strings, &en_fields);
 

@@ -37,6 +37,7 @@ use deskmat_core::dispatch::{
 };
 use deskmat_core::error::{Error, Result};
 use deskmat_core::lifecycle::{AppState, StateMachine};
+use deskmat_core::number_field::NumberSpec;
 use deskmat_core::plugin::HookFailure;
 use deskmat_core::single_instance::{AppIntent, ConfigAssignment, SingleInstanceGuard};
 use deskmat_core::surface::Surface;
@@ -1451,6 +1452,8 @@ fn panel_strings(messages: &Messages) -> SettingsPanelStrings {
         console_show_button: messages.text("settings.console_show_button").to_string(),
         console_hide_button: messages.text("settings.console_hide_button").to_string(),
         console_tooltip: messages.format("settings.console_tooltip", &[]),
+        number_tooltip: messages.format("settings.number_tooltip", &[]),
+        number_invalid: messages.format("settings.number_invalid", &[]),
     }
 }
 
@@ -1486,7 +1489,21 @@ fn settings_fields(schema: &ConfigSchema, messages: &Messages) -> Vec<SettingsFi
                     _ => (SettingsFieldKind::Enum(Vec::new()), Vec::new()),
                 },
                 ConfigType::Bool => (SettingsFieldKind::Bool, Vec::new()),
-                _ => (SettingsFieldKind::Text, Vec::new()),
+                ConfigType::Integer | ConfigType::Float => match &entry.range {
+                    // 有闭区间的数值字段画成「滑轨 + 数字框」：步长与格数由 core 按区间派生。
+                    // 无区间的数值字段没有可用的滑轨范围，退化成文本框，由 schema 校验兜底。
+                    ValueRange::MinMax { min, max } => {
+                        let integer = matches!(entry.value_type, ConfigType::Integer);
+                        match NumberSpec::from_range(*min, *max, integer) {
+                            Some(spec) => (SettingsFieldKind::Number(spec), Vec::new()),
+                            None => (SettingsFieldKind::Text, Vec::new()),
+                        }
+                    }
+                    ValueRange::Free | ValueRange::Variants(_) => {
+                        (SettingsFieldKind::Text, Vec::new())
+                    }
+                },
+                ConfigType::String => (SettingsFieldKind::Text, Vec::new()),
             };
             SettingsField {
                 key: entry.key.clone(),
@@ -2513,15 +2530,17 @@ mod tests {
             drain_window_messages();
         }
 
-        // 非法输入不得写入：把不透明度改为越界值，再提交应整批拒绝并保留原值。
+        // 数值字段（U7）在控件层就把越界输入夹到区间边界：交出去的永远是规范文本，
+        // schema 不会再收到 1.5 这种值。这里验证「夹取后照常写盘」，非法值的整批拒绝
+        // 仍由 `ConfigSchema::validate` 的 core 单测覆盖（面板已无法产出越界值）。
         app.settings_panel
             .sync_values(&[("opacity".to_string(), "1.5".to_string())]);
         app.settings_panel.submit_current_values();
         app.apply_settings_submission();
-        let persisted_after_invalid = fs::read_to_string(&path).unwrap_or_default();
+        let persisted_after_clamp = fs::read_to_string(&path).unwrap_or_default();
         app.settings_panel.submit_current_values();
         let refreshed = app.settings_panel.take_submission().unwrap_or_default();
-        let rolled_back_opacity = refreshed
+        let clamped_opacity = refreshed
             .iter()
             .find(|(key, _)| key == "opacity")
             .map(|(_, value)| value.as_str())
@@ -2533,12 +2552,12 @@ mod tests {
 
         assert!(delivered, "设置面板保存的三项配置必须在 1 秒内到达插件钩子");
         assert_eq!(
-            rolled_back_opacity, "0.5",
-            "非法输入后控件应刷新回已落盘的原值"
+            clamped_opacity, "1",
+            "越界输入应在控件层夹到区间上界（不会把 1.5 交给 schema）"
         );
         assert!(
-            persisted_after_invalid.contains("\"opacity\": \"0.5\""),
-            "非法不透明度必须整批拒绝且保留原值: {persisted_after_invalid}"
+            persisted_after_clamp.contains("\"opacity\": \"1\""),
+            "夹取后的规范值应照常落盘: {persisted_after_clamp}"
         );
     }
 
@@ -2971,5 +2990,49 @@ mod tests {
             enabled.map(|field| field.label.as_str()),
             Some("Enable switch")
         );
+    }
+
+    /// 有闭区间的数值字段走「滑轨 + 数字框」，无区间的文本字段仍是编辑框（U7）。
+    #[test]
+    fn settings_fields_map_bounded_numbers_to_number_control() {
+        let messages = Messages::for_locale(Locale::ZhCn);
+        let Ok(schema) = crate::config_schema::baseline_schema(&messages) else {
+            return;
+        };
+        let fields = settings_fields(&schema, &messages);
+
+        let opacity = fields.iter().find(|field| field.key == "opacity");
+        assert!(
+            matches!(
+                opacity.map(|field| &field.kind),
+                Some(SettingsFieldKind::Number(_))
+            ),
+            "不透明度应映射成数值控件"
+        );
+        let Some(SettingsFieldKind::Number(spec)) = opacity.map(|field| field.kind.clone()) else {
+            return;
+        };
+        assert_eq!((spec.min, spec.max), (0.0, 1.0), "区间取自 schema");
+        assert_eq!(spec.step, 0.01, "浮点区间按 100 格派生步长");
+        assert!(!spec.integer, "浮点字段不限制整数");
+        assert_eq!(spec.steps(), 100);
+
+        // 自由文本键不受影响。
+        let program = fields.iter().find(|field| field.key == "console.program");
+        assert_eq!(
+            program.map(|field| field.kind.clone()),
+            Some(SettingsFieldKind::Text)
+        );
+        // 布尔与枚举也照旧。
+        let enabled = fields.iter().find(|field| field.key == "enabled");
+        assert_eq!(
+            enabled.map(|field| field.kind.clone()),
+            Some(SettingsFieldKind::Bool)
+        );
+        let theme = fields.iter().find(|field| field.key == "theme");
+        assert!(matches!(
+            theme.map(|field| field.kind.clone()),
+            Some(SettingsFieldKind::Enum(_))
+        ));
     }
 }
