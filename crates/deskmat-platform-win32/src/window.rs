@@ -3169,6 +3169,17 @@ mod tests {
             );
         }
         let first = unsafe { render_bar_pixels(window.hwnd(), state, 72, 300) };
+        let animated = unsafe { (*state).animations.load(Ordering::Acquire) };
+        if !animated {
+            // 系统关掉「显示动画」（CI 的无交互会话就是这种）：过渡时长取 0，
+            // 悬停落下即满色——这正是无障碍口径要的行为，别的地方不该再补动画。
+            assert_eq!(
+                probe(&first),
+                colorref_bgr(tokens.hover),
+                "关闭系统动画时悬停应立即到胶囊实色"
+            );
+            return Ok(());
+        }
         assert_eq!(
             probe(&first),
             bare,
