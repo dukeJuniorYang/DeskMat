@@ -107,7 +107,9 @@ pub use error::{Error, Result};
 pub use flyout::{bounds as flyout_bounds, FlyoutContent, FlyoutMetrics};
 pub use lifecycle::{AppState, StateMachine};
 pub use log::{FieldValue, Level, LevelFilter, LogField, LogFileStat, RetentionPolicy};
-pub use notify::{Notification, NOTIFY_BODY_MAX_CHARS, NOTIFY_PENDING_MAX, NOTIFY_TITLE_MAX_CHARS};
+pub use notify::{
+    coalesce, Notification, NOTIFY_BODY_MAX_CHARS, NOTIFY_PENDING_MAX, NOTIFY_TITLE_MAX_CHARS,
+};
 pub use permission::{
     MemoryAuthorizer, PermissionAuthorizer, PermissionDecision, PermissionPrompter,
     PermissionState, PromptDecision,

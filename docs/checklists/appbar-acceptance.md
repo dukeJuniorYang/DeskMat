@@ -107,10 +107,11 @@
 | 主栏正常起来 | 预览模式（`--no-appbar`）下 `DeskMatBarWindow` 存在，不注册保留区 | U3b |
 | 未授予明确失败 | shell 单测 `notify_is_rejected_without_capability_then_queued_after_grant`：返回 `PermissionDenied`、队列空、被拒计数 +1 | U3b |
 | 内容非法拒绝 | 同一用例：标题清洗后为空返回 `InvalidArgument`，不占队列 | U3b |
-| 队列封顶 | `notify_queue_drops_oldest_when_full`：连发 `NOTIFY_PENDING_MAX + 2` 条只留 8 条、丢最旧 2 条并计数 | U3b |
+| 队列封顶 | `notify_queue_drops_oldest_when_full`：连发 `NOTIFY_PENDING_MAX + 2` 条只留 8 条、丢最旧 2 条并计数，派发时仍只弹一条 | U3b |
+| 同插件积压合并 | `notify_from_same_plugin_coalesces_into_one_popup`：3 条合成「名称：3 条新通知」，正文取最新一条，合并后不留残条 | U3b |
 | 字段组装正确 | platform 单测 `balloon_data_carries_title_body_and_info_flags` + `fill_field_truncates_and_keeps_terminator` | U3b |
 
-覆盖方式：`pwsh scripts/run-notify-check.ps1`（4 项，已并入 `run-desktop-acceptance.ps1` 的 `notify` 阶段）；单测侧 core 6 条（`notify::tests`）+ platform 2 条 + shell 3 条。气泡样式由系统决定（Win11 会把 `NIF_INFO` 气泡转成通知中心提示），脚本只断言「系统接受了这次弹窗请求」。
+覆盖方式：`pwsh scripts/run-notify-check.ps1`（4 项，已并入 `run-desktop-acceptance.ps1` 的 `notify` 阶段）；单测侧 core 9 条（`notify::tests`，含 3 条合并口径）+ platform 2 条 + shell 4 条。气泡样式由系统决定（Win11 会把 `NIF_INFO` 气泡转成通知中心提示），脚本只断言「系统接受了这次弹窗请求」。
 
 ## 二、人工目视（本机 1 显示器 150%）
 

@@ -347,14 +347,22 @@ impl PluginRegistry {
         })
     }
 
-    /// 取走全部插件待弹的通知，按「注册表顺序 + 各自入队顺序」返回并带插件 id（U3b）。
+    /// 取走全部插件待弹的通知，按「注册表顺序」返回并带插件 id（U3b）。
     ///
-    /// 逐条取走（而非汇总后再统一清空）保证：即使某插件队列在遍历期间又被写入，
-    /// 也不会丢失或重复——剩下的留到下一轮消息循环。
+    /// 每个插件每轮最多返回 **一条**：同一插件的多条积压会先经
+    /// [`deskmat_core::notify::coalesce`] 合并（标题 `"{插件名}：N 条新通知"`，正文取最新一条）。
+    /// 托盘气泡在同一图标上只会保留最后一条可见，逐条弹等于互相覆盖，合并才能让用户看到
+    /// 「有多少条、是谁发的」。剩下的（合并后的那一条）弹完即清空，不会跨轮重复。
     pub(crate) fn take_notifications(&self) -> Vec<(String, deskmat_core::notify::Notification)> {
         let mut drained = Vec::new();
         for entry in &self.entries {
-            for notification in entry.notifications.take() {
+            let queued = entry.notifications.take();
+            if queued.is_empty() {
+                continue;
+            }
+            if let Some(notification) =
+                deskmat_core::notify::coalesce(&entry.manifest.display_name, &queued)
+            {
                 drained.push((entry.id().to_owned(), notification));
             }
         }
@@ -2323,6 +2331,52 @@ mod tests {
     }
 
     #[test]
+    fn notify_from_same_plugin_coalesces_into_one_popup() {
+        let root = test_dir("notify-coalesce");
+        let privileged = manifest("clock").with_capabilities(vec!["notify".to_owned()]);
+        let mut report = LoadReport::new();
+        report.push(LoadOutcome::Loaded(privileged.clone()));
+        let mut registry = PluginRegistry::from_report(report, &root);
+        let adapter = Box::new(ContextCapturingPlugin {
+            manifest: privileged,
+            attached: Mutex::new(None),
+        });
+        if registry.attach_adapter("clock", adapter).is_err() {
+            let _ = fs::remove_dir_all(&root);
+            return;
+        }
+        if registry.grant_capability("clock", "notify").is_err() {
+            let _ = fs::remove_dir_all(&root);
+            return;
+        }
+
+        let pushed = with_captured_context(&mut registry, "clock", |context| {
+            let mut accepted = 0usize;
+            for title in ["第一条", "第二条", "第三条"] {
+                if context.notify_result(title, "详情").is_ok() {
+                    accepted += 1;
+                }
+            }
+            accepted
+        });
+        let Some(accepted) = pushed else {
+            let _ = fs::remove_dir_all(&root);
+            return;
+        };
+        assert_eq!(accepted, 3, "三条都应入队成功");
+
+        // 同一插件的积压合并成一条：标题带插件名与条数，正文取最新一条。
+        let drained = registry.take_notifications();
+        assert_eq!(drained.len(), 1, "同插件多条积压只弹一次");
+        assert_eq!(drained[0].0, "clock");
+        assert_eq!(drained[0].1.title(), "名称：3 条新通知");
+        assert_eq!(drained[0].1.body(), "第三条 · 详情");
+        assert!(registry.take_notifications().is_empty(), "合并后不留残条");
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn notify_queue_drops_oldest_when_full() {
         let root = test_dir("notify-overflow");
         let privileged = manifest("clock").with_capabilities(vec!["notify".to_owned()]);
@@ -2353,18 +2407,18 @@ mod tests {
             let _ = fs::remove_dir_all(&root);
             return;
         };
+        // 队列只留 8 条（最旧两条被丢），且这 8 条在派发时合并成一条。
         let drained = registry.take_notifications();
+        assert_eq!(drained.len(), 1, "同一插件的积压合并成一条气泡");
         assert_eq!(
-            drained.len(),
-            deskmat_core::notify::NOTIFY_PENDING_MAX,
-            "队列容量封顶"
+            drained[0].1.title(),
+            format!(
+                "名称：{} 条新通知",
+                deskmat_core::notify::NOTIFY_PENDING_MAX
+            )
         );
-        // 丢的是最旧的两条：队首应当是「通知 2」。
-        assert_eq!(drained[0].1.title(), "通知 2");
-        assert_eq!(
-            drained[drained.len() - 1].1.title(),
-            format!("通知 {}", total - 1)
-        );
+        // 正文取最新一条（索引 total-1），丢失的两条是最旧的。
+        assert_eq!(drained[0].1.body(), format!("通知 {} · 正文", total - 1));
         assert_eq!(registry.notification_stats().1, 2, "丢弃要计数可观测");
 
         let _ = fs::remove_dir_all(&root);

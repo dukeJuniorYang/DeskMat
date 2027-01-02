@@ -139,6 +139,25 @@ fn hovering_an_item_pops_the_flyout_and_clicking_hides_it() -> Result<()> {
     pump(200);
 
     let hwnd = window.hwnd();
+    // 真实主栏占着 AppBar 保留区，普通窗口压不到它上面；测试窗口没有保留区，
+    // 桌面上任何前台窗口（浏览器等）都可能压在上层、把指针消息抢走，
+    // 于是 `SetCursorPos` 移到了坐标却触发不了本窗口的 `WM_MOUSEMOVE`。临时置顶来
+    // 还原「主栏不被遮挡」这一真实前提。
+    // SAFETY: 只调整本进程窗口的 z 序，不改大小与位置，也不激活。
+    unsafe {
+        windows::Win32::UI::WindowsAndMessaging::SetWindowPos(
+            hwnd,
+            windows::Win32::UI::WindowsAndMessaging::HWND_TOPMOST,
+            0,
+            0,
+            0,
+            0,
+            windows::Win32::UI::WindowsAndMessaging::SWP_NOMOVE
+                | windows::Win32::UI::WindowsAndMessaging::SWP_NOSIZE
+                | windows::Win32::UI::WindowsAndMessaging::SWP_NOACTIVATE,
+        )
+    }
+    .map_err(|_| Error::Platform("把测试主栏置顶失败".into()))?;
     // 先用点击探测真实命中区（不同 DPI 下格高不同，硬编码 y 不可靠），
     // 命中即拿到会推到事件队列的 `BarItemActivated`。
     let mut hit_y = None;

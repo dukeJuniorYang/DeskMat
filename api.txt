@@ -968,6 +968,7 @@ pub fn deskmat_core::bus::EventPublisher::publish(&self, deskmat_core::bus::AppE
 pub fn deskmat_core::bus::EventSubscriber::try_recv(&mut self) -> core::option::Option<deskmat_core::bus::AppEvent>
 pub fn deskmat_core::bus::PluginActivated::new(impl core::convert::Into<alloc::string::String>) -> Self
 pub fn deskmat_core::bus::PluginPreviewRequested::new(impl core::convert::Into<alloc::string::String>) -> Self
+pub fn deskmat_core::coalesce(&str, &[deskmat_core::notify::Notification]) -> core::option::Option<deskmat_core::notify::Notification>
 pub fn deskmat_core::config::ConfigChange::new(impl core::convert::Into<alloc::string::String>, core::option::Option<alloc::string::String>, core::option::Option<alloc::string::String>) -> Self
 pub fn deskmat_core::config::ConfigChange::new(impl core::convert::Into<alloc::string::String>, core::option::Option<alloc::string::String>, core::option::Option<alloc::string::String>) -> Self
 pub fn deskmat_core::config::ConfigChangeSubscriber::try_recv(&mut self) -> core::option::Option<deskmat_core::config::ConfigChange>
@@ -1184,6 +1185,7 @@ pub fn deskmat_core::notify::Notification::new(&str, &str) -> deskmat_core::erro
 pub fn deskmat_core::notify::Notification::new(&str, &str) -> deskmat_core::error::Result<Self>
 pub fn deskmat_core::notify::Notification::title(&self) -> &str
 pub fn deskmat_core::notify::Notification::title(&self) -> &str
+pub fn deskmat_core::notify::coalesce(&str, &[deskmat_core::notify::Notification]) -> core::option::Option<deskmat_core::notify::Notification>
 pub fn deskmat_core::permission::MemoryAuthorizer::authorize(&self, &str) -> deskmat_core::permission::PermissionDecision
 pub fn deskmat_core::permission::MemoryAuthorizer::authorize(&self, &str) -> deskmat_core::permission::PermissionDecision
 pub fn deskmat_core::permission::MemoryAuthorizer::authorize(&self, &str) -> deskmat_core::permission::PermissionDecision
